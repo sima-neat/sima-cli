@@ -15,6 +15,7 @@ import click
 from rich.console import Console
 from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.table import Table
+from rich.text import Text
 
 from .client import (
     CloudExError,
@@ -553,6 +554,27 @@ def logout_command(environment):
         raise click.ClickException(str(exc)) from exc
 
 
+def _device_category_styles(devices):
+    """Use the full inventory so request filtering preserves the list's colors."""
+    palette = ("cyan", "magenta", "yellow", "green", "blue", "bright_red")
+    styles = {}
+    for field in ("type", "firmware"):
+        values = sorted({d[field] for d in devices if d.get(field) and d[field] != "Unknown"})
+        styles[field] = {
+            value: palette[index % len(palette)] + (" bold" if index // len(palette) % 2 else "")
+            for index, value in enumerate(values)
+        }
+    return styles
+
+
+def _device_category_cells(device, styles):
+    # Text keeps inventory values literal, including brackets that resemble markup.
+    return tuple(
+        Text(device.get(field) or "Unknown", style=styles[field].get(device.get(field), "dim"))
+        for field in ("type", "firmware")
+    )
+
+
 @cloudex_group.command("devices")
 @click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
 @_vulcan_only
@@ -560,6 +582,7 @@ def devices_command(environment):
     """Show NeatOps device availability and your allocation IDs."""
     try:
         inventory = _neatops_api(environment).call("GET", "/devkits")
+        styles = _device_category_styles(inventory.get("devices", []))
         table = Table("Device type", "Firmware version", "ID", "Allocation ID", "State")
         allocations = {(a["cluster_id"], a["target_id"]): a for a in inventory.get("allocations", [])}
         visible_devices = set()
@@ -567,12 +590,12 @@ def devices_command(environment):
             device_key = (d["cluster_id"], d["id"])
             visible_devices.add(device_key)
             a = d.get("allocation") or allocations.get(device_key, {})
-            table.add_row(d.get("type") or "Unknown", d.get("firmware") or "Unknown", d["id"],
+            table.add_row(*_device_category_cells(d, styles), d["id"],
                           a.get("session_id") or "—", "Available" if d["available"] else "Not available")
         # Allocations can survive an appliance disappearing from inventory.
         for a in inventory.get("allocations", []):
             if (a["cluster_id"], a["target_id"]) not in visible_devices:
-                table.add_row("Unknown", "Unknown", a["target_id"], a["session_id"], "Not available")
+                table.add_row(*_device_category_cells({}, styles), a["target_id"], a["session_id"], "Not available")
         console.print(table)
     except CloudExError as exc:
         raise click.ClickException(str(exc)) from exc
@@ -604,9 +627,10 @@ def request_command(device, cluster, duration, environment, verbose):
         if device and len(candidates) > 1:
             raise CloudExError("Device name or ID is ambiguous; specify --cluster")
         if not device:
+            styles = _device_category_styles(inventory.get("devices", []))
             table = Table("#", "Device type", "Software version", "ID")
             for index, d in enumerate(candidates, 1):
-                table.add_row(str(index), d.get("type") or "Unknown", d.get("firmware") or "Unknown", d["id"])
+                table.add_row(str(index), *_device_category_cells(d, styles), d["id"])
             console.print(table)
             choice = click.prompt("Choose a device", type=click.IntRange(1, len(candidates)))
             selected = candidates[choice - 1]

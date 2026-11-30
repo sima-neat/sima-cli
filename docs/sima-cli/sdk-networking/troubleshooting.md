@@ -109,16 +109,17 @@ separate from browser URL routing. `--no-insight` and `--minimal` do not write a
 routing declaration. Reusing an existing container does not run this
 creation-time initialization.
 
-On WSL2, sima-cli writes the address of the distro's network adapter (`eth0` in
-NAT mode) to `browser-ice-address` when it creates the SDK container and before
-every start of an existing one, because that address can change when WSL
-restarts. Insight offers it to the browser for WebRTC (the Video Viewer and
-webcam publishing). A browser on Windows cannot use `localhost` for this,
-because Windows forwards only TCP into WSL, and it cannot reach a CloudEx or VPN
-tunnel address. `CONTAINER_HOST_IP` stays the DevKit-facing address. A value
-written by hand is replaced at the next start. Insight reads the file when it
-starts: after changing it in a running container, run `insight-admin restart`
-inside that container.
+On WSL2 with Docker Engine installed in the distro, sima-cli writes the address
+of the distro's network adapter (`eth0` in NAT mode) to `browser-ice-address`
+when it creates the SDK container and before every start of an existing one,
+because that address can change when WSL restarts. Insight offers it to the
+browser for WebRTC (the Video Viewer and webcam publishing). A browser on
+Windows cannot use `localhost` for this, because Windows forwards only TCP into
+WSL, and it cannot reach a CloudEx or VPN tunnel address. `CONTAINER_HOST_IP`
+stays the DevKit-facing address. A value written by hand is replaced at the next
+start. With Docker Desktop, sima-cli leaves the file unchanged. Insight reads
+the file when it starts: after changing it in a running container, run
+`insight-admin restart` inside that container.
 
 Hosted ALB/shared-ingress provisioning must apply its routing override **after
 SDK setup**: write the public URL to `launch-url` and `proxy` to `url-routing`, then

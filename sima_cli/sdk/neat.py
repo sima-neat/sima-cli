@@ -817,6 +817,27 @@ def _wsl_windows_reachable_ipv4() -> str:
     return route_source if route_source in adapter_ips else adapter_ips[0]
 
 
+def _docker_engine_runs_in_this_distro() -> bool:
+    """Return True when `docker info` reports an engine other than Docker Desktop.
+
+    Docker Desktop runs its engine in its own WSL backend and publishes ports on
+    the Windows side, so they may have no listener at this distro's adapter
+    address. Anything not confirmed as a local engine counts as False.
+    """
+    try:
+        result = subprocess.run(
+            ["docker", "info", "--format", "{{.OperatingSystem}}"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    operating_system = (result.stdout or "").strip()
+    return result.returncode == 0 and bool(operating_system) and "docker desktop" not in operating_system.lower()
+
+
 def write_insight_browser_ice_address(config_dir: Path) -> str:
     """On WSL2, point Insight's browser WebRTC candidates at the Windows-reachable address.
 
@@ -824,10 +845,12 @@ def write_insight_browser_ice_address(config_dir: Path) -> str:
     (Video Viewer and webcam publishing) instead of CONTAINER_HOST_IP, which
     stays the DevKit-facing address. The WSL2 address can change when WSL
     restarts, so this runs before every container start, not only at create.
+    Only an engine running inside the distro publishes ports on that address,
+    so with Docker Desktop the file is left as it is.
     Returns the address written, or "" when nothing was written.
     """
     address = _wsl_windows_reachable_ipv4()
-    if not address:
+    if not address or not _docker_engine_runs_in_this_distro():
         return ""
     config_dir.mkdir(parents=True, exist_ok=True)
     path = config_dir / INSIGHT_BROWSER_ICE_ADDRESS_FILE

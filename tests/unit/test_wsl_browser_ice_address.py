@@ -123,7 +123,8 @@ def test_default_route_source_is_empty_without_a_route():
 
 def test_write_replaces_a_stale_wsl_address(tmp_path):
     (tmp_path / "browser-ice-address").write_text("172.20.0.5\n")
-    with patch.object(neat, "_wsl_windows_reachable_ipv4", return_value=WSL_ADDRESS):
+    with patch.object(neat, "_wsl_windows_reachable_ipv4", return_value=WSL_ADDRESS), \
+         patch.object(neat, "_docker_engine_runs_in_this_distro", return_value=True):
         assert neat.write_insight_browser_ice_address(tmp_path) == WSL_ADDRESS
     assert (tmp_path / "browser-ice-address").read_text() == f"{WSL_ADDRESS}\n"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["browser-ice-address"]
@@ -131,16 +132,48 @@ def test_write_replaces_a_stale_wsl_address(tmp_path):
 
 def test_write_leaves_a_provisioned_address_alone_off_wsl(tmp_path):
     (tmp_path / "browser-ice-address").write_text("54.12.34.56\n")
-    with patch.object(neat, "_wsl_windows_reachable_ipv4", return_value=""):
+    with patch.object(neat, "_wsl_windows_reachable_ipv4", return_value=""), \
+         patch.object(neat, "_docker_engine_runs_in_this_distro") as engine_probe:
         assert neat.write_insight_browser_ice_address(tmp_path) == ""
     assert (tmp_path / "browser-ice-address").read_text() == "54.12.34.56\n"
+    engine_probe.assert_not_called()
+
+
+def test_write_leaves_the_file_alone_with_docker_desktop(tmp_path):
+    # Docker Desktop publishes ports on the Windows side; whatever the user set stays.
+    (tmp_path / "browser-ice-address").write_text("192.168.1.50\n")
+    with patch.object(neat, "_wsl_windows_reachable_ipv4", return_value=WSL_ADDRESS), \
+         patch.object(neat, "_docker_engine_runs_in_this_distro", return_value=False):
+        assert neat.write_insight_browser_ice_address(tmp_path) == ""
+    assert (tmp_path / "browser-ice-address").read_text() == "192.168.1.50\n"
+
+
+class _DockerInfo:
+    def __init__(self, returncode, stdout):
+        self.returncode = returncode
+        self.stdout = stdout
+
+
+@pytest.mark.parametrize("result, local", [
+    (_DockerInfo(0, "Ubuntu 24.04.5 LTS\n"), True),
+    (_DockerInfo(0, "Docker Desktop\n"), False),
+    (_DockerInfo(1, ""), False),
+    (_DockerInfo(0, "\n"), False),
+    (FileNotFoundError("docker"), False),
+])
+def test_engine_probe_accepts_only_a_confirmed_local_engine(result, local):
+    outcome = {"side_effect": result} if isinstance(result, Exception) else {"return_value": result}
+    with patch.object(neat.subprocess, "run", **outcome) as run:
+        assert neat._docker_engine_runs_in_this_distro() is local
+    assert run.call_args.args[0] == ["docker", "info", "--format", "{{.OperatingSystem}}"]
 
 
 def test_setup_on_wsl_keeps_devkit_address_for_container_and_windows_address_for_browser(tmp_path):
     with patch.object(neat, "_is_port_available", return_value=True), \
          patch.object(neat, "_ensure_certificates", return_value=(tmp_path / "cert.pem", tmp_path / "key.pem")), \
          patch.object(neat, "_detect_webrtc_host_ip", return_value=TUNNEL_ADDRESS), \
-         patch.object(neat, "_wsl_windows_reachable_ipv4", return_value=WSL_ADDRESS):
+         patch.object(neat, "_wsl_windows_reachable_ipv4", return_value=WSL_ADDRESS), \
+         patch.object(neat, "_docker_engine_runs_in_this_distro", return_value=True):
         config = neat.prepare_neat_container_run(str(tmp_path), "sdk-latest")
 
     assert config.webrtc_host_ip == TUNNEL_ADDRESS
@@ -159,7 +192,8 @@ def test_starting_an_existing_container_refreshes_the_wsl_address(tmp_path):
     (tmp_path / "browser-ice-address").write_text("172.20.0.5\n")
     with patch.object(network_doctor, "inspect_container", return_value=_inspect_with_config_mount(tmp_path)), \
          patch.object(network_doctor, "stale_saved_port_binding_conflicts", return_value=[]), \
-         patch.object(neat, "_wsl_windows_reachable_ipv4", return_value=WSL_ADDRESS):
+         patch.object(neat, "_wsl_windows_reachable_ipv4", return_value=WSL_ADDRESS), \
+         patch.object(neat, "_docker_engine_runs_in_this_distro", return_value=True):
         network_doctor.ensure_existing_neat_container_startable("sdk-latest")
     assert (tmp_path / "browser-ice-address").read_text() == f"{WSL_ADDRESS}\n"
 

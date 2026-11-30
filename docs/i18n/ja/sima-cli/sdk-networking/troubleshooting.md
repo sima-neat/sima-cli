@@ -97,7 +97,9 @@ neat --json
 
 Insight が有効な SDK コンテナを作成または再作成すると、SDK セットアップはホストからマウントされた `insight-config/url-routing` ファイルに `direct` を書き込みます。これにより、`proxy` を含む以前のルーティング宣言が置き換えられます。コマンドラインパラメーターは不要です。Insight はローカル起動ヒントを共有プロキシのオリジンとして扱う代わりに、ブラウザーのリクエストホストと公開された `videoUI` ポートからビューアー URL を構築します。
 
-SDK セットアップは `launch-url` や `browser-ice-address` を変更しません。CloudEx DevKit のペアリングはブラウザー URL のルーティングとは別です。`--no-insight` と `--minimal` はルーティング宣言を書き込みません。既存のコンテナを再利用する場合、この作成時の初期化は実行されません。
+SDK セットアップは `launch-url` を変更しません。`browser-ice-address` も、後述する WSL2 の場合を除き変更しません。CloudEx DevKit のペアリングはブラウザー URL のルーティングとは別です。`--no-insight` と `--minimal` はルーティング宣言を書き込みません。既存のコンテナを再利用する場合、この作成時の初期化は実行されません。
+
+WSL2 では、sima-cli は SDK コンテナの作成時と、既存のコンテナを起動する前に毎回、ディストリビューションのネットワークアダプター（NAT モードでは `eth0`）のアドレスを `browser-ice-address` に書き込みます。このアドレスは WSL の再起動時に変わることがあるためです。Insight はこのアドレスを WebRTC（ビデオビューアーと Web カメラの配信）用にブラウザーへ提示します。Windows 上のブラウザーは、Windows から WSL へは TCP しか転送されないため、この用途に `localhost` を使用できず、CloudEx や VPN のトンネルアドレスにも到達できません。`CONTAINER_HOST_IP` は DevKit 向けのアドレスのままです。手動で書き込んだ値は次回の起動時に置き換えられます。Insight はこのファイルを起動時に読み込みます。実行中のコンテナでファイルを変更した場合は、そのコンテナ内で `insight-admin restart` を実行してください。
 
 ホスト型 ALB/共有イングレスのプロビジョニングでは、**SDK セットアップの後**にルーティングの上書きを適用する必要があります。公開 URL を `launch-url` に、`proxy` を `url-routing` に書き込み、Insight を再起動して `/api/health` と `/api/viewer-url` を確認してください。SDK コンテナを再作成するとルーティングは `direct` にリセットされるため、ホスティングのプロビジョニング手順で毎回 `proxy` を再適用する必要があります。この統合はホスティングチームが担当します。CloudEx の転送と ALB/nginx のルールは別途構成します。
 

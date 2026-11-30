@@ -42,6 +42,7 @@ EDGEMATIC_STUDIO_TERMINAL_PORT_RANGE = "8761-8770"
 CODE_UI_SECRET_BYTES = 32
 CODE_UI_CREDENTIAL_CACHE_FILE = "sdk-code-ui-tokens.json"
 INSIGHT_BROWSER_ICE_ADDRESS_FILE = "browser-ice-address"
+SYS_CLASS_NET = Path("/sys/class/net")
 console = Console()
 
 
@@ -755,27 +756,65 @@ def _write_insight_url_routing(config_dir: Path) -> None:
     (config_dir / "url-routing").write_text("direct\n", encoding="utf-8")
 
 
-def _wsl_windows_reachable_ipv4() -> str:
-    """Return the IPv4 a Windows browser reaches this WSL2 distro at, or "" elsewhere.
-
-    WSL2 forwards only TCP from Windows localhost into the distro, so a Windows
-    browser can send WebRTC UDP to Docker-published ports only at the distro's
-    own address: the source of its default route, eth0 in NAT mode. A CloudEx
-    or VPN tunnel address, which DevKit setup may choose as CONTAINER_HOST_IP,
-    is routable inside the distro but not from Windows.
-    """
-    if not _is_wsl():
-        return ""
+def _default_route_source_ipv4() -> str:
+    """Return the source address the kernel would use for an off-host destination."""
     probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         # A UDP connect sends nothing; it only selects the route and source address.
         probe.connect(("192.0.2.1", 9))
-        address = probe.getsockname()[0]
+        return probe.getsockname()[0]
     except OSError:
         return ""
     finally:
         probe.close()
-    return address if _is_usable_ipv4(address) else ""
+
+
+def _network_adapter_ipv4s() -> List[str]:
+    """Usable IPv4s on interfaces backed by a network device, in interface order.
+
+    In WSL2 these are the Hyper-V adapters (hv_netvsc). VPN and tunnel
+    interfaces (CloudEx WireGuard, Tailscale, OpenVPN), Docker bridges and veth
+    pairs are virtual and have no device link, whatever they are named.
+    """
+    try:
+        import psutil
+    except Exception:
+        return []
+
+    adapters = []
+    for iface, addrs in psutil.net_if_addrs().items():
+        sys_iface = SYS_CLASS_NET / iface
+        if not (sys_iface / "device").exists():
+            continue
+        try:
+            ifindex = int((sys_iface / "ifindex").read_text().strip())
+        except (OSError, ValueError):
+            continue
+        for addr in addrs:
+            if addr.family == socket.AF_INET and _is_usable_ipv4(addr.address):
+                adapters.append((ifindex, addr.address))
+    return [address for _ifindex, address in sorted(adapters)]
+
+
+def _wsl_windows_reachable_ipv4() -> str:
+    """Return the IPv4 a Windows browser reaches this WSL2 distro at, or "" elsewhere.
+
+    WSL2 forwards only TCP from Windows localhost into the distro, so a Windows
+    browser can send WebRTC UDP to Docker-published ports only at an address on
+    the distro's network adapter (eth0 in NAT mode). A CloudEx or VPN tunnel
+    address, which DevKit setup may choose as CONTAINER_HOST_IP, is routable
+    inside the distro but not from Windows, and a full-tunnel VPN can also own
+    the default route, so only adapter addresses are considered. Among them the
+    default route's source wins, which picks the active adapter in mirrored
+    mode, where every Windows adapter appears in the distro.
+    """
+    if not _is_wsl():
+        return ""
+    adapter_ips = _network_adapter_ipv4s()
+    if not adapter_ips:
+        return ""
+    route_source = _default_route_source_ipv4()
+    return route_source if route_source in adapter_ips else adapter_ips[0]
 
 
 def write_insight_browser_ice_address(config_dir: Path) -> str:

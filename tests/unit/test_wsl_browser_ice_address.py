@@ -1,7 +1,10 @@
 """On WSL2, Insight's browser WebRTC candidate must be the distro address Windows can reach."""
+import socket
+from collections import namedtuple
 from pathlib import Path
 from unittest.mock import patch
 
+import psutil
 import pytest
 
 from sima_cli.sdk import neat
@@ -9,6 +12,9 @@ from sima_cli.sdk import network_doctor
 
 WSL_ADDRESS = "172.28.174.62"
 TUNNEL_ADDRESS = "10.252.180.1"
+VPN_ADDRESS = "100.101.102.103"
+
+_Addr = namedtuple("_Addr", "family address")
 
 
 class _RouteProbe:
@@ -30,30 +36,88 @@ class _RouteProbe:
         self.closed = True
 
 
+def _host(tmp_path, interfaces):
+    """Fake /sys/class/net and psutil for interfaces given as (name, ifindex, has_device, ipv4)."""
+    sys_net = tmp_path / "sys-class-net"
+    addrs = {}
+    for name, ifindex, has_device, ipv4 in interfaces:
+        (sys_net / name).mkdir(parents=True)
+        (sys_net / name / "ifindex").write_text(f"{ifindex}\n")
+        if has_device:
+            (sys_net / name / "device").mkdir()
+        addrs[name] = [_Addr(socket.AF_INET, ipv4)] if ipv4 else []
+    return sys_net, addrs
+
+
+def _reachable(tmp_path, interfaces, route_source):
+    sys_net, addrs = _host(tmp_path, interfaces)
+    with patch.object(neat, "_is_wsl", return_value=True), \
+         patch.object(neat, "SYS_CLASS_NET", sys_net), \
+         patch.object(psutil, "net_if_addrs", return_value=addrs), \
+         patch.object(neat, "_default_route_source_ipv4", return_value=route_source):
+        return neat._wsl_windows_reachable_ipv4()
+
+
+NAT_MODE = [
+    ("lo", 1, False, "127.0.0.1"),
+    ("eth0", 2, True, WSL_ADDRESS),
+    ("docker0", 4, False, "172.17.0.1"),
+    ("br-921a89a7800b", 5, False, "172.20.0.1"),
+]
+
+
 def test_reachable_address_is_empty_off_wsl():
     with patch.object(neat, "_is_wsl", return_value=False), \
-         patch.object(neat.socket, "socket") as make_socket:
+         patch.object(neat, "_network_adapter_ipv4s") as adapters, \
+         patch.object(neat, "_default_route_source_ipv4") as route:
         assert neat._wsl_windows_reachable_ipv4() == ""
-    make_socket.assert_not_called()
+    adapters.assert_not_called()
+    route.assert_not_called()
 
 
-def test_reachable_address_is_the_default_route_source_on_wsl():
+def test_nat_mode_uses_eth0(tmp_path):
+    assert _reachable(tmp_path, NAT_MODE, route_source=WSL_ADDRESS) == WSL_ADDRESS
+
+
+@pytest.mark.parametrize("tunnel", [
+    ("tailscale0", 3, False, VPN_ADDRESS),
+    ("cloudex0", 3, False, TUNNEL_ADDRESS),
+    ("wg-anything", 3, False, TUNNEL_ADDRESS),
+])
+def test_a_vpn_owning_the_default_route_is_never_chosen(tmp_path, tunnel):
+    # A full-tunnel VPN takes the default route; its address is unreachable from
+    # Windows whatever the interface is called.
+    assert _reachable(tmp_path, NAT_MODE + [tunnel], route_source=tunnel[3]) == WSL_ADDRESS
+
+
+def test_mirrored_mode_prefers_the_adapter_carrying_the_default_route(tmp_path):
+    mirrored = [
+        ("eth0", 2, True, "192.168.56.1"),
+        ("eth1", 3, True, "10.0.0.42"),
+    ]
+    assert _reachable(tmp_path, mirrored, route_source="10.0.0.42") == "10.0.0.42"
+
+
+def test_without_a_default_route_the_first_adapter_is_used(tmp_path):
+    assert _reachable(tmp_path, NAT_MODE, route_source="") == WSL_ADDRESS
+
+
+def test_no_adapter_address_writes_nothing(tmp_path):
+    no_ipv4 = [("lo", 1, False, "127.0.0.1"), ("eth0", 2, True, None), ("docker0", 4, False, "172.17.0.1")]
+    assert _reachable(tmp_path, no_ipv4, route_source="172.17.0.1") == ""
+
+
+def test_default_route_source_reads_the_probe_and_closes_it():
     probe = _RouteProbe(source=WSL_ADDRESS)
-    with patch.object(neat, "_is_wsl", return_value=True), \
-         patch.object(neat.socket, "socket", return_value=probe):
-        assert neat._wsl_windows_reachable_ipv4() == WSL_ADDRESS
+    with patch.object(neat.socket, "socket", return_value=probe):
+        assert neat._default_route_source_ipv4() == WSL_ADDRESS
     assert probe.closed
 
 
-@pytest.mark.parametrize("probe", [
-    _RouteProbe(error=OSError("Network is unreachable")),
-    _RouteProbe(source="0.0.0.0"),
-    _RouteProbe(source="127.0.0.1"),
-])
-def test_reachable_address_is_empty_without_a_usable_route(probe):
-    with patch.object(neat, "_is_wsl", return_value=True), \
-         patch.object(neat.socket, "socket", return_value=probe):
-        assert neat._wsl_windows_reachable_ipv4() == ""
+def test_default_route_source_is_empty_without_a_route():
+    probe = _RouteProbe(error=OSError("Network is unreachable"))
+    with patch.object(neat.socket, "socket", return_value=probe):
+        assert neat._default_route_source_ipv4() == ""
     assert probe.closed
 
 

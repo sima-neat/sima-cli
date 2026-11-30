@@ -756,17 +756,21 @@ def _write_insight_url_routing(config_dir: Path) -> None:
     (config_dir / "url-routing").write_text("direct\n", encoding="utf-8")
 
 
-def _default_route_source_ipv4() -> str:
-    """Return the source address the kernel would use for an off-host destination."""
-    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+def _wsl_networking_mode() -> str:
+    """Return WSL's networking mode as wslinfo reports it ("nat", "mirrored", ...), or "" if unknown."""
     try:
-        # A UDP connect sends nothing; it only selects the route and source address.
-        probe.connect(("192.0.2.1", 9))
-        return probe.getsockname()[0]
-    except OSError:
+        result = subprocess.run(
+            ["wslinfo", "--networking-mode"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
         return ""
-    finally:
-        probe.close()
+    if result.returncode != 0:
+        return ""
+    return (result.stdout or "").strip().lower()
 
 
 def _network_adapter_ipv4s() -> List[str]:
@@ -797,24 +801,23 @@ def _network_adapter_ipv4s() -> List[str]:
 
 
 def _wsl_windows_reachable_ipv4() -> str:
-    """Return the IPv4 a Windows browser reaches this WSL2 distro at, or "" elsewhere.
+    """Return the IPv4 a Windows browser reaches this WSL2 distro at in NAT mode, or "".
 
-    WSL2 forwards only TCP from Windows localhost into the distro, so a Windows
-    browser can send WebRTC UDP to Docker-published ports only at an address on
-    the distro's network adapter (eth0 in NAT mode). A CloudEx or VPN tunnel
+    In NAT mode WSL2 forwards only TCP from Windows localhost into the distro,
+    so a Windows browser can send WebRTC UDP to Docker-published ports only at
+    the address of the distro's network adapter (eth0). A CloudEx or VPN tunnel
     address, which DevKit setup may choose as CONTAINER_HOST_IP, is routable
-    inside the distro but not from Windows, and a full-tunnel VPN can also own
-    the default route, so only adapter addresses are considered. Among them the
-    default route's source wins, which picks the active adapter in mirrored
-    mode, where every Windows adapter appears in the distro.
+    inside the distro but not from Windows, even when the tunnel owns the
+    default route, so only adapter addresses are considered.
+
+    Any other mode returns "". In mirrored mode the adapters carry the Windows
+    host's own addresses, which reach the distro only with hostAddressLoopback
+    enabled (off by default), while 127.0.0.1 always does.
     """
-    if not _is_wsl():
+    if not _is_wsl() or _wsl_networking_mode() != "nat":
         return ""
     adapter_ips = _network_adapter_ipv4s()
-    if not adapter_ips:
-        return ""
-    route_source = _default_route_source_ipv4()
-    return route_source if route_source in adapter_ips else adapter_ips[0]
+    return adapter_ips[0] if adapter_ips else ""
 
 
 def _docker_engine_runs_in_this_distro() -> bool:
@@ -839,7 +842,7 @@ def _docker_engine_runs_in_this_distro() -> bool:
 
 
 def write_insight_browser_ice_address(config_dir: Path) -> str:
-    """On WSL2, point Insight's browser WebRTC candidates at the Windows-reachable address.
+    """On WSL2 in NAT mode, point Insight's browser WebRTC candidates at the Windows-reachable address.
 
     Insight reads browser-ice-address at startup and advertises it to browsers
     (Video Viewer and webcam publishing) instead of CONTAINER_HOST_IP, which

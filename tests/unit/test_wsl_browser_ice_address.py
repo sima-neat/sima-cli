@@ -1,4 +1,4 @@
-"""On WSL2, Insight's browser WebRTC candidate must be the distro address Windows can reach."""
+"""On WSL2 in NAT mode, Insight's browser WebRTC candidate must be the distro address Windows can reach."""
 import socket
 from collections import namedtuple
 from pathlib import Path
@@ -13,27 +13,9 @@ from sima_cli.sdk import network_doctor
 WSL_ADDRESS = "172.28.174.62"
 TUNNEL_ADDRESS = "10.252.180.1"
 VPN_ADDRESS = "100.101.102.103"
+WINDOWS_HOST_ADDRESS = "192.168.1.23"
 
 _Addr = namedtuple("_Addr", "family address")
-
-
-class _RouteProbe:
-    """Stands in for the UDP socket used to read the default route's source address."""
-
-    def __init__(self, source=None, error=None):
-        self.source = source
-        self.error = error
-        self.closed = False
-
-    def connect(self, _address):
-        if self.error:
-            raise self.error
-
-    def getsockname(self):
-        return (self.source, 40123)
-
-    def close(self):
-        self.closed = True
 
 
 def _host(tmp_path, interfaces):
@@ -49,12 +31,12 @@ def _host(tmp_path, interfaces):
     return sys_net, addrs
 
 
-def _reachable(tmp_path, interfaces, route_source):
+def _reachable(tmp_path, interfaces, mode="nat"):
     sys_net, addrs = _host(tmp_path, interfaces)
     with patch.object(neat, "_is_wsl", return_value=True), \
+         patch.object(neat, "_wsl_networking_mode", return_value=mode), \
          patch.object(neat, "SYS_CLASS_NET", sys_net), \
-         patch.object(psutil, "net_if_addrs", return_value=addrs), \
-         patch.object(neat, "_default_route_source_ipv4", return_value=route_source):
+         patch.object(psutil, "net_if_addrs", return_value=addrs):
         return neat._wsl_windows_reachable_ipv4()
 
 
@@ -68,15 +50,15 @@ NAT_MODE = [
 
 def test_reachable_address_is_empty_off_wsl():
     with patch.object(neat, "_is_wsl", return_value=False), \
-         patch.object(neat, "_network_adapter_ipv4s") as adapters, \
-         patch.object(neat, "_default_route_source_ipv4") as route:
+         patch.object(neat, "_wsl_networking_mode") as mode, \
+         patch.object(neat, "_network_adapter_ipv4s") as adapters:
         assert neat._wsl_windows_reachable_ipv4() == ""
+    mode.assert_not_called()
     adapters.assert_not_called()
-    route.assert_not_called()
 
 
 def test_nat_mode_uses_eth0(tmp_path):
-    assert _reachable(tmp_path, NAT_MODE, route_source=WSL_ADDRESS) == WSL_ADDRESS
+    assert _reachable(tmp_path, NAT_MODE) == WSL_ADDRESS
 
 
 @pytest.mark.parametrize("tunnel", [
@@ -84,41 +66,56 @@ def test_nat_mode_uses_eth0(tmp_path):
     ("cloudex0", 3, False, TUNNEL_ADDRESS),
     ("wg-anything", 3, False, TUNNEL_ADDRESS),
 ])
-def test_a_vpn_owning_the_default_route_is_never_chosen(tmp_path, tunnel):
-    # A full-tunnel VPN takes the default route; its address is unreachable from
-    # Windows whatever the interface is called.
-    assert _reachable(tmp_path, NAT_MODE + [tunnel], route_source=tunnel[3]) == WSL_ADDRESS
+def test_a_vpn_or_tunnel_is_never_chosen(tmp_path, tunnel):
+    # A full-tunnel VPN can take the default route; its address is unreachable
+    # from Windows whatever the interface is called.
+    assert _reachable(tmp_path, NAT_MODE + [tunnel]) == WSL_ADDRESS
 
 
-def test_mirrored_mode_prefers_the_adapter_carrying_the_default_route(tmp_path):
-    mirrored = [
-        ("eth0", 2, True, "192.168.56.1"),
-        ("eth1", 3, True, "10.0.0.42"),
-    ]
-    assert _reachable(tmp_path, mirrored, route_source="10.0.0.42") == "10.0.0.42"
+MIRRORED_MODE = [
+    ("lo", 1, False, "127.0.0.1"),
+    ("eth0", 2, True, WINDOWS_HOST_ADDRESS),
+    ("eth1", 3, True, "10.0.0.42"),
+    ("loopback0", 4, False, None),
+]
 
 
-def test_without_a_default_route_the_first_adapter_is_used(tmp_path):
-    assert _reachable(tmp_path, NAT_MODE, route_source="") == WSL_ADDRESS
+@pytest.mark.parametrize("mode", ["mirrored", "virtioproxy", "none", ""])
+def test_only_nat_mode_has_a_known_reachable_address(tmp_path, mode):
+    # In mirrored mode the adapters carry the Windows host's own addresses, which
+    # reach the distro only with hostAddressLoopback=true (default false).
+    assert _reachable(tmp_path, MIRRORED_MODE, mode=mode) == ""
 
 
 def test_no_adapter_address_writes_nothing(tmp_path):
     no_ipv4 = [("lo", 1, False, "127.0.0.1"), ("eth0", 2, True, None), ("docker0", 4, False, "172.17.0.1")]
-    assert _reachable(tmp_path, no_ipv4, route_source="172.17.0.1") == ""
+    assert _reachable(tmp_path, no_ipv4) == ""
 
 
-def test_default_route_source_reads_the_probe_and_closes_it():
-    probe = _RouteProbe(source=WSL_ADDRESS)
-    with patch.object(neat.socket, "socket", return_value=probe):
-        assert neat._default_route_source_ipv4() == WSL_ADDRESS
-    assert probe.closed
+class _Completed:
+    """Stands in for the subprocess.CompletedProcess of a probe command."""
+
+    def __init__(self, returncode, stdout):
+        self.returncode = returncode
+        self.stdout = stdout
 
 
-def test_default_route_source_is_empty_without_a_route():
-    probe = _RouteProbe(error=OSError("Network is unreachable"))
-    with patch.object(neat.socket, "socket", return_value=probe):
-        assert neat._default_route_source_ipv4() == ""
-    assert probe.closed
+def _run_probe(result):
+    outcome = {"side_effect": result} if isinstance(result, Exception) else {"return_value": result}
+    return patch.object(neat.subprocess, "run", **outcome)
+
+
+@pytest.mark.parametrize("result, mode", [
+    (_Completed(0, "nat\n"), "nat"),
+    (_Completed(0, "mirrored\n"), "mirrored"),
+    (_Completed(0, "VirtioProxy\n"), "virtioproxy"),
+    (_Completed(1, ""), ""),
+    (FileNotFoundError("wslinfo"), ""),
+])
+def test_networking_mode_comes_from_wslinfo(result, mode):
+    with _run_probe(result) as run:
+        assert neat._wsl_networking_mode() == mode
+    assert run.call_args.args[0] == ["wslinfo", "--networking-mode"]
 
 
 def test_write_replaces_a_stale_wsl_address(tmp_path):
@@ -148,22 +145,15 @@ def test_write_leaves_the_file_alone_with_docker_desktop(tmp_path):
     assert (tmp_path / "browser-ice-address").read_text() == "192.168.1.50\n"
 
 
-class _DockerInfo:
-    def __init__(self, returncode, stdout):
-        self.returncode = returncode
-        self.stdout = stdout
-
-
 @pytest.mark.parametrize("result, local", [
-    (_DockerInfo(0, "Ubuntu 24.04.5 LTS\n"), True),
-    (_DockerInfo(0, "Docker Desktop\n"), False),
-    (_DockerInfo(1, ""), False),
-    (_DockerInfo(0, "\n"), False),
+    (_Completed(0, "Ubuntu 24.04.5 LTS\n"), True),
+    (_Completed(0, "Docker Desktop\n"), False),
+    (_Completed(1, ""), False),
+    (_Completed(0, "\n"), False),
     (FileNotFoundError("docker"), False),
 ])
 def test_engine_probe_accepts_only_a_confirmed_local_engine(result, local):
-    outcome = {"side_effect": result} if isinstance(result, Exception) else {"return_value": result}
-    with patch.object(neat.subprocess, "run", **outcome) as run:
+    with _run_probe(result) as run:
         assert neat._docker_engine_runs_in_this_distro() is local
     assert run.call_args.args[0] == ["docker", "info", "--format", "{{.OperatingSystem}}"]
 
@@ -196,6 +186,22 @@ def test_starting_an_existing_container_refreshes_the_wsl_address(tmp_path):
          patch.object(neat, "_docker_engine_runs_in_this_distro", return_value=True):
         network_doctor.ensure_existing_neat_container_startable("sdk-latest")
     assert (tmp_path / "browser-ice-address").read_text() == f"{WSL_ADDRESS}\n"
+
+
+def test_starting_an_existing_container_keeps_the_override_in_mirrored_mode(tmp_path):
+    # Mirrored mode with the default hostAddressLoopback=false: the adapter holds
+    # the Windows host's address, and only the loopback override works.
+    (tmp_path / "browser-ice-address").write_text("127.0.0.1\n")
+    sys_net, addrs = _host(tmp_path / "host", MIRRORED_MODE)
+    with patch.object(network_doctor, "inspect_container", return_value=_inspect_with_config_mount(tmp_path)), \
+         patch.object(network_doctor, "stale_saved_port_binding_conflicts", return_value=[]), \
+         patch.object(neat, "_is_wsl", return_value=True), \
+         patch.object(neat, "_wsl_networking_mode", return_value="mirrored"), \
+         patch.object(neat, "SYS_CLASS_NET", sys_net), \
+         patch.object(psutil, "net_if_addrs", return_value=addrs), \
+         patch.object(neat, "_docker_engine_runs_in_this_distro", return_value=True):
+        network_doctor.ensure_existing_neat_container_startable("sdk-latest")
+    assert (tmp_path / "browser-ice-address").read_text() == "127.0.0.1\n"
 
 
 def test_starting_an_existing_container_survives_an_unwritable_config(tmp_path, capsys):

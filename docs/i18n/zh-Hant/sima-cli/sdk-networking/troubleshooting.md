@@ -99,7 +99,7 @@ neat --json
 
 SDK 設定程序不會變更 `launch-url`。除了下文說明的 WSL2 情況之外，也不會變更 `browser-ice-address`。CloudEx DevKit 配對與瀏覽器 URL 路由是分開的。`--no-insight` 與 `--minimal` 不會寫入路由宣告。重複使用現有容器時，不會執行這個建立時的初始化程序。
 
-在發行版內安裝 Docker Engine 的 WSL2 上，sima-cli 會在建立 SDK 容器時，以及每次啟動現有容器之前，將發行版網路介面卡的位址（NAT 模式下為 `eth0`）寫入 `browser-ice-address`，因為此位址可能會在 WSL 重新啟動後變更。Insight 會將此位址提供給瀏覽器用於 WebRTC（視訊檢視器與網路攝影機發布）。由於 Windows 只會將 TCP 轉送至 WSL，Windows 上的瀏覽器無法為此使用 `localhost`，也無法連線到 CloudEx 或 VPN 通道位址。`CONTAINER_HOST_IP` 仍是供 DevKit 使用的位址。手動寫入的值會在下次啟動時被取代。使用 Docker Desktop 時，sima-cli 不會變更此檔案。Insight 會在啟動時讀取此檔案：若在執行中的容器內變更此檔案，請在該容器內執行 `insight-admin restart`。
+在使用預設 NAT 模式並於發行版內安裝 Docker Engine 的 WSL2 上，sima-cli 會在建立 SDK 容器時，以及每次啟動現有容器之前，將發行版 `eth0` 介面卡的位址寫入 `browser-ice-address`，因為此位址可能會在 WSL 重新啟動後變更。Insight 會將此位址提供給瀏覽器用於 WebRTC（視訊檢視器與網路攝影機發布）。由於 Windows 只會將 TCP 轉送至 WSL，Windows 上的瀏覽器無法為此使用 `localhost`，也無法連線到 CloudEx 或 VPN 通道位址。`CONTAINER_HOST_IP` 仍是供 DevKit 使用的位址。手動寫入的值會在下次啟動時被取代。在鏡像模式等其他網路模式下，或使用 Docker Desktop 時，sima-cli 不會變更此檔案。Insight 會在啟動時讀取此檔案：若在執行中的容器內變更此檔案，請在該容器內執行 `insight-admin restart`。
 
 託管 ALB／共用入口的佈建程序必須在 **SDK 設定完成後**套用路由覆寫：將公開 URL 寫入 `launch-url`，並將 `proxy` 寫入 `url-routing`，然後重新啟動 Insight 並驗證 `/api/health` 與 `/api/viewer-url`。重新建立 SDK 容器會將路由重設為 `direct`，因此託管佈建步驟每次都必須重新套用 `proxy`。此整合由託管團隊負責。CloudEx 傳輸與 ALB/nginx 規則需另外設定。
 

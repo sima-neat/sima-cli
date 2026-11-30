@@ -16,7 +16,7 @@ sima-cli cloudex connect [OPTIONS]
 | --- | --- |
 | `--key-file` | Read the allocation key from a mode-0600 file. |
 | `--key-stdin` | Read the allocation key from standard input for automation. |
-| `--allocation` | Connect to your NeatOps allocation ID without copying a key (requires -i). |
+| `--allocation` | Connect to an internal allocation ID without copying a key (requires -i). |
 | `--environment` | Vulcan environment (requires -i). (default: production) |
 | `--transport` | Troubleshooting only: force a connection path instead of trying direct first, then the relay. |
 | `--attempts` | Troubleshooting only: the most direct attempts to make before the relay attempt. |
@@ -38,8 +38,8 @@ Options:
                                   file.
   --key-stdin                     Read the allocation key from standard input
                                   for automation.
-  --allocation TEXT               Connect to your NeatOps allocation ID
-                                  without copying a key (requires -i).
+  --allocation TEXT               Connect to an internal allocation ID without
+                                  copying a key (requires -i).
   --environment [production|staging]
                                   Vulcan environment (requires -i).  [default:
                                   production]

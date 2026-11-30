@@ -257,8 +257,8 @@ def _require_vulcan(feature=None):
     if feature is None:
         feature = "sima-cli cloudex " + ctx.info_name if ctx is not None else "This command"
     raise click.ClickException(
-        "{} manages internal Vulcan NeatOps leases and requires -i. Request a DevKit in the "
-        "SiMa Developer Portal, then connect with sima-cli cloudex connect --key-file FILE.".format(feature)
+        "{} is internal and requires -i. Request a DevKit in the SiMa Developer Portal, "
+        "then connect with sima-cli cloudex connect --key-file FILE.".format(feature)
     )
 
 
@@ -279,6 +279,16 @@ def _require_vulcan_environment(environment):
 INTERNAL_COMMANDS = ("devices", "request", "release")
 
 
+def _group_flags(args):
+    """The group's own flags: the options it consumes before its subcommand."""
+    flags = []
+    for arg in args:
+        if not arg.startswith("-"):
+            break
+        flags.append(arg)
+    return flags
+
+
 class CloudExGroup(click.Group):
     """List the internal NeatOps lease commands only for an internal invocation.
 
@@ -286,9 +296,20 @@ class CloudExGroup(click.Group):
     command reference, while sima-cli -i cloudex --help still shows them.
     """
 
+    def parse_args(self, ctx, args):
+        # --help is eager, so it prints before this group's callback records the
+        # flag. Note the group's own -i here, for help formatting only; gating
+        # still reads the value the callback resolved.
+        ctx.meta["cloudex_help_internal"] = any(
+            flag in ("-i", "--internal") for flag in _group_flags(args)
+        )
+        return super().parse_args(ctx, args)
+
     def format_commands(self, ctx, formatter):
         super().format_commands(ctx, formatter)
-        if not (isinstance(ctx.obj, dict) and ctx.obj.get("internal")):
+        internal = (isinstance(ctx.obj, dict) and ctx.obj.get("internal")) or \
+            ctx.meta.get("cloudex_help_internal")
+        if not internal:
             return
         rows = [
             (name, self.commands[name].get_short_help_str(limit=45))
@@ -300,7 +321,7 @@ class CloudExGroup(click.Group):
 
 
 @click.group(name="cloudex", cls=CloudExGroup)
-@click.option("-i", "--internal", is_flag=True, help="Use internal Vulcan CloudEx and NeatOps authentication.")
+@click.option("-i", "--internal", is_flag=True, help="Use the internal SiMa CloudEx service, authorized SiMa employees only.")
 @click.pass_context
 def cloudex_group(ctx, internal):
     """Connect to a DevKit allocated to you over an encrypted tunnel."""
@@ -319,7 +340,7 @@ def cloudex_group(ctx, internal):
     is_flag=True,
     help="Read the allocation key from standard input for automation.",
 )
-@click.option("--allocation", help="Connect to your NeatOps allocation ID without copying a key (requires -i).")
+@click.option("--allocation", help="Connect to an internal allocation ID without copying a key (requires -i).")
 @click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
 @click.option(
     "--transport",
@@ -362,10 +383,15 @@ def connect_command(key_file, key_stdin, allocation, environment, transport, att
     "--branch",
     default=DEFAULT_BRANCH,
     show_default=True,
-    help="Kerrigan branch whose latest forwarder should be installed.",
+    hidden=True,
+    help="Internal: install the forwarder from this source branch (requires -i).",
 )
 def update_command(branch):
     """Install or update the native CloudEx forwarder."""
+    # The branch selects which build runs as root during installation, so leave
+    # that choice to internal callers and install the released branch otherwise.
+    if branch != DEFAULT_BRANCH:
+        _require_vulcan("sima-cli cloudex update --branch")
     try:
         console.print("[cyan]→[/cyan] Authorizing CloudEx forwarder installation")
         _authorize_supported_host()
@@ -1046,7 +1072,7 @@ def _neatops_api(environment):
 @cloudex_group.command("login")
 @click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
 def login_command(environment):
-    """Sign in to the Developer Portal, or NeatOps with -i."""
+    """Sign in to the Developer Portal, or the internal service with -i."""
     _require_vulcan_environment(environment)
     if not _internal_cloudex():
         from sima_cli.auth.devportal import login_external
@@ -1064,7 +1090,7 @@ def login_command(environment):
 @cloudex_group.command("logout")
 @click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
 def logout_command(environment):
-    """Sign out of the Developer Portal, or NeatOps with -i; keep leases."""
+    """Sign out of the Developer Portal, or the internal service with -i; keep leases."""
     _require_vulcan_environment(environment)
     if not _internal_cloudex():
         from sima_cli.auth.auth0 import clear_external_login_state

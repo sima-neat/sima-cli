@@ -1,6 +1,6 @@
 # `sima-cli cloudex logout`
 
-Sign out of the Developer Portal, or NeatOps with -i; keep leases.
+Sign out of the Developer Portal, or the internal service with -i; keep leases.
 
 Parent command: [`sima-cli cloudex`](./sima-cli-cloudex.md)
 
@@ -25,7 +25,8 @@ None.
 ```text
 Usage: sima-cli cloudex logout [OPTIONS]
 
-  Sign out of the Developer Portal, or NeatOps with -i; keep leases.
+  Sign out of the Developer Portal, or the internal service with -i; keep
+  leases.
 
 Options:
   --environment [production|staging]

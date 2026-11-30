@@ -1248,3 +1248,40 @@ def test_untried_paths_are_reported_as_untried():
     assert client._paths_attempted(plan, [20.0]) == (
         "direct (20s budget), relay (not tried; the connection deadline expired)"
     )
+
+
+def test_direct_attempt_cannot_spend_the_window_reserved_for_the_relay(tmp_path, monkeypatch):
+    """A p2p attempt whose ICE selects the relay must not starve the relay attempt."""
+    store = client.SessionStore(tmp_path)
+    profile = allocation_profile()
+    api = Mock(url=profile["api_url"], requester=profile["requester"],
+               secret=profile["allocation_secret"], allocation_id=profile["allocation_id"])
+    api.call.return_value = {"session_id": "d" * 32, "expires_at": 9999999999,
+                             "wireguard": {"remote_address": "10.252.1.2/32"}}
+    monkeypatch.setattr(client.CloudExAPI, "from_profile", Mock(return_value=api))
+    monkeypatch.setattr(client, "authorize_admin", Mock())
+    monkeypatch.setattr(client, "_forwarder_sudo_prefix", Mock(return_value=[]))
+    monkeypatch.setattr(installer, "ensure_forwarder", Mock(return_value=tmp_path / "forwarder"))
+    monkeypatch.setattr(client, "disconnect_session", Mock())
+    monkeypatch.setattr(client.subprocess, "Popen", Mock(return_value=Mock(pid=123)))
+    clock = Mock(return_value=1000)
+    monkeypatch.setattr(client.time, "time", clock)
+    windows = []
+
+    def wait_for_attempt(_sid, _process, _report, _log, deadline, _progress, **kwargs):
+        windows.append((deadline, kwargs["relay_deadline"]))
+        # The forwarder would run until the later of the two deadlines.
+        clock.return_value = max(deadline, kwargs["relay_deadline"])
+        if len(windows) == 1:
+            raise client.DirectHandshakeError("ICE selected the relay but stalled")
+        return {"status": "connected", "path": "relay"}
+
+    monkeypatch.setattr(client, "_wait_forwarder", wait_for_attempt)
+
+    result = client.connect(profile, store, Mock())
+
+    direct_deadline, direct_relay_deadline = windows[0]
+    relay_deadline = windows[1][0]
+    assert direct_relay_deadline == direct_deadline
+    assert relay_deadline - direct_deadline >= client.RELAY_SETUP_WINDOW_SECONDS
+    assert result["ice_path"] == "relay"

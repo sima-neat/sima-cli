@@ -1,6 +1,6 @@
 # `sima-cli cloudex login`
 
-Sign in to the Developer Portal, or NeatOps with -i.
+Sign in to the Developer Portal, or the internal service with -i.
 
 Parent command: [`sima-cli cloudex`](./sima-cli-cloudex.md)
 
@@ -25,7 +25,7 @@ None.
 ```text
 Usage: sima-cli cloudex login [OPTIONS]
 
-  Sign in to the Developer Portal, or NeatOps with -i.
+  Sign in to the Developer Portal, or the internal service with -i.
 
 Options:
   --environment [production|staging]

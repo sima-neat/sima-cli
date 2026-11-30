@@ -14,7 +14,7 @@ sima-cli cloudex update [OPTIONS]
 
 | Name | Description |
 | --- | --- |
-| `--branch` | Kerrigan branch whose latest forwarder should be installed. (default: develop) |
+| `--branch` | Internal: install the forwarder from this source branch (requires -i). (default: develop) |
 
 ## Arguments
 
@@ -28,7 +28,5 @@ Usage: sima-cli cloudex update [OPTIONS]
   Install or update the native CloudEx forwarder.
 
 Options:
-  --branch TEXT  Kerrigan branch whose latest forwarder should be installed.
-                 [default: develop]
-  --help         Show this message and exit.
+  --help  Show this message and exit.
 ```

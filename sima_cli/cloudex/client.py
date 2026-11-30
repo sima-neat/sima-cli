@@ -794,6 +794,11 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
         relay_deadline = min(connection_deadline, now + RELAY_SETUP_WINDOW_SECONDS)
         if selected_transport == "routed":
             attempt_deadline = max(attempt_deadline, relay_deadline)
+        elif any(later == "routed" for later, _budget in plan[number:]):
+            # The window the plan reserved belongs to the routed attempt still
+            # to come: a direct attempt that lands on the relay must not spend
+            # it, or the relay is starved exactly as it was before.
+            relay_deadline = attempt_deadline
         budgets.append(attempt_deadline - now)
         session_id = uuid.uuid4().hex
         session = {
@@ -855,12 +860,16 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
             log_path.chmod(0o600)
             session.update(status="connecting", forwarder_pid=process.pid)
             store.write_recovery(session)
+            # The allocation can expire before the planned window ends. Report
+            # the budget the forwarder really got, not the one it was promised.
+            effective_deadline = _connection_deadline(allocated, attempt_deadline)
+            budgets[-1] = max(0.0, effective_deadline - now)
             report = _wait_forwarder(
                 remote_session_id,
                 process,
                 report_path,
                 log_path,
-                _connection_deadline(allocated, attempt_deadline),
+                effective_deadline,
                 progress,
                 remote_status=lambda deadline: api.call(
                     "GET", "/v1/p2p/ice-sessions/" + remote_session_id,

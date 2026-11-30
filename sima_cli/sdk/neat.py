@@ -43,6 +43,7 @@ CODE_UI_SECRET_BYTES = 32
 CODE_UI_CREDENTIAL_CACHE_FILE = "sdk-code-ui-tokens.json"
 INSIGHT_BROWSER_ICE_ADDRESS_FILE = "browser-ice-address"
 SYS_CLASS_NET = Path("/sys/class/net")
+WSLINFO = "/bin/wslinfo"
 console = Console()
 
 
@@ -760,12 +761,16 @@ def _wsl_networking_mode() -> str:
     """Return WSL's networking mode as wslinfo reports it ("nat", "mirrored", ...), or "" if unknown."""
     try:
         result = subprocess.run(
-            ["wslinfo", "--networking-mode"],
+            [WSLINFO, "--networking-mode"],
             capture_output=True,
             text=True,
             timeout=10,
             check=False,
         )
+    except FileNotFoundError:
+        # WSL init links wslinfo at every boot since WSL 2.0.4, and stable WSL
+        # releases before it offer only NAT networking.
+        return "nat"
     except (OSError, subprocess.SubprocessError):
         return ""
     if result.returncode != 0:

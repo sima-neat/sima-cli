@@ -80,7 +80,7 @@ MIRRORED_MODE = [
 ]
 
 
-@pytest.mark.parametrize("mode", ["mirrored", "virtioproxy", "none", ""])
+@pytest.mark.parametrize("mode", ["mirrored", "bridged", "virtioproxy", "none", ""])
 def test_only_nat_mode_has_a_known_reachable_address(tmp_path, mode):
     # In mirrored mode the adapters carry the Windows host's own addresses, which
     # reach the distro only with hostAddressLoopback=true (default false).
@@ -109,13 +109,16 @@ def _run_probe(result):
     (_Completed(0, "nat\n"), "nat"),
     (_Completed(0, "mirrored\n"), "mirrored"),
     (_Completed(0, "VirtioProxy\n"), "virtioproxy"),
+    (_Completed(0, "bridged\n"), "bridged"),
     (_Completed(1, ""), ""),
-    (FileNotFoundError("wslinfo"), ""),
+    (PermissionError("wslinfo"), ""),
+    # WSL before 2.0.4 has no wslinfo and offers only NAT networking.
+    (FileNotFoundError("wslinfo"), "nat"),
 ])
 def test_networking_mode_comes_from_wslinfo(result, mode):
     with _run_probe(result) as run:
         assert neat._wsl_networking_mode() == mode
-    assert run.call_args.args[0] == ["wslinfo", "--networking-mode"]
+    assert run.call_args.args[0] == ["/bin/wslinfo", "--networking-mode"]
 
 
 def test_write_replaces_a_stale_wsl_address(tmp_path):

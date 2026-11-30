@@ -82,7 +82,7 @@ def _local_configuration():
     }
 
 
-def _published_audience(api_url, sign_in_domain):
+def _published_audience(api_url, sign_in_domain, on_warning=None):
     """The audience this deployment checks tokens against, read from the deployment.
 
     Its own settings rather than a value of ours: one image serves staging and
@@ -108,13 +108,19 @@ def _published_audience(api_url, sign_in_domain):
         raise CloudExError(
             "The DevKit service at {} published no API audience to sign in for".format(api_url))
     # The service compares the token's issuer byte for byte, so a deployment
-    # that trusts another tenant than the one we sign in to would refuse every
-    # call. Say that here rather than let it surface as an unexplained 401.
+    # that trusts a different tenant than the one we sign in to will refuse
+    # every call. Worth saying before that happens -- but said, not enforced:
+    # the deployment reads this host out of a secret and may spell the same
+    # tenant another way, and refusing here would kill a working path over a
+    # name. If the two really disagree the call ahead fails anyway, and the
+    # developer has already been told why.
     domain = auth.get("domain")
-    if isinstance(domain, str) and domain.rstrip("/") != sign_in_domain.rstrip("/"):
-        raise CloudExError(
+    if (on_warning is not None and isinstance(domain, str) and domain
+            and domain.rstrip("/") != sign_in_domain.rstrip("/")):
+        on_warning(
             "The DevKit service at {} accepts sign-ins from {}, but this sima-cli signs in to "
-            "{}. Check USE_STAGING_DEV_PORTAL.".format(api_url, domain, sign_in_domain))
+            "{}. If it refuses you, check USE_STAGING_DEV_PORTAL.".format(
+                api_url, domain, sign_in_domain))
     return audience
 
 
@@ -136,7 +142,10 @@ def _carries_audience(token, audience):
     """
     from sima_cli.auth.auth0 import decode_jwt_payload
 
-    claimed = decode_jwt_payload(token).get("aud")
+    claims = decode_jwt_payload(token)
+    if not isinstance(claims, dict):
+        return True  # Unreadable, like an opaque token: the service judges it.
+    claimed = claims.get("aud")
     if isinstance(claimed, str):
         return claimed == audience
     if isinstance(claimed, (list, tuple, set)):
@@ -212,15 +221,26 @@ class Arthas:
     def configuration(self):
         if self.config is None:
             local = _local_configuration()
-            local["audience"] = _published_audience(local["api_url"], local["sign_in_domain"])
+            local["audience"] = _published_audience(local["api_url"], local["sign_in_domain"],
+                                                    self.on_warning)
             self.config = local
         return self.config
 
-    def _portal_refresh_token(self):
+    @staticmethod
+    def _portal_tokens():
+        """The portal's stored tokens, or nothing if the file holds no object.
+
+        A file holding valid JSON that is not an object is as good as no
+        sign-in: read through `.get` it would raise an AttributeError out of a
+        command rather than ask the developer to sign in.
+        """
         from sima_cli.auth.auth0 import load_tokens
 
-        tokens = load_tokens() or {}
-        refresh = tokens.get("refresh_token")
+        tokens = load_tokens()
+        return tokens if isinstance(tokens, dict) else {}
+
+    def _portal_refresh_token(self):
+        refresh = self._portal_tokens().get("refresh_token")
         if not isinstance(refresh, str) or not refresh:
             raise LoginRequired("Sign in first with sima-cli cloudex login")
         return refresh
@@ -244,6 +264,15 @@ class Arthas:
             "audience": config["audience"],
         })
         if status == 200:
+            # First, before anything here can refuse what came back. A rotating
+            # tenant killed the refresh token we just sent the moment it
+            # answered, and the replacement is in this body: whether the access
+            # token beside it is one we can use has no bearing on that. Refusing
+            # the audience and dropping the replacement in the same breath would
+            # burn the developer's portal sign-in on every attempt -- and a token
+            # for the wrong audience is the expected answer until the tenant
+            # offers this one, so that is the common path, not the odd one.
+            self._keep_rotated_refresh_token(refresh, tokens.get("refresh_token"))
             token = tokens.get("access_token")
             lifetime = tokens.get("expires_in")
             if not isinstance(token, str) or not token:
@@ -252,7 +281,6 @@ class Arthas:
                 raise CloudExError("Developer Portal sign-in returned an invalid token lifetime")
             if not _carries_audience(token, config["audience"]):
                 raise CloudExError(AUDIENCE_NOT_AVAILABLE.format(config["audience"]))
-            self._keep_rotated_refresh_token(refresh, tokens.get("refresh_token"))
             self._token = token
             self._token_expires_at = time.time() + lifetime
             return token
@@ -294,9 +322,9 @@ class Arthas:
         """
         if not isinstance(returned, str) or not returned or returned == used:
             return
-        from sima_cli.auth.auth0 import TOKEN_FILE, load_tokens
+        from sima_cli.auth.auth0 import TOKEN_FILE
 
-        stored = load_tokens() or {}
+        stored = self._portal_tokens()
         if stored.get("refresh_token") == returned:
             return
         stored["refresh_token"] = returned

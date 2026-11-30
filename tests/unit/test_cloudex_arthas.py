@@ -141,14 +141,31 @@ def test_a_deployment_publishing_no_audience_says_so(monkeypatch, published):
         arthas._published_audience(API_URL, SIGN_IN_DOMAIN)
 
 
-def test_a_deployment_trusting_another_tenant_is_named_as_the_mismatch(monkeypatch):
-    """The service compares the issuer byte for byte, so this would be a bare 401."""
+def test_a_deployment_trusting_another_tenant_is_warned_about_not_refused(monkeypatch):
+    """The service compares the issuer byte for byte, so this would be a bare 401.
+
+    Warned rather than refused: the deployment reads that host out of a secret
+    and may spell the same tenant another way, and refusing would kill a working
+    path over a name.
+    """
     monkeypatch.setattr(arthas, "_json_request",
                         lambda *a, **k: (200, _published(domain="auth-dev.sima.ai")))
+    warnings = []
 
-    with pytest.raises(CloudExError, match="USE_STAGING_DEV_PORTAL") as failure:
-        arthas._published_audience(API_URL, SIGN_IN_DOMAIN)
-    assert "auth-dev.sima.ai" in str(failure.value)
+    assert arthas._published_audience(API_URL, SIGN_IN_DOMAIN, warnings.append) == AUDIENCE
+    assert len(warnings) == 1
+    assert "auth-dev.sima.ai" in warnings[0]
+    assert "USE_STAGING_DEV_PORTAL" in warnings[0]
+
+
+@pytest.mark.parametrize("domain", [SIGN_IN_DOMAIN, SIGN_IN_DOMAIN + "/", None, "", 7])
+def test_a_tenant_that_agrees_or_says_nothing_is_not_warned_about(monkeypatch, domain):
+    monkeypatch.setattr(arthas, "_json_request",
+                        lambda *a, **k: (200, _published(domain=domain)))
+    warnings = []
+
+    assert arthas._published_audience(API_URL, SIGN_IN_DOMAIN, warnings.append) == AUDIENCE
+    assert warnings == []
 
 
 def test_an_audience_with_a_path_is_taken_as_published(monkeypatch):
@@ -784,13 +801,23 @@ def test_a_rotated_token_is_written_whole_and_keeps_the_other_fields(api, monkey
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file permissions")
-def test_a_rotated_token_does_not_change_the_files_permissions(api, monkeypatch, portal_tokens):
+@pytest.mark.parametrize("mode", [
+    0o600,
+    # What `auth0.save_tokens` actually leaves behind: a plain open(), so
+    # 0666 & ~umask. mkstemp creates at 0600, so a mode that is NOT 0600 is the
+    # only one that can observe whether the original's is carried across.
+    0o640,
+    0o644,
+])
+def test_a_rotated_token_does_not_change_the_files_permissions(api, monkeypatch, portal_tokens,
+                                                               mode):
     """A replace-by-rename must not hand the portal's credential a fresh mode."""
+    portal_tokens.chmod(mode)
     _rotating(monkeypatch)
 
     api.access_token()
 
-    assert stat.S_IMODE(portal_tokens.stat().st_mode) == 0o600
+    assert stat.S_IMODE(portal_tokens.stat().st_mode) == mode
 
 
 def test_the_write_leaves_no_temporary_file_behind(api, monkeypatch, portal_tokens):
@@ -822,15 +849,28 @@ def test_a_failed_write_is_survivable_with_nobody_listening(api, monkeypatch, po
     assert api.access_token() == ACCESS
 
 
-def test_the_rotated_value_never_reaches_the_terminal(connect, portal, monkeypatch):
-    """A credential in command output is a credential in a terminal scrollback."""
-    portal.connectable.return_value = ([], 0, True)
-    commands._arthas_warning("Could not record the refreshed sign-in in /tmp/.tokens.json")
+def test_the_rotated_value_never_reaches_the_terminal(connect, monkeypatch, portal_tokens):
+    """A credential in command output is a credential in a terminal scrollback.
+
+    Driven through the real client and the real warning, with a rotation that
+    happens and a write that fails, because a mocked client warns about nothing.
+    """
+    monkeypatch.setattr(arthas, "_local_configuration", lambda: dict(LOCAL))
+    monkeypatch.setattr(arthas, "_published_audience", lambda *_a: AUDIENCE)
+    monkeypatch.setattr(arthas, "_json_request", Mock(side_effect=[
+        (200, {"access_token": ACCESS, "expires_in": 3600,
+               "refresh_token": "rotated-refresh-token"}),
+        (200, _page([])),
+    ]))
+    monkeypatch.setattr(arthas, "_rewrite_portal_tokens", Mock(side_effect=OSError()))
 
     result = _invoke(["connect"])
 
     assert result.exit_code == 0, result.output
-    assert "rotated" not in result.output
+    assert "Could not record the refreshed Developer Portal sign-in" in result.output
+    assert "rotated-refresh-token" not in result.output
+    assert ACCESS not in result.output
+    assert REFRESH not in result.output
 
 
 def test_an_interrupted_write_leaves_the_sign_in_intact(api, monkeypatch, portal_tokens):
@@ -846,3 +886,47 @@ def test_an_interrupted_write_leaves_the_sign_in_intact(api, monkeypatch, portal
     assert portal_tokens.read_bytes() == before
     assert len(warnings) == 1
     assert [path.name for path in portal_tokens.parent.iterdir()] == [portal_tokens.name]
+
+
+def test_a_rotated_token_is_kept_even_when_the_audience_is_refused(api, monkeypatch,
+                                                                   portal_tokens):
+    """The defect this guards: a rotating tenant kills the token the moment it
+    answers 200, and a wrong-audience answer is the expected one until the
+    tenant offers this audience. Refusing and discarding in the same breath
+    would burn the developer's portal sign-in on every single attempt."""
+    monkeypatch.setattr(arthas, "_json_request", lambda *a, **k: (200, {
+        "access_token": _jwt("https://docs.sima.ai"), "expires_in": 3600,
+        "refresh_token": "rotated-refresh-token"}))
+
+    with pytest.raises(CloudExError, match="will not issue"):
+        api.access_token()
+
+    assert json.loads(portal_tokens.read_text())["refresh_token"] == "rotated-refresh-token"
+
+
+@pytest.mark.parametrize("tokens", [
+    {"expires_in": 3600},
+    {"access_token": ACCESS, "expires_in": 0},
+])
+def test_a_rotated_token_is_kept_even_when_the_answer_is_unusable(api, monkeypatch,
+                                                                  portal_tokens, tokens):
+    monkeypatch.setattr(arthas, "_json_request",
+                        lambda *a, **k: (200, dict(tokens, refresh_token="rotated")))
+
+    with pytest.raises(CloudExError):
+        api.access_token()
+
+    assert json.loads(portal_tokens.read_text())["refresh_token"] == "rotated"
+
+
+@pytest.mark.parametrize("payload", ['"a string"', "[1,2]", "17", "null"])
+def test_a_token_whose_payload_is_not_an_object_is_left_to_the_service(api, monkeypatch,
+                                                                       payload):
+    """A JWT-shaped token carrying valid JSON that is not an object read as a
+    crash rather than a refusal."""
+    encoded = base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
+    token = "header." + encoded + ".signature"
+    monkeypatch.setattr(arthas, "_json_request",
+                        lambda *a, **k: (200, {"access_token": token, "expires_in": 3600}))
+
+    assert api.access_token() == token

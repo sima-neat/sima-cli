@@ -1285,3 +1285,39 @@ def test_direct_attempt_cannot_spend_the_window_reserved_for_the_relay(tmp_path,
     assert direct_relay_deadline == direct_deadline
     assert relay_deadline - direct_deadline >= client.RELAY_SETUP_WINDOW_SECONDS
     assert result["ice_path"] == "relay"
+
+
+def test_direct_attempt_keeps_the_relay_extension_when_the_allocation_is_too_short(
+    tmp_path, monkeypatch
+):
+    """With no room for the reservation, finishing the handshake in hand wins."""
+    store = client.SessionStore(tmp_path)
+    profile = allocation_profile()
+    api = Mock(url=profile["api_url"], requester=profile["requester"],
+               secret=profile["allocation_secret"], allocation_id=profile["allocation_id"])
+    api.call.return_value = {"session_id": "d" * 32, "expires_at": 9999999999,
+                             "setup_expires_at": 1040,
+                             "wireguard": {"remote_address": "10.252.1.2/32"}}
+    monkeypatch.setattr(client.CloudExAPI, "from_profile", Mock(return_value=api))
+    monkeypatch.setattr(client, "authorize_admin", Mock())
+    monkeypatch.setattr(client, "_forwarder_sudo_prefix", Mock(return_value=[]))
+    monkeypatch.setattr(installer, "ensure_forwarder", Mock(return_value=tmp_path / "forwarder"))
+    monkeypatch.setattr(client, "disconnect_session", Mock())
+    monkeypatch.setattr(client.subprocess, "Popen", Mock(return_value=Mock(pid=123)))
+    clock = Mock(return_value=1000)
+    monkeypatch.setattr(client.time, "time", clock)
+    windows = []
+
+    def wait_for_attempt(_sid, _process, _report, _log, deadline, _progress, **kwargs):
+        windows.append((deadline, kwargs["relay_deadline"]))
+        # The ICE path lands on the relay, so the extension decides the window.
+        clock.return_value = max(deadline, kwargs["relay_deadline"])
+        return {"status": "connected", "path": "relay"}
+
+    monkeypatch.setattr(client, "_wait_forwarder", wait_for_attempt)
+
+    result = client.connect(profile, store, Mock())
+
+    # One attempt only: the direct attempt ran to the relay window and connected.
+    assert windows == [(1020, 1035)]
+    assert result["ice_path"] == "relay"

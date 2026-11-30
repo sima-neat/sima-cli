@@ -792,13 +792,9 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
         # P2P can also select TURN. Give an attempt that uses relay a longer
         # setup window while preserving the overall and server deadlines.
         relay_deadline = min(connection_deadline, now + RELAY_SETUP_WINDOW_SECONDS)
+        routed_follows = any(later == "routed" for later, _budget in plan[number:])
         if selected_transport == "routed":
             attempt_deadline = max(attempt_deadline, relay_deadline)
-        elif any(later == "routed" for later, _budget in plan[number:]):
-            # The window the plan reserved belongs to the routed attempt still
-            # to come: a direct attempt that lands on the relay must not spend
-            # it, or the relay is starved exactly as it was before.
-            relay_deadline = attempt_deadline
         budgets.append(attempt_deadline - now)
         session_id = uuid.uuid4().hex
         session = {
@@ -860,10 +856,18 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
             log_path.chmod(0o600)
             session.update(status="connecting", forwarder_pid=process.pid)
             store.write_recovery(session)
-            # The allocation can expire before the planned window ends. Report
-            # the budget the forwarder really got, not the one it was promised.
+            # The allocation can expire before the planned window ends, so
+            # report the window this attempt was given, not the planned one.
             effective_deadline = _connection_deadline(allocated, attempt_deadline)
             budgets[-1] = max(0.0, effective_deadline - now)
+            effective_relay_deadline = _connection_deadline(allocated, relay_deadline)
+            if routed_follows and (_connection_deadline(allocated, connection_deadline)
+                                   - effective_deadline >= RELAY_SETUP_WINDOW_SECONDS):
+                # The routed attempt after this one will really get the window
+                # the plan reserved, so a direct attempt that lands on the relay
+                # must not spend it. Where the allocation is too short for that
+                # reservation to hold, the extension is the better bet instead.
+                effective_relay_deadline = effective_deadline
             report = _wait_forwarder(
                 remote_session_id,
                 process,
@@ -875,7 +879,7 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
                     "GET", "/v1/p2p/ice-sessions/" + remote_session_id,
                     deadline=deadline,
                 ),
-                relay_deadline=_connection_deadline(allocated, relay_deadline),
+                relay_deadline=effective_relay_deadline,
             )
             wireguard = allocated.get("wireguard") or {}
             target = str(wireguard.get("remote_address") or "").partition("/")[0]

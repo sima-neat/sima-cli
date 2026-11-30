@@ -41,6 +41,7 @@ EDGEMATIC_STUDIO_CONTAINER_PORT = 8088
 EDGEMATIC_STUDIO_TERMINAL_PORT_RANGE = "8761-8770"
 CODE_UI_SECRET_BYTES = 32
 CODE_UI_CREDENTIAL_CACHE_FILE = "sdk-code-ui-tokens.json"
+INSIGHT_BROWSER_ICE_ADDRESS_FILE = "browser-ice-address"
 console = Console()
 
 
@@ -54,6 +55,7 @@ class NeatRunConfig:
     cert_file_host_path: str
     key_file_host_path: str
     webrtc_host_ip: str = ""
+    browser_ice_address: str = ""
     code_ui_token: str = ""
     code_server_without_password: bool = False
     code_ui_supported: bool = True
@@ -753,6 +755,50 @@ def _write_insight_url_routing(config_dir: Path) -> None:
     (config_dir / "url-routing").write_text("direct\n", encoding="utf-8")
 
 
+def _wsl_windows_reachable_ipv4() -> str:
+    """Return the IPv4 a Windows browser reaches this WSL2 distro at, or "" elsewhere.
+
+    WSL2 forwards only TCP from Windows localhost into the distro, so a Windows
+    browser can send WebRTC UDP to Docker-published ports only at the distro's
+    own address: the source of its default route, eth0 in NAT mode. A CloudEx
+    or VPN tunnel address, which DevKit setup may choose as CONTAINER_HOST_IP,
+    is routable inside the distro but not from Windows.
+    """
+    if not _is_wsl():
+        return ""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        # A UDP connect sends nothing; it only selects the route and source address.
+        probe.connect(("192.0.2.1", 9))
+        address = probe.getsockname()[0]
+    except OSError:
+        return ""
+    finally:
+        probe.close()
+    return address if _is_usable_ipv4(address) else ""
+
+
+def write_insight_browser_ice_address(config_dir: Path) -> str:
+    """On WSL2, point Insight's browser WebRTC candidates at the Windows-reachable address.
+
+    Insight reads browser-ice-address at startup and advertises it to browsers
+    (Video Viewer and webcam publishing) instead of CONTAINER_HOST_IP, which
+    stays the DevKit-facing address. The WSL2 address can change when WSL
+    restarts, so this runs before every container start, not only at create.
+    Returns the address written, or "" when nothing was written.
+    """
+    address = _wsl_windows_reachable_ipv4()
+    if not address:
+        return ""
+    config_dir.mkdir(parents=True, exist_ok=True)
+    path = config_dir / INSIGHT_BROWSER_ICE_ADDRESS_FILE
+    # Insight expects the file to be replaced atomically, never seen half-written.
+    staged = path.with_name(f".{path.name}.tmp")
+    staged.write_text(f"{address}\n", encoding="utf-8")
+    staged.replace(path)
+    return address
+
+
 def _generate_code_ui_token() -> str:
     # OpenVSCode images pass the token as `--connection-token "<token>"` and read a value that
     # starts with "-" as an option: the server then rejects the token or prints usage and exits.
@@ -912,6 +958,7 @@ def prepare_neat_container_run(
             code_ui_url = f"https://localhost:{int(code_ui_https['host'])}"
     port_map_path = _write_port_map(config_dir, port_map)
     _write_insight_url_routing(config_dir)
+    browser_ice_address = write_insight_browser_ice_address(config_dir)
     return NeatRunConfig(
         port_map=port_map,
         port_args=port_args,
@@ -921,6 +968,7 @@ def prepare_neat_container_run(
         cert_file_host_path=str(cert_file),
         key_file_host_path=str(key_file),
         webrtc_host_ip=webrtc_host_ip,
+        browser_ice_address=browser_ice_address,
         code_ui_token=code_ui_token,
         code_ui_container_name=container_name,
         code_ui_base_url=code_ui_url if isinstance(code_ui, dict) else "",
@@ -1134,6 +1182,8 @@ def print_neat_setup_summary(config: NeatRunConfig) -> None:
         )
     if config.webrtc_host_ip:
         rows.append(("iceHost", config.webrtc_host_ip))
+    if config.browser_ice_address:
+        rows.append(("browserIceHost", config.browser_ice_address))
     if config.port_map_host_path:
         rows.append(("config", config.port_map_host_path))
     if config.cert_host_dir:

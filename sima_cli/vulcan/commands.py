@@ -4,12 +4,15 @@ import click
 
 from .artifacts import (
     ENV_BASE_URLS,
+    ArtifactClient,
     VulcanArtifactError,
     download_vulcan_artifacts,
+    metadata_filename,
+    published_packages,
     resolve_install_metadata_url,
     result_to_json,
 )
-from sima_cli.install.metadata_installer import install_from_metadata
+from sima_cli.install.metadata_installer import MetadataAccessForbidden, install_from_metadata
 
 
 ENV_ALIASES = {
@@ -118,7 +121,29 @@ def install_vulcan_package(
     )
     if download_only:
         install_kwargs["download_only"] = True
-    return install_from_metadata(**install_kwargs)
+    try:
+        return install_from_metadata(**install_kwargs)
+    except MetadataAccessForbidden:
+        # The artifact server answers 403 for missing keys. Once the spec folder is
+        # known to exist, a 403 on the package metadata means a wrong package path.
+        packages = published_packages(ArtifactClient(), result.spec_url, metadata_filename(package_type))
+        if (packages is None and result.requested_spec != "latest") or result.package_path in (packages or []):
+            raise
+        raise click.ClickException(_missing_package_message(result, package_type, packages)) from None
+
+
+def _missing_package_message(result, package_type, packages):
+    def target(package_path):
+        return "/".join(part for part in (result.repository, package_path) if part)
+
+    kind = f" of type '{package_type}'" if package_type else ""
+    message = (
+        f"No package '{target(result.package_path)}'{kind} for ref {result.ref} "
+        f"(spec {result.resolved_spec})."
+    )
+    if packages:
+        return f"{message}\nAvailable packages: {', '.join(target(path) for path in packages)}"
+    return f"{message}\nCheck the repository, package path and --type spelling."
 
 
 def _set_artifact_context(ctx, environment, environment_flag, base_url):

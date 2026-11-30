@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import requests
 from click.testing import CliRunner
 
 from sima_cli.cli import main
@@ -53,6 +54,8 @@ class FakeClient:
             payload = self.payloads[url]
         except KeyError as exc:
             raise VulcanArtifactError(f"missing fake URL: {url}") from exc
+        if isinstance(payload, Exception):
+            raise payload
         if isinstance(payload, bytes):
             return payload
         return payload.encode("utf-8")
@@ -733,6 +736,84 @@ class VulcanCommandTests(unittest.TestCase):
         )
         self.assertEqual(payload["package_path"], "")
         install_mock.assert_not_called()
+
+    def _install_with_forbidden_metadata(self, args, payloads):
+        client = FakeClient(payloads)
+        forbidden = requests.HTTPError("403 Client Error: Forbidden for url")
+        with tempfile.TemporaryDirectory() as install_dir, patch(
+            "sima_cli.vulcan.artifacts.ArtifactClient", return_value=client
+        ), patch("sima_cli.vulcan.commands.ArtifactClient", return_value=client), patch(
+            "sima_cli.install.metadata_installer.download_file_from_url", side_effect=forbidden
+        ) as download_mock:
+            result = CliRunner().invoke(main, ["neat", "install", *args, "-d", install_dir])
+        return result, download_mock
+
+    def test_neat_install_lists_published_packages_when_package_metadata_is_missing(self):
+        base = f"{ENV_BASE_URLS['production']}/llima/main"
+        manifest = {"artifacts": [
+            {"path": "metadata.json"},
+            {"path": "compiler/metadata.json"},
+            {"path": "compiler/metadata-wheel.json"},
+            {"path": "debs/metadata.json"},
+            {"path": "debs/sima-llima.tar.gz"},
+        ]}
+        result, _ = self._install_with_forbidden_metadata(["llima/compilr"], {
+            f"{base}/latest.tag": "4ff260376f9c\n",
+            f"{base}/4ff260376f9c/manifest.json": json.dumps(manifest),
+        })
+
+        self.assertNotEqual(result.exit_code, 0, result.output)
+        self.assertIn("No package 'llima/compilr' for ref main (spec 4ff260376f9c).", result.output)
+        self.assertIn("Available packages: llima, llima/compiler, llima/debs", result.output)
+        self.assertNotIn("Access forbidden", result.output)
+
+    def test_neat_install_names_missing_package_when_release_has_no_package_list(self):
+        base = f"{ENV_BASE_URLS['production']}/core/v0.6.2"
+        result, _ = self._install_with_forbidden_metadata(
+            ["core/pciehost/ubuntu22/amd@v0.6.2", "-t", "offline"],
+            {
+                f"{base}/latest.tag": "b1f9556caec1\n",
+                f"{base}/b1f9556caec1/manifest.json": json.dumps({"platform-version": "3.0.1"}),
+            },
+        )
+
+        self.assertNotEqual(result.exit_code, 0, result.output)
+        self.assertIn(
+            "No package 'core/pciehost/ubuntu22/amd' of type 'offline' for ref v0.6.2 (spec b1f9556caec1).",
+            result.output,
+        )
+        self.assertIn("Check the repository, package path and --type spelling.", result.output)
+        self.assertNotIn("Access forbidden", result.output)
+
+    def test_neat_install_keeps_access_error_when_explicit_spec_is_unreadable(self):
+        result, _ = self._install_with_forbidden_metadata(["core/pciehost@main:abcdef123456"], {})
+
+        self.assertNotEqual(result.exit_code, 0, result.output)
+        self.assertIn("Access forbidden while retrieving metadata", result.output)
+        self.assertNotIn("No package", result.output)
+
+    def test_neat_install_keeps_access_error_when_listed_package_is_forbidden(self):
+        base = f"{ENV_BASE_URLS['production']}/core/main"
+        manifest = {"artifacts": [{"path": "pciehost/metadata.json"}]}
+        result, _ = self._install_with_forbidden_metadata(["core/pciehost"], {
+            f"{base}/latest.tag": "abcdef123456\n",
+            f"{base}/abcdef123456/manifest.json": json.dumps(manifest),
+        })
+
+        self.assertNotEqual(result.exit_code, 0, result.output)
+        self.assertIn("Access forbidden while retrieving metadata", result.output)
+        self.assertNotIn("No package", result.output)
+
+    def test_neat_install_keeps_access_error_when_ref_is_forbidden(self):
+        latest_url = f"{ENV_BASE_URLS['production']}/core/v0.6.2/latest.tag"
+        result, download_mock = self._install_with_forbidden_metadata(["core/pciehost@v0.6.2"], {
+            latest_url: VulcanArtifactError(f"GET {latest_url} failed: 403 Client Error: Forbidden"),
+        })
+
+        self.assertNotEqual(result.exit_code, 0, result.output)
+        self.assertIn(f"GET {latest_url} failed: 403 Client Error: Forbidden", result.output)
+        self.assertNotIn("No package", result.output)
+        download_mock.assert_not_called()
 
     def test_top_level_install_forwards_neat_options(self):
         runner = CliRunner()

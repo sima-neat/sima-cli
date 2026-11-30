@@ -64,6 +64,7 @@ class InstallMetadataResult:
     requested_spec: str
     resolved_spec: str
     metadata_url: str
+    spec_url: str
 
 
 class ArtifactClient:
@@ -322,14 +323,8 @@ def resolve_install_metadata_url(
     else:
         resolved_spec = requested_spec
         metadata_key = key
-    metadata_url = join_url(
-        resolved_base_url,
-        repository,
-        metadata_key,
-        resolved_spec,
-        package_path,
-        metadata_filename(package_type),
-    )
+    spec_url = join_url(resolved_base_url, repository, metadata_key, resolved_spec)
+    metadata_url = join_url(spec_url, package_path, metadata_filename(package_type))
     return InstallMetadataResult(
         environment=environment,
         base_url=resolved_base_url,
@@ -340,7 +335,30 @@ def resolve_install_metadata_url(
         requested_spec=requested_spec,
         resolved_spec=resolved_spec,
         metadata_url=metadata_url,
+        spec_url=spec_url,
     )
+
+
+def published_packages(client: ArtifactClient, spec_url: str, metadata_name: str) -> Optional[List[str]]:
+    """Return the package paths whose metadata_name the spec folder's manifest.json lists.
+
+    Returns None when the manifest cannot be read, and an empty list when it has
+    no artifacts list (some repositories publish a different manifest.json).
+    """
+    try:
+        manifest = client.read_json(join_url(spec_url, "manifest.json"))
+    except VulcanArtifactError:
+        return None
+    artifacts = manifest.get("artifacts") if isinstance(manifest, dict) else None
+    if not isinstance(artifacts, list):
+        return []
+    packages = set()
+    for item in artifacts:
+        path = str(item.get("path", "")).strip("/") if isinstance(item, dict) else ""
+        folder, _, name = path.rpartition("/")
+        if name == metadata_name:
+            packages.add(folder)
+    return sorted(packages)
 
 
 def read_manifest(

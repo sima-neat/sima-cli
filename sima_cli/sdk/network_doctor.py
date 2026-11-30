@@ -16,6 +16,7 @@ from sima_cli.sdk.linux_shared_network import (
     configure_linux_shared_devkit_network,
     nm_shared_iptables_repair_status,
 )
+from sima_cli.sdk.neat import write_insight_browser_ice_address
 
 
 SDK_BRIDGE_NETWORK = "simasdkbridge"
@@ -968,6 +969,14 @@ def ensure_existing_neat_container_startable(container: str) -> None:
             + ", ".join(conflicts)
             + ". Recreate the container with sima-cli sdk setup so Insight ports can be regenerated."
         )
+    # Insight reads this address when the container starts, and the WSL2 address
+    # it holds may have changed since the container was created.
+    config_dir = _port_map_mount_source(inspect)
+    if config_dir:
+        try:
+            write_insight_browser_ice_address(Path(config_dir))
+        except OSError as exc:
+            print(f"⚠️  Could not update the Insight browser ICE address in {config_dir}: {exc}")
 
 
 def validate_running_neat_container_network(container: str, devkit_ip: str = "") -> None:

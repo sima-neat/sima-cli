@@ -183,7 +183,8 @@ CloudEx separates external Arthas access from internal Vulcan access. Without
 `-i`, `cloudex login` uses the Developer Portal, and `cloudex logout` clears only
 Developer Portal credentials. The key-based commands work without `-i` and never
 use Vulcan credentials or sessions: `connect` with a key file, a key on standard
-input or a hidden prompt, plus `list`, `disconnect`, `update` and `power-cycle`.
+input or the hidden prompt of `--key-prompt`, plus `list`, `disconnect`, `update`
+and `power-cycle`.
 The NeatOps lease commands (`devices`, `request`, `release`) refuse without
 `-i` and are hidden from help and from the generated public command reference,
 which `sima-cli -i cloudex --help` lists again under "Internal NeatOps
@@ -191,6 +192,46 @@ commands". `connect --allocation`, a non-production `--environment` and `update
 --branch` refuse without `-i` too; the reference marks each of them as internal
 rather than hiding it, because the generator lists a command's options whether
 or not they are hidden.
+
+#### Connecting with no key at all
+
+`sima-cli cloudex connect`, with no options, signs you in to the Developer
+Portal if you are signed out, lists the DevKits already allocated to you, asks
+which one to connect to, and connects. The connection key is fetched for the
+chosen DevKit, decoded in memory and handed to the tunnel; it is never written
+to disk. Reconnecting after a dropped session is the same command again, because
+a grant's key is reusable for its whole term.
+
+```bash
+sima-cli cloudex connect          # choose among your own DevKits
+sima-cli -i cloudex connect       # the same choice over your Vulcan allocations
+```
+
+On Arthas you do not pick a board and cannot bring one into being: you ask the
+Developer Portal for a profile and a number of days, an operator approves it and
+names the board. So the list is a choice among what you already hold, never a
+search for a free board — `request` is Vulcan's, and stays behind `-i`. Each row
+shows the profile, the granted board's hardware type and DevKit software release
+where the service reports them, the grant's state and when its term ends. Only
+`ready` and `connected` grants are listed; with none, the command says so and
+exits without error, naming any request still waiting for an operator. With
+exactly one, it connects without asking.
+
+Arthas is read through `GET /v1/developer/devkit-requests` and its single-grant
+read, under `arthas-prod` or `arthas-dev` in `sima_cli/data/resources_public.yaml`.
+`USE_STAGING_DEV_PORTAL` selects both halves at once, because an access token
+minted by one Auth0 tenant is refused by the other deployment. The token must
+carry that deployment's own API audience, which is not the Developer Portal's
+documentation audience: the refresh token stored by portal sign-in is exchanged
+for one at each invocation and kept only in memory, so this path adds no
+credential file of its own. Until the tenant offers Arthas as an API audience
+for this CLI's public client (sima-neat/arthas#595), that exchange is refused
+and the command says which audience is missing; `--key-file` is unaffected.
+
+Keep `--key-file`, `--key-stdin` or `--key-prompt` for a key you already hold —
+a connection shared with someone else, among other cases. Supplying a key skips
+sign-in and the listing entirely, and only one of the three may be used at a
+time.
 
 Use `sima-cli -i cloudex ...` (or `sima-cli cloudex -i ...`) for internal Vulcan
 production. `SIMA_CLI_INTERNAL=1` also selects internal access. Internal commands

@@ -644,7 +644,8 @@ def test_vulcan_lease_operations_require_internal_and_never_touch_vulcan(monkeyp
     result = CliRunner().invoke(commands.cloudex_group, arguments, env={"SIMA_CLI_INTERNAL": "0"})
     assert result.exit_code != 0
     assert "requires -i" in result.output
-    assert "connect --key-file" in result.output
+    # The refusal points at the external path, which is now bare connect (#444).
+    assert "sima-cli cloudex connect." in result.output
     api.assert_not_called()
     store.assert_not_called()
     authorize.assert_not_called()

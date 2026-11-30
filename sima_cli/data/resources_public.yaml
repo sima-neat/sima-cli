@@ -17,5 +17,19 @@ auth-dev:
   scopes: openid profile offline_access
   client-id: Rjrv1TXE5VWjMmCmWyT6OmLYEN1K5AIS
 
+# CloudEx on Arthas, paired with the sign-in above: arthas-prod with auth-prod,
+# arthas-dev with auth-staging, because a token minted by one tenant is refused
+# by the other deployment. api_url is the origin the service answers on, the
+# same one a DevKit's own connection key carries; audience is its API
+# identifier in that tenant, which a developer's access token must name or
+# every developer route refuses it.
+arthas-prod:
+  api_url: https://admin.cloudex.sima.ai
+  audience: https://arthas-production.sima.ai
+
+arthas-dev:
+  api_url: https://arthas-staging.dev.vdp.sima.ai
+  audience: https://arthas-staging.sima.ai
+
 download:
   download_url: "https://docs.sima.ai/pkg_downloads/"

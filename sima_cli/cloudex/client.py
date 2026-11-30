@@ -65,6 +65,32 @@ class CloudExError(RuntimeError):
     """A user-actionable CloudEx failure."""
 
 
+class LoginRequired(CloudExError):
+    """The caller must sign in before this request can be authorized.
+
+    Raised by the allocation services -- NeatOps for Vulcan, Arthas for the
+    Developer Portal -- so a command can open browser sign-in and retry, while
+    permission failures and outages stay ordinary errors that do not.
+    """
+
+
+def https_origin(value, message):
+    """Return an HTTPS origin with no path, credentials, query or fragment.
+
+    Service addresses come from configuration this process reads rather than
+    from the caller, and a bare origin is all any of them is allowed to be, so
+    anything else is a misconfiguration rather than a request to normalize.
+    """
+    if not isinstance(value, str):
+        raise CloudExError(message)
+    parsed = urlsplit(value)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username
+            or parsed.password or parsed.query or parsed.fragment
+            or parsed.path not in {"", "/"}):
+        raise CloudExError(message)
+    return value.rstrip("/")
+
+
 class APIError(CloudExError):
     def __init__(self, status, detail):
         self.status = status

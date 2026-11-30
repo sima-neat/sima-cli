@@ -218,15 +218,37 @@ exits without error, naming any request still waiting for an operator. With
 exactly one, it connects without asking.
 
 Arthas is read through `GET /v1/developer/devkit-requests` and its single-grant
-read, under `arthas-prod` or `arthas-dev` in `sima_cli/data/resources_public.yaml`.
+read. **That surface answers only on the activation host**, which is what
+`arthas-prod` and `arthas-dev` in `sima_cli/data/resources_public.yaml` name:
+Arthas's balancer puts `/v1/*` behind staff sign-in and denies the
+unauthenticated, and the paths carried past it are the appliance's and the
+tunnel's, not the developer's. The activation host is matched ahead of that rule
+and its nginx passes `/v1/developer/` to the service and nothing else. A DevKit's
+connection key carries the console origin instead, for the `/v1/p2p/` routes the
+tunnel uses. Two origins, two jobs; do not collapse them.
+
 `USE_STAGING_DEV_PORTAL` selects both halves at once, because an access token
 minted by one Auth0 tenant is refused by the other deployment. The token must
 carry that deployment's own API audience, which is not the Developer Portal's
-documentation audience: the refresh token stored by portal sign-in is exchanged
-for one at each invocation and kept only in memory, so this path adds no
-credential file of its own. Until the tenant offers Arthas as an API audience
-for this CLI's public client (sima-neat/arthas#595), that exchange is refused
-and the command says which audience is missing; `--key-file` is unaffected.
+documentation audience. **The audience is not compiled in**: one deployment's
+differs from another's, so it is read at run time from `GET /config.json` on the
+activation host, which the container writes from the very issuer and audience the
+service checks tokens against. A 404 there is a deployment nobody finished, and
+the command says so; a document naming a different sign-in domain than this CLI
+uses is reported as that mismatch rather than as an unexplained 401.
+
+The refresh token stored by portal sign-in is exchanged for an Arthas-audience
+access token at each invocation and kept only in memory, so this path adds no
+credential file of its own. The token it gets back is checked for the audience it
+asked for, because a tenant that has not been told about this API can answer with
+a token for the original audience instead, which every developer route would then
+refuse. Until the tenant offers Arthas as an API audience for this CLI's public
+client (sima-neat/arthas#595), either the exchange is refused or the token comes
+back for the wrong audience, and both say which audience is missing;
+`--key-file` is unaffected. Where a tenant rotates refresh tokens, the
+replacement is written back into the portal's own token file, because the one it
+replaces is dead and the next command would otherwise demand a fresh sign-in;
+where nothing is rotated, nothing is written.
 
 Keep `--key-file`, `--key-stdin` or `--key-prompt` for a key you already hold —
 a connection shared with someone else, among other cases. Supplying a key skips

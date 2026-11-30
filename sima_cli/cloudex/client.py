@@ -74,6 +74,28 @@ class LoginRequired(CloudExError):
     """
 
 
+def json_request(method, url, service, *, timeout=20, **kwargs):
+    """Call an allocation service and read a JSON object back, or nothing.
+
+    Redirects are never followed: every one of these is an authorized API call
+    to a configured origin, and a redirect elsewhere must not carry the
+    Authorization header with it. A body that is not a JSON object reads as
+    empty, so a caller branches on the status rather than on a type.
+    """
+    try:
+        response = requests.request(method, url, timeout=timeout, allow_redirects=False, **kwargs)
+    except requests.RequestException:
+        raise CloudExError(
+            "{} is unavailable; check your connection and retry".format(service)) from None
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    return response.status_code, payload
+
+
 def https_origin(value, message):
     """Return an HTTPS origin with no path, credentials, query or fragment.
 

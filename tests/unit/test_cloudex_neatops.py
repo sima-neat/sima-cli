@@ -111,7 +111,7 @@ def test_signed_api_request_does_not_follow_redirects(api, monkeypatch):
     response = Mock(status_code=200)
     response.json.return_value = {"devices": []}
     request = Mock(return_value=response)
-    monkeypatch.setattr(neatops.requests, "request", request)
+    monkeypatch.setattr(requests, "request", request)
     assert api.call("GET", "/devkits") == {"devices": []}
     assert request.call_args.kwargs["allow_redirects"] is False
     assert request.call_args.kwargs["headers"] == {"Authorization": "Bearer private-access"}

@@ -18,18 +18,27 @@ auth-dev:
   client-id: Rjrv1TXE5VWjMmCmWyT6OmLYEN1K5AIS
 
 # CloudEx on Arthas, paired with the sign-in above: arthas-prod with auth-prod,
-# arthas-dev with auth-staging, because a token minted by one tenant is refused
-# by the other deployment. api_url is the origin the service answers on, the
-# same one a DevKit's own connection key carries; audience is its API
-# identifier in that tenant, which a developer's access token must name or
-# every developer route refuses it.
+# arthas-dev with auth-dev, because an access token minted by one Auth0 tenant is
+# refused by the other deployment.
+#
+# api_url is the DEVELOPER surface's origin, which is the activation site's host
+# and deliberately not the console's. Arthas's load balancer puts /v1/* behind
+# staff sign-in and denies the unauthenticated; the only paths open beside it are
+# the appliance's and the tunnel's, and /v1/developer/ is not among them. The
+# activation host is matched ahead of that rule and its nginx passes
+# /v1/developer/ to the service and nothing else, which is why a developer's own
+# token is checked there. A DevKit's connection key carries the console origin
+# instead, for the /v1/p2p/ routes the tunnel uses: two hosts, two purposes.
+#
+# The API audience a developer's token must name is NOT here: one deployment's
+# differs from another's, and each publishes its own at GET /config.json on this
+# origin, written from the very audience the service checks tokens against. So
+# the origin is the only thing this build decides.
 arthas-prod:
-  api_url: https://admin.cloudex.sima.ai
-  audience: https://arthas-production.sima.ai
+  api_url: https://activation.cloudex.sima.ai
 
 arthas-dev:
-  api_url: https://arthas-staging.dev.vdp.sima.ai
-  audience: https://arthas-staging.sima.ai
+  api_url: https://activation.arthas-staging.dev.vdp.sima.ai
 
 download:
   download_url: "https://docs.sima.ai/pkg_downloads/"

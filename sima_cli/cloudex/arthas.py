@@ -21,11 +21,14 @@ refuses a token that does not name it.
 import os
 import time
 
-import requests
-
-from .client import CloudExError, LoginRequired, https_origin
+from .client import CloudExError, LoginRequired, https_origin, json_request
 
 API_PATH = "/v1/developer"
+# The deployment publishes its own Auth0 settings here, written as the container
+# starts from the very issuer and audience the service checks tokens against, so
+# a client cannot ask for a token the service would refuse. Staging and
+# production differ, and nothing about either is compiled into this CLI.
+CONFIG_PATH = "/config.json"
 # The states whose grant may be connected to: `ready` for a grant waiting for
 # its first connection, `connected` so a dropped session is resumed by running
 # the same command again. The key is reusable for the whole term.
@@ -42,22 +45,12 @@ MAX_PAGES = 20
 TOKEN_SAFETY_MARGIN_SECONDS = 60
 
 
-def _json_request(method, url, *, timeout=20, **kwargs):
-    try:
-        response = requests.request(method, url, timeout=timeout, allow_redirects=False, **kwargs)
-    except requests.RequestException:
-        raise CloudExError("Arthas is unavailable; check your connection and retry") from None
-    try:
-        payload = response.json()
-    except ValueError:
-        payload = {}
-    if not isinstance(payload, dict):
-        payload = {}
-    return response.status_code, payload
+def _json_request(method, url, **kwargs):
+    return json_request(method, url, "Arthas", **kwargs)
 
 
-def _auth_configuration():
-    """The Developer Portal sign-in this CLI already uses, and the Arthas it pairs with.
+def _local_configuration():
+    """What this build knows: where the service is, and which client we sign in as.
 
     Imported here rather than at module scope so the CloudEx commands keep
     loading on a host whose Developer Portal configuration is unreadable, and
@@ -75,16 +68,79 @@ def _auth_configuration():
     if not isinstance(service, dict):
         service = {}
     auth = get_auth_config()
-    if not auth.get("CLIENT_ID") or not auth.get("TOKEN_URL"):
+    if not auth.get("CLIENT_ID") or not auth.get("TOKEN_URL") or not auth.get("AUTH0_DOMAIN"):
         raise CloudExError("Developer Portal sign-in is not configured in this sima-cli build")
     return {
         "api_url": https_origin(service.get("api_url"),
                                 "Arthas is not configured in this sima-cli build"),
-        "audience": https_origin(service.get("audience"),
-                                 "Arthas is not configured in this sima-cli build"),
         "client_id": auth["CLIENT_ID"],
         "token_url": auth["TOKEN_URL"],
+        "sign_in_domain": auth["AUTH0_DOMAIN"],
     }
+
+
+def _published_audience(api_url, sign_in_domain):
+    """The audience this deployment checks tokens against, read from the deployment.
+
+    Its own settings rather than a value of ours: one image serves staging and
+    production and their audiences differ, so asking the deployment is the only
+    way to request a token it will accept. A document that is missing is a site
+    nobody finished deploying, which is worth saying as such.
+    """
+    status, published = _json_request("GET", api_url + CONFIG_PATH)
+    if status == 404:
+        raise CloudExError(
+            "The DevKit service at {} has not published its sign-in settings, so this "
+            "deployment cannot be signed in to yet. Connect with sima-cli cloudex connect "
+            "--key-file FILE meanwhile.".format(api_url))
+    if status != 200:
+        raise CloudExError(
+            "Could not read the DevKit service's sign-in settings from {} (HTTP {})".format(
+                api_url + CONFIG_PATH, status))
+    auth = published.get("auth0")
+    if not isinstance(auth, dict):
+        auth = {}
+    audience = auth.get("audience")
+    if not isinstance(audience, str) or not audience:
+        raise CloudExError(
+            "The DevKit service at {} published no API audience to sign in for".format(api_url))
+    # The service compares the token's issuer byte for byte, so a deployment
+    # that trusts another tenant than the one we sign in to would refuse every
+    # call. Say that here rather than let it surface as an unexplained 401.
+    domain = auth.get("domain")
+    if isinstance(domain, str) and domain.rstrip("/") != sign_in_domain.rstrip("/"):
+        raise CloudExError(
+            "The DevKit service at {} accepts sign-ins from {}, but this sima-cli signs in to "
+            "{}. Check USE_STAGING_DEV_PORTAL.".format(api_url, domain, sign_in_domain))
+    return audience
+
+
+AUDIENCE_NOT_AVAILABLE = (
+    "The Developer Portal will not issue this sima-cli a token for {}, which the DevKit "
+    "service requires, so your DevKits cannot be listed yet. Connect with sima-cli cloudex "
+    "connect --key-file FILE meanwhile."
+)
+
+
+def _carries_audience(token, audience):
+    """Whether an access token actually names the audience it was asked for.
+
+    Asking is not getting: a tenant that has not been told about this API can
+    answer the request with a token for the audience the sign-in was originally
+    for, which every developer route would then refuse. The claim is read, not
+    verified -- the service verifies it -- purely to tell that case apart from a
+    token that will work.
+    """
+    from sima_cli.auth.auth0 import decode_jwt_payload
+
+    claimed = decode_jwt_payload(token).get("aud")
+    if isinstance(claimed, str):
+        return claimed == audience
+    if isinstance(claimed, (list, tuple, set)):
+        return audience in claimed
+    # No `aud` to read: an opaque token, which only the service can judge. Let
+    # it try rather than refuse a token that may be perfectly good.
+    return True
 
 
 def reported_value(field):
@@ -118,7 +174,9 @@ class Arthas:
 
     def configuration(self):
         if self.config is None:
-            self.config = _auth_configuration()
+            local = _local_configuration()
+            local["audience"] = _published_audience(local["api_url"], local["sign_in_domain"])
+            self.config = local
         return self.config
 
     def _portal_refresh_token(self):
@@ -155,6 +213,9 @@ class Arthas:
                 raise CloudExError("Developer Portal sign-in did not return an access token")
             if isinstance(lifetime, bool) or not isinstance(lifetime, (int, float)) or lifetime <= 0:
                 raise CloudExError("Developer Portal sign-in returned an invalid token lifetime")
+            if not _carries_audience(token, config["audience"]):
+                raise CloudExError(AUDIENCE_NOT_AVAILABLE.format(config["audience"]))
+            self._keep_rotated_refresh_token(refresh, tokens.get("refresh_token"))
             self._token = token
             self._token_expires_at = time.time() + lifetime
             return token
@@ -165,11 +226,7 @@ class Arthas:
         # anything the developer can fix by signing in again. Name the audience
         # so the refusal is diagnosable without the response body, which is not
         # printed here for the reason no backend body is.
-        raise CloudExError(
-            "The Developer Portal will not issue a token for {} (HTTP {}). This sima-cli "
-            "cannot reach your DevKits until that audience is enabled for it; connect with "
-            "sima-cli cloudex connect --key-file FILE meanwhile.".format(config["audience"], status)
-        )
+        raise CloudExError(AUDIENCE_NOT_AVAILABLE.format(config["audience"]))
 
     def _authenticate(self):
         if self.on_login_required is None or self._login_attempted:
@@ -179,6 +236,31 @@ class Arthas:
         self._token_expires_at = 0.0
         self.on_login_required(self)
         return self.access_token()
+
+    @staticmethod
+    def _keep_rotated_refresh_token(used, returned):
+        """Keep the portal's sign-in alive where the tenant rotates refresh tokens.
+
+        A rotating tenant invalidates the refresh token it was handed and issues
+        a replacement. Dropping that replacement would leave a dead credential on
+        disk and make the *next* sima-cli command demand a fresh browser
+        sign-in, so it goes back into the file portal sign-in already owns --
+        the only write anywhere on this path, and only where not writing would
+        break the session. Where nothing is rotated, nothing is written, which
+        is every tenant that leaves rotation off.
+
+        The DevKit's connection key and this service's access token are still
+        never written: they live in memory for the one command.
+        """
+        if not isinstance(returned, str) or not returned or returned == used:
+            return
+        from sima_cli.auth.auth0 import load_tokens, save_tokens
+
+        stored = load_tokens() or {}
+        if stored.get("refresh_token") == returned:
+            return
+        stored["refresh_token"] = returned
+        save_tokens(stored)
 
     def authenticate(self):
         """Hold a usable token, opening browser sign-in if there is none.

@@ -208,6 +208,8 @@ CHOOSE_WITHOUT_TERMINAL = (
     "Several DevKits are allocated to you and there is no terminal to choose in. "
     "Run this in a terminal, or pass a key with sima-cli cloudex connect --key-file FILE."
 )
+# A Vulcan allocation in one of these is over: it is left out of the choice, and
+# waiting for one to become ready would never end.
 TERMINAL_ALLOCATION_STATES = {"released", "releasing", "expired", "failed"}
 
 
@@ -234,6 +236,20 @@ def _instant(value):
     return None
 
 
+def _cell(value, missing="—"):
+    """Render a value a service chose as text, never as Rich markup.
+
+    A profile or a board type is named by an operator, so a name holding square
+    brackets is ordinary rather than hostile -- and an unescaped one either
+    disappears into a style or raises MarkupError out of the command. Anything
+    that is not a string is rendered as its text for the same reason: the row
+    says what the service sent, or says nothing, and never crashes the listing.
+    """
+    if value is None or value == "":
+        return missing
+    return escape(value if isinstance(value, str) else str(value))
+
+
 def _devkit_table(rows):
     """One row per granted DevKit.
 
@@ -249,10 +265,10 @@ def _devkit_table(rows):
     for index, row in enumerate(rows, 1):
         table.add_row(
             str(index),
-            row.get("profile_name") or "Unknown",
-            row.get("hardware_type") or "—",
-            reported_value(row.get("firmware_version")) or "—",
-            row.get("state") or "unknown",
+            _cell(row.get("profile_name"), "Unknown"),
+            _cell(row.get("hardware_type")),
+            _cell(reported_value(row.get("firmware_version"))),
+            _cell(row.get("state"), "unknown"),
             _expiry_text(_instant(row.get("ends_at"))),
             _short(row.get("id")),
         )
@@ -263,8 +279,9 @@ def _vulcan_table(rows):
     table = Table("#", "DevKit", "Allocation", "State", title="DevKits allocated to you",
                   header_style="bold cyan", border_style="bright_black")
     for index, (allocation, name) in enumerate(rows, 1):
-        table.add_row(str(index), name or allocation.get("target_id") or "Unknown",
-                      _short(allocation.get("session_id")), allocation.get("status") or "unknown")
+        table.add_row(str(index), _cell(name or allocation.get("target_id"), "Unknown"),
+                      _short(allocation.get("session_id")),
+                      _cell(allocation.get("status"), "unknown"))
     return table
 
 
@@ -290,16 +307,21 @@ def _report_no_devkits(waiting):
     console.print(NO_DEVKITS_ALLOCATED + " " + ASK_IN_PORTAL, markup=False, soft_wrap=True)
 
 
-def _arthas_login(_api):
-    """Sign in to the Developer Portal: the same flow sima-cli cloudex login runs.
-
-    The portal sign-in belongs to this installation rather than to one service,
-    so unlike the NeatOps callback this ignores the client that asked for it.
-    """
+def _developer_portal_login():
+    """Sign in to the Developer Portal: the one flow every external path uses."""
     from sima_cli.auth.devportal import login_external
 
     if not login_external(loginDocker=False):
         raise CloudExError("Developer Portal sign-in was not completed.")
+
+
+def _arthas_login(_api):
+    """Sign in on Arthas's behalf, as the NeatOps callback does for Vulcan.
+
+    The portal sign-in belongs to this installation rather than to one service,
+    so unlike the NeatOps callback this ignores the client that asked for it.
+    """
+    _developer_portal_login()
     console.print("Signed in to the Developer Portal.")
 
 
@@ -314,12 +336,14 @@ def _connect_allocated_devkit(verbose=False, attempts=None, transport="auto"):
     # progress display, which would swallow it.
     api.authenticate()
     rows, waiting, complete = api.connectable()
+    if not complete:
+        # Said before the empty case, which would otherwise claim the developer
+        # holds nothing when the listing simply did not reach far enough.
+        console.print("[yellow]Showing your most recent DevKits only; older ones were not "
+                      "read. Connect to one of those with --key-file.[/yellow]", soft_wrap=True)
     if not rows:
         _report_no_devkits(waiting)
         return
-    if not complete:
-        console.print("[yellow]Showing your most recent DevKits only; older ones were not "
-                      "read. Connect to one of those with --key-file.[/yellow]", soft_wrap=True)
     chosen = _select_devkit(rows, _devkit_table(rows))
     # The key is decoded straight into a connection profile and never stored.
     profile = decode_key(api.key(chosen.get("id")))
@@ -1231,7 +1255,7 @@ def _allocation_profile(api, allocation_id, timeout=180):
         while True:
             inventory = api.call("GET", "/devkits")
             allocation = next((a for a in inventory.get("allocations", []) if a["session_id"] == allocation_id), None)
-            if not allocation or allocation.get("status") in {"released", "releasing", "expired", "failed"}:
+            if not allocation or allocation.get("status") in TERMINAL_ALLOCATION_STATES:
                 raise CloudExError("Allocation is unavailable; check sima-cli -i cloudex devices")
             if allocation.get("status") in {"ready", "active"}:
                 profile = api.call("POST", "/devkits/allocations/" + allocation_id + "/profile", {})
@@ -1260,11 +1284,12 @@ def login_command(environment):
     """Sign in to the Developer Portal, or the internal service with -i."""
     _require_vulcan_environment(environment)
     if not _internal_cloudex():
-        from sima_cli.auth.devportal import login_external
-        if not login_external(loginDocker=False):
-            raise click.ClickException("Developer Portal sign-in was not completed.")
+        try:
+            _developer_portal_login()
+        except CloudExError as exc:
+            raise click.ClickException(str(exc)) from exc
         console.print("Signed in to the Developer Portal. "
-                      "Connect to an allocated DevKit with sima-cli cloudex connect --key-file FILE.")
+                      "Connect to a DevKit allocated to you with sima-cli cloudex connect.")
         return
     try:
         _neatops_login(NeatOps(environment))

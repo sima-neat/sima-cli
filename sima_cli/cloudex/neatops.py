@@ -13,9 +13,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-import requests
-
-from .client import CloudExError, DEFAULT_ROOT, LoginRequired, https_origin
+from .client import CloudExError, DEFAULT_ROOT, LoginRequired, https_origin, json_request
 
 DASHBOARDS = {
     "production": "https://ops.neat.sima.ai",
@@ -28,18 +26,8 @@ def _origin(value):
     return https_origin(value, "NeatOps configuration requires an HTTPS origin")
 
 
-def _json_request(method, url, *, timeout=20, **kwargs):
-    try:
-        response = requests.request(method, url, timeout=timeout, allow_redirects=False, **kwargs)
-    except requests.RequestException:
-        raise CloudExError("NeatOps is unavailable; check your connection and retry") from None
-    try:
-        payload = response.json()
-    except ValueError:
-        payload = {}
-    if not isinstance(payload, dict):
-        payload = {}
-    return response.status_code, payload
+def _json_request(method, url, **kwargs):
+    return json_request(method, url, "NeatOps", **kwargs)
 
 
 class LoginServer(HTTPServer):

@@ -1,6 +1,11 @@
 """Arthas developer API and the interactive `cloudex connect` it serves (#444)."""
 
+import base64
+import builtins
+import json
+
 import pytest
+import requests
 from unittest.mock import Mock, patch
 
 from click.testing import CliRunner
@@ -11,8 +16,9 @@ from sima_cli.cloudex.client import CloudExError, LoginRequired
 AUDIENCE = "https://arthas-production.sima.ai"
 API_URL = "https://admin.cloudex.sima.ai"
 TOKEN_URL = "https://auth.sima.ai/oauth/token"
-CONFIGURATION = {"api_url": API_URL, "audience": AUDIENCE,
-                 "client_id": "public-client", "token_url": TOKEN_URL}
+SIGN_IN_DOMAIN = "auth.sima.ai"
+LOCAL = {"api_url": API_URL, "client_id": "public-client", "token_url": TOKEN_URL,
+         "sign_in_domain": SIGN_IN_DOMAIN}
 REFRESH = "portal-refresh-token"
 ACCESS = "arthas-audience-access-token"
 KEY = "ZW5jb2RlZC1jbG91ZGV4LWtleQ=="
@@ -42,7 +48,8 @@ def _page(items, next_cursor=None):
 @pytest.fixture
 def api(monkeypatch):
     """A real client with its configuration resolved and its token exchange faked."""
-    monkeypatch.setattr(arthas, "_auth_configuration", lambda: dict(CONFIGURATION))
+    monkeypatch.setattr(arthas, "_local_configuration", lambda: dict(LOCAL))
+    monkeypatch.setattr(arthas, "_published_audience", lambda *_a: AUDIENCE)
     monkeypatch.setattr("sima_cli.auth.auth0.load_tokens", lambda: {"refresh_token": REFRESH})
     return arthas.Arthas()
 
@@ -60,43 +67,95 @@ def exchanged(monkeypatch):
 
 # Configuration -------------------------------------------------------------
 
-@pytest.mark.parametrize("staging,api_url,audience", [
-    (None, API_URL, AUDIENCE),
-    ("1", "https://arthas-staging.dev.vdp.sima.ai", "https://arthas-staging.sima.ai"),
-])
-def test_configuration_follows_the_portal_tenant(monkeypatch, staging, api_url, audience):
-    """A token from one tenant is refused by the other deployment, so one switch picks both."""
+def _local(monkeypatch, service, staging=None):
     if staging is None:
         monkeypatch.delenv("USE_STAGING_DEV_PORTAL", raising=False)
     else:
         monkeypatch.setenv("USE_STAGING_DEV_PORTAL", staging)
-    monkeypatch.setattr("sima_cli.utils.config_loader.load_resource_config", lambda: {"public": {
-        "arthas-prod": {"api_url": API_URL, "audience": AUDIENCE},
-        "arthas-dev": {"api_url": "https://arthas-staging.dev.vdp.sima.ai",
-                       "audience": "https://arthas-staging.sima.ai"},
-    }})
+    monkeypatch.setattr("sima_cli.utils.config_loader.load_resource_config",
+                        lambda: {"public": service})
     monkeypatch.setattr("sima_cli.auth.auth0.get_auth_config",
-                        lambda: {"CLIENT_ID": "public-client", "TOKEN_URL": TOKEN_URL})
+                        lambda: {"CLIENT_ID": "public-client", "TOKEN_URL": TOKEN_URL,
+                                 "AUTH0_DOMAIN": SIGN_IN_DOMAIN})
 
-    configuration = arthas._auth_configuration()
 
-    assert configuration["api_url"] == api_url
-    assert configuration["audience"] == audience
+@pytest.mark.parametrize("staging,api_url", [
+    (None, API_URL),
+    ("1", "https://activation.arthas-staging.dev.vdp.sima.ai"),
+])
+def test_configuration_follows_the_portal_tenant(monkeypatch, staging, api_url):
+    """A token from one tenant is refused by the other deployment, so one switch picks both."""
+    _local(monkeypatch, {
+        "arthas-prod": {"api_url": API_URL},
+        "arthas-dev": {"api_url": "https://activation.arthas-staging.dev.vdp.sima.ai"},
+    }, staging)
+
+    assert arthas._local_configuration()["api_url"] == api_url
 
 
 @pytest.mark.parametrize("service", [
-    {}, {"api_url": "http://admin.cloudex.sima.ai", "audience": AUDIENCE},
-    {"api_url": API_URL + "/v1", "audience": AUDIENCE}, {"api_url": API_URL},
+    {}, {"api_url": "http://activation.cloudex.sima.ai"}, {"api_url": API_URL + "/v1"},
 ])
 def test_configuration_refuses_anything_but_an_https_origin(monkeypatch, service):
-    monkeypatch.delenv("USE_STAGING_DEV_PORTAL", raising=False)
-    monkeypatch.setattr("sima_cli.utils.config_loader.load_resource_config",
-                        lambda: {"public": {"arthas-prod": service}})
-    monkeypatch.setattr("sima_cli.auth.auth0.get_auth_config",
-                        lambda: {"CLIENT_ID": "public-client", "TOKEN_URL": TOKEN_URL})
+    _local(monkeypatch, {"arthas-prod": service})
 
     with pytest.raises(CloudExError, match="not configured"):
-        arthas._auth_configuration()
+        arthas._local_configuration()
+
+
+# The audience the deployment publishes ------------------------------------
+
+def _published(audience=AUDIENCE, domain=SIGN_IN_DOMAIN):
+    return {"auth0": {"domain": domain, "clientId": "portal-spa", "audience": audience},
+            "links": {}}
+
+
+def test_the_audience_is_read_from_the_deployment_not_compiled_in(monkeypatch):
+    """One image serves staging and production and their audiences differ."""
+    request = Mock(return_value=(200, _published()))
+    monkeypatch.setattr(arthas, "_json_request", request)
+
+    assert arthas._published_audience(API_URL, SIGN_IN_DOMAIN) == AUDIENCE
+    assert request.call_args.args == ("GET", API_URL + "/config.json")
+
+
+def test_a_deployment_that_published_nothing_says_so(monkeypatch):
+    """A 404 is a site nobody finished deploying, which is staging today."""
+    monkeypatch.setattr(arthas, "_json_request", lambda *a, **k: (404, {}))
+
+    with pytest.raises(CloudExError, match="has not published its sign-in settings") as failure:
+        arthas._published_audience(API_URL, SIGN_IN_DOMAIN)
+    assert "--key-file" in str(failure.value)
+
+
+@pytest.mark.parametrize("published", [
+    {}, {"auth0": {}}, {"auth0": {"audience": ""}}, {"auth0": {"audience": 7}},
+    {"auth0": "not an object"},
+])
+def test_a_deployment_publishing_no_audience_says_so(monkeypatch, published):
+    monkeypatch.setattr(arthas, "_json_request", lambda *a, **k: (200, published))
+
+    with pytest.raises(CloudExError, match="published no API audience"):
+        arthas._published_audience(API_URL, SIGN_IN_DOMAIN)
+
+
+def test_a_deployment_trusting_another_tenant_is_named_as_the_mismatch(monkeypatch):
+    """The service compares the issuer byte for byte, so this would be a bare 401."""
+    monkeypatch.setattr(arthas, "_json_request",
+                        lambda *a, **k: (200, _published(domain="auth-dev.sima.ai")))
+
+    with pytest.raises(CloudExError, match="USE_STAGING_DEV_PORTAL") as failure:
+        arthas._published_audience(API_URL, SIGN_IN_DOMAIN)
+    assert "auth-dev.sima.ai" in str(failure.value)
+
+
+def test_an_audience_with_a_path_is_taken_as_published(monkeypatch):
+    """An Auth0 API identifier is an opaque string, not an address we dial."""
+    identifier = "https://arthas-production.sima.ai/api/"
+    monkeypatch.setattr(arthas, "_json_request",
+                        lambda *a, **k: (200, _published(audience=identifier)))
+
+    assert arthas._published_audience(API_URL, SIGN_IN_DOMAIN) == identifier
 
 
 # The token -----------------------------------------------------------------
@@ -160,22 +219,58 @@ def test_an_unusable_token_response_is_refused(api, monkeypatch, tokens):
         api.access_token()
 
 
-def test_the_client_persists_no_credential_of_its_own(api, monkeypatch):
+def test_the_client_persists_no_credential_of_its_own(api, monkeypatch, tmp_path):
     """The portal sign-in owns the only credential file; this client writes none.
 
     Unlike NeatOps, which keeps a session file of its own, this client holds its
-    token on the instance: nothing here has a path to write to.
+    token on the instance. Proved by giving the process a home of its own and
+    watching every write, rather than by naming the ways a file could be opened.
     """
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(arthas, "_json_request",
                         lambda *a, **k: (200, {"access_token": ACCESS, "expires_in": 3600}))
-    monkeypatch.setattr("sima_cli.auth.auth0.save_tokens",
-                        Mock(side_effect=AssertionError("Arthas wrote portal credentials")))
-    opened = Mock(side_effect=AssertionError("Arthas opened a file"))
-    monkeypatch.setattr(arthas.os, "open", opened)
+    written = []
+    real_open = builtins.open
+
+    def watched_open(path, mode="r", *args, **kwargs):
+        if any(flag in mode for flag in ("w", "a", "x", "+")):
+            written.append(str(path))
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", watched_open)
+    monkeypatch.setattr(arthas.os, "open",
+                        Mock(side_effect=AssertionError("Arthas opened a file descriptor")))
 
     assert api.access_token() == ACCESS
-    assert not hasattr(api, "path")
-    opened.assert_not_called()
+    assert api._token == ACCESS  # on the instance, and nowhere else
+    assert written == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_an_unreachable_service_says_which_one(api, monkeypatch):
+    """The shared request helper is wired with this service's own name."""
+    monkeypatch.setattr(requests, "request", Mock(side_effect=requests.RequestException()))
+
+    with pytest.raises(CloudExError, match="Arthas is unavailable"):
+        api.access_token()
+
+
+@pytest.mark.parametrize("section", ["arthas-prod", "arthas-dev"])
+def test_the_packaged_configuration_reads_the_developer_surface_on_the_activation_host(section):
+    """Arthas puts /v1/* behind staff sign-in and denies the unauthenticated.
+
+    Only the activation host is matched ahead of that rule, and its nginx passes
+    /v1/developer/ to the service and nothing else. The console origin a DevKit's
+    key carries serves the tunnel's /v1/p2p/ routes, and every call made here
+    against it would be refused by the balancer before reaching the service.
+    """
+    from sima_cli.utils.config_loader import load_resource_config
+
+    service = load_resource_config()["public"][section]
+
+    assert service["api_url"].startswith("https://activation.")
+    # And the audience stays the deployment's to publish, not ours to compile in.
+    assert "audience" not in service
 
 
 # Reads ---------------------------------------------------------------------
@@ -548,3 +643,123 @@ def test_internal_bare_connect_with_nothing_allocated_points_at_request(connect,
     assert result.exit_code == 0, result.output
     assert "sima-cli -i cloudex request" in result.output
     connect.assert_not_called()
+
+
+def _jwt(audiences):
+    """An access token whose `aud` claim can be read, as Auth0's are."""
+    payload = base64.urlsafe_b64encode(json.dumps({"aud": audiences}).encode()).decode()
+    return "header." + payload.rstrip("=") + ".signature"
+
+
+# The audience the token actually carries ----------------------------------
+
+@pytest.mark.parametrize("audiences", [AUDIENCE, [AUDIENCE], [AUDIENCE, "https://x/userinfo"]])
+def test_a_token_naming_the_audience_is_accepted(api, monkeypatch, audiences):
+    token = _jwt(audiences)
+    monkeypatch.setattr(arthas, "_json_request",
+                        lambda *a, **k: (200, {"access_token": token, "expires_in": 3600}))
+
+    assert api.access_token() == token
+
+
+@pytest.mark.parametrize("audiences", [
+    "https://docs.sima.ai", ["https://docs.sima.ai", "https://x/userinfo"], [],
+])
+def test_a_token_for_another_audience_is_refused_by_name(api, monkeypatch, audiences):
+    """Asking is not getting: a tenant that was never told about this API can
+    answer with a token for the audience the sign-in was originally for, which
+    every developer route would refuse. Catch it here, not as a bare 401."""
+    monkeypatch.setattr(arthas, "_json_request",
+                        lambda *a, **k: (200, {"access_token": _jwt(audiences),
+                                               "expires_in": 3600}))
+
+    with pytest.raises(CloudExError) as failure:
+        api.access_token()
+    assert AUDIENCE in str(failure.value)
+    assert "--key-file" in str(failure.value)
+    assert not isinstance(failure.value, LoginRequired)
+
+
+def test_an_opaque_token_is_left_for_the_service_to_judge(api, monkeypatch):
+    """No `aud` to read is not evidence of the wrong audience."""
+    monkeypatch.setattr(arthas, "_json_request",
+                        lambda *a, **k: (200, {"access_token": "opaque", "expires_in": 3600}))
+
+    assert api.access_token() == "opaque"
+
+
+# A rotated refresh token --------------------------------------------------
+
+def test_a_rotated_refresh_token_replaces_the_dead_one(api, monkeypatch):
+    """A rotating tenant kills the token it was handed; keeping the old one on
+    disk would make the NEXT command demand a browser sign-in."""
+    monkeypatch.setattr(arthas, "_json_request", lambda *a, **k: (200, {
+        "access_token": ACCESS, "expires_in": 3600, "refresh_token": "rotated"}))
+    stored = {"access_token": "docs-token", "refresh_token": REFRESH, "expires_in": 86400}
+    monkeypatch.setattr("sima_cli.auth.auth0.load_tokens", lambda: dict(stored))
+    saved = Mock()
+    monkeypatch.setattr("sima_cli.auth.auth0.save_tokens", saved)
+
+    api.access_token()
+
+    saved.assert_called_once_with({"access_token": "docs-token", "refresh_token": "rotated",
+                                   "expires_in": 86400})
+
+
+@pytest.mark.parametrize("returned", [None, REFRESH, "", 7])
+def test_a_tenant_that_rotates_nothing_writes_nothing(api, monkeypatch, returned):
+    tokens = {"access_token": ACCESS, "expires_in": 3600}
+    if returned is not None:
+        tokens["refresh_token"] = returned
+    monkeypatch.setattr(arthas, "_json_request", lambda *a, **k: (200, tokens))
+    saved = Mock(side_effect=AssertionError("Arthas rewrote portal credentials"))
+    monkeypatch.setattr("sima_cli.auth.auth0.save_tokens", saved)
+
+    api.access_token()
+
+    saved.assert_not_called()
+
+
+# Rows hold whatever the service sent ---------------------------------------
+
+@pytest.mark.parametrize("name", [
+    "Modalix [/8GB]",      # a closing-tag shape, which raised MarkupError
+    "Standard [dim]edge",  # a real style name, which was silently swallowed
+    "Standard [16GB]",
+])
+def test_a_bracketed_profile_name_is_shown_rather_than_read_as_markup(connect, portal, name):
+    """Profiles and board types are named by operators, so brackets are ordinary."""
+    portal.connectable.return_value = ([_grant(profile_name=name)], 0, True)
+
+    result = _invoke(["connect"])
+
+    assert result.exit_code == 0, result.output
+    assert name in result.output
+    portal.key.assert_called_once_with(GRANT)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("profile_name", 7),
+    ("hardware_type", {"value": "16 GB", "received_at": "2026-11-30T09:00:00Z"}),
+    ("state", 1),
+    ("hardware_type", ["16 GB"]),
+])
+def test_a_field_that_is_not_text_does_not_break_the_listing(connect, portal, field, value):
+    """A listing that cannot be drawn leaves the developer with no way in at all."""
+    portal.connectable.return_value = ([_grant(**{field: value})], 0, True)
+
+    result = _invoke(["connect"])
+
+    assert result.exit_code == 0, result.output
+    portal.key.assert_called_once_with(GRANT)
+
+
+def test_a_truncated_listing_with_nothing_connectable_does_not_claim_there_is_nothing(
+        connect, portal):
+    """Said before the empty case, which would otherwise be a false statement."""
+    portal.connectable.return_value = ([], 0, False)
+
+    result = _invoke(["connect"])
+
+    assert result.exit_code == 0, result.output
+    assert "most recent DevKits only" in result.output

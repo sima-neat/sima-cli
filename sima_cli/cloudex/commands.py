@@ -325,8 +325,12 @@ def _arthas_login(_api):
     console.print("Signed in to the Developer Portal.")
 
 
+def _arthas_warning(message):
+    console.print("[yellow]{}[/yellow]".format(escape(message)), soft_wrap=True)
+
+
 def _arthas_api():
-    return Arthas(on_login_required=_arthas_login)
+    return Arthas(on_login_required=_arthas_login, on_warning=_arthas_warning)
 
 
 def _connect_allocated_devkit(verbose=False, attempts=None, transport="auto"):

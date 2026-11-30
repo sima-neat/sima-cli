@@ -3,6 +3,8 @@
 import base64
 import builtins
 import json
+import os
+import stat
 
 import pytest
 import requests
@@ -690,34 +692,19 @@ def test_an_opaque_token_is_left_for_the_service_to_judge(api, monkeypatch):
 
 # A rotated refresh token --------------------------------------------------
 
-def test_a_rotated_refresh_token_replaces_the_dead_one(api, monkeypatch):
-    """A rotating tenant kills the token it was handed; keeping the old one on
-    disk would make the NEXT command demand a browser sign-in."""
-    monkeypatch.setattr(arthas, "_json_request", lambda *a, **k: (200, {
-        "access_token": ACCESS, "expires_in": 3600, "refresh_token": "rotated"}))
-    stored = {"access_token": "docs-token", "refresh_token": REFRESH, "expires_in": 86400}
-    monkeypatch.setattr("sima_cli.auth.auth0.load_tokens", lambda: dict(stored))
-    saved = Mock()
-    monkeypatch.setattr("sima_cli.auth.auth0.save_tokens", saved)
-
-    api.access_token()
-
-    saved.assert_called_once_with({"access_token": "docs-token", "refresh_token": "rotated",
-                                   "expires_in": 86400})
-
-
 @pytest.mark.parametrize("returned", [None, REFRESH, "", 7])
 def test_a_tenant_that_rotates_nothing_writes_nothing(api, monkeypatch, returned):
+    """Rotation off is every tenant that leaves it off, and costs them no write."""
     tokens = {"access_token": ACCESS, "expires_in": 3600}
     if returned is not None:
         tokens["refresh_token"] = returned
     monkeypatch.setattr(arthas, "_json_request", lambda *a, **k: (200, tokens))
-    saved = Mock(side_effect=AssertionError("Arthas rewrote portal credentials"))
-    monkeypatch.setattr("sima_cli.auth.auth0.save_tokens", saved)
+    written = Mock(side_effect=AssertionError("Arthas rewrote portal credentials"))
+    monkeypatch.setattr(arthas, "_rewrite_portal_tokens", written)
 
     api.access_token()
 
-    saved.assert_not_called()
+    written.assert_not_called()
 
 
 # Rows hold whatever the service sent ---------------------------------------
@@ -763,3 +750,99 @@ def test_a_truncated_listing_with_nothing_connectable_does_not_claim_there_is_no
 
     assert result.exit_code == 0, result.output
     assert "most recent DevKits only" in result.output
+
+
+# How the rotated token is written -----------------------------------------
+
+@pytest.fixture
+def portal_tokens(monkeypatch, tmp_path):
+    """A real portal token file, at the mode portal sign-in leaves it."""
+    path = tmp_path / ".tokens.json"
+    stored = {"access_token": "docs-token", "refresh_token": REFRESH, "expires_in": 86400}
+    path.write_text(json.dumps(stored))
+    path.chmod(0o600)
+    monkeypatch.setattr("sima_cli.auth.auth0.TOKEN_FILE", str(path))
+    monkeypatch.setattr("sima_cli.auth.auth0.load_tokens", lambda: json.loads(path.read_text()))
+    return path
+
+
+def _rotating(monkeypatch, rotated="rotated-refresh-token"):
+    monkeypatch.setattr(arthas, "_json_request", lambda *a, **k: (200, {
+        "access_token": ACCESS, "expires_in": 3600, "refresh_token": rotated}))
+
+
+def test_a_rotated_token_is_written_whole_and_keeps_the_other_fields(api, monkeypatch,
+                                                                     portal_tokens):
+    _rotating(monkeypatch)
+
+    api.access_token()
+
+    assert json.loads(portal_tokens.read_text()) == {
+        "access_token": "docs-token", "refresh_token": "rotated-refresh-token",
+        "expires_in": 86400,
+    }
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file permissions")
+def test_a_rotated_token_does_not_change_the_files_permissions(api, monkeypatch, portal_tokens):
+    """A replace-by-rename must not hand the portal's credential a fresh mode."""
+    _rotating(monkeypatch)
+
+    api.access_token()
+
+    assert stat.S_IMODE(portal_tokens.stat().st_mode) == 0o600
+
+
+def test_the_write_leaves_no_temporary_file_behind(api, monkeypatch, portal_tokens):
+    _rotating(monkeypatch)
+
+    api.access_token()
+
+    assert [path.name for path in portal_tokens.parent.iterdir()] == [portal_tokens.name]
+
+
+def test_a_write_that_fails_still_hands_over_the_devkit(api, monkeypatch, portal_tokens):
+    """The exchange already succeeded; only a later command pays, with one sign-in."""
+    _rotating(monkeypatch)
+    monkeypatch.setattr(arthas, "_rewrite_portal_tokens",
+                        Mock(side_effect=OSError("read-only file system")))
+    warnings = []
+    api.on_warning = warnings.append
+
+    assert api.access_token() == ACCESS
+    assert len(warnings) == 1
+    assert str(portal_tokens) in warnings[0]
+    assert "rotated-refresh-token" not in warnings[0]
+
+
+def test_a_failed_write_is_survivable_with_nobody_listening(api, monkeypatch, portal_tokens):
+    _rotating(monkeypatch)
+    monkeypatch.setattr(arthas, "_rewrite_portal_tokens", Mock(side_effect=OSError()))
+
+    assert api.access_token() == ACCESS
+
+
+def test_the_rotated_value_never_reaches_the_terminal(connect, portal, monkeypatch):
+    """A credential in command output is a credential in a terminal scrollback."""
+    portal.connectable.return_value = ([], 0, True)
+    commands._arthas_warning("Could not record the refreshed sign-in in /tmp/.tokens.json")
+
+    result = _invoke(["connect"])
+
+    assert result.exit_code == 0, result.output
+    assert "rotated" not in result.output
+
+
+def test_an_interrupted_write_leaves_the_sign_in_intact(api, monkeypatch, portal_tokens):
+    """Why this is a rename and not a truncating write: a half-written token
+    file locks the developer out of every sima-cli command, not just this one."""
+    before = portal_tokens.read_bytes()
+    _rotating(monkeypatch)
+    monkeypatch.setattr(arthas.os, "replace", Mock(side_effect=OSError("interrupted")))
+    warnings = []
+    api.on_warning = warnings.append
+
+    assert api.access_token() == ACCESS
+    assert portal_tokens.read_bytes() == before
+    assert len(warnings) == 1
+    assert [path.name for path in portal_tokens.parent.iterdir()] == [portal_tokens.name]

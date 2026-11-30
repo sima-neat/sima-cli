@@ -18,7 +18,10 @@ audience authorizes documentation, not this service, and every developer route
 refuses a token that does not name it.
 """
 
+import json
 import os
+import stat
+import tempfile
 import time
 
 from .client import CloudExError, LoginRequired, https_origin, json_request
@@ -157,6 +160,39 @@ def reported_value(field):
     return field if isinstance(field, str) and field else None
 
 
+def _rewrite_portal_tokens(tokens):
+    """Replace the Developer Portal's token file in one step, keeping its mode.
+
+    Atomic because the alternative is losing everything: a connect interrupted
+    midway through a plain truncating write would leave a half-written token
+    file, and a developer locked out of every sima-cli command rather than one.
+    A temporary file in the same directory is renamed over the original, which
+    is how the CloudEx session store and the NeatOps credential are written too.
+
+    The original's permissions are carried across, so a file the portal wrote
+    is neither quietly tightened nor loosened by this process; mkstemp's own
+    0600 stands in where there was nothing to copy.
+    """
+    from sima_cli.auth.auth0 import TOKEN_FILE
+
+    directory = os.path.dirname(TOKEN_FILE) or "."
+    mode = None
+    try:
+        mode = stat.S_IMODE(os.stat(TOKEN_FILE).st_mode)
+    except OSError:
+        pass  # Nothing to copy from; mkstemp creates at 0600.
+    descriptor, temporary = tempfile.mkstemp(prefix=".tokens-", dir=directory)
+    try:
+        with os.fdopen(descriptor, "w") as stream:
+            json.dump(tokens, stream, indent=2)
+        if mode is not None and os.name != "nt":
+            os.chmod(temporary, mode)
+        os.replace(temporary, TOKEN_FILE)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
 class Arthas:
     """Read-only client for the developer's own DevKit grants.
 
@@ -165,9 +201,10 @@ class Arthas:
     credentials are.
     """
 
-    def __init__(self, on_login_required=None):
+    def __init__(self, on_login_required=None, on_warning=None):
         self.config = None
         self.on_login_required = on_login_required
+        self.on_warning = on_warning
         self._login_attempted = False
         self._token = None
         self._token_expires_at = 0.0
@@ -237,30 +274,42 @@ class Arthas:
         self.on_login_required(self)
         return self.access_token()
 
-    @staticmethod
-    def _keep_rotated_refresh_token(used, returned):
+    def _keep_rotated_refresh_token(self, used, returned):
         """Keep the portal's sign-in alive where the tenant rotates refresh tokens.
 
-        A rotating tenant invalidates the refresh token it was handed and issues
-        a replacement. Dropping that replacement would leave a dead credential on
-        disk and make the *next* sima-cli command demand a fresh browser
-        sign-in, so it goes back into the file portal sign-in already owns --
-        the only write anywhere on this path, and only where not writing would
-        break the session. Where nothing is rotated, nothing is written, which
-        is every tenant that leaves rotation off.
+        **This is the one write anywhere on this path, and it is deliberate.**
+        Everything else about connecting this way stays in memory: the DevKit's
+        connection key and this service's access token are never written, which
+        is the promise that matters -- a developer keeps no credential file for
+        a DevKit.
 
-        The DevKit's connection key and this service's access token are still
-        never written: they live in memory for the one command.
+        What is written is the Developer Portal's own refresh token, in the file
+        portal sign-in already owns and already wrote. A rotating tenant
+        invalidates the refresh token it was handed and issues a replacement, so
+        dropping that replacement would leave a dead credential on disk and make
+        the *next* sima-cli command -- very likely nothing to do with CloudEx --
+        demand a fresh browser sign-in. Keeping an existing credential valid is
+        not introducing a new one. Where nothing is rotated, nothing is written,
+        which is every tenant that leaves rotation off.
         """
         if not isinstance(returned, str) or not returned or returned == used:
             return
-        from sima_cli.auth.auth0 import load_tokens, save_tokens
+        from sima_cli.auth.auth0 import TOKEN_FILE, load_tokens
 
         stored = load_tokens() or {}
         if stored.get("refresh_token") == returned:
             return
         stored["refresh_token"] = returned
-        save_tokens(stored)
+        try:
+            _rewrite_portal_tokens(stored)
+        except (OSError, ValueError, TypeError):
+            # The exchange already succeeded, so the developer gets the DevKit
+            # they asked for; only a later command pays, with one sign-in. The
+            # value itself is never named here or anywhere else.
+            if self.on_warning is not None:
+                self.on_warning(
+                    "Could not record the refreshed Developer Portal sign-in in {}; a later "
+                    "sima-cli command may ask you to sign in again.".format(TOKEN_FILE))
 
     def authenticate(self):
         """Hold a usable token, opening browser sign-in if there is none.

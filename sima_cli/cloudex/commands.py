@@ -276,7 +276,30 @@ def _require_vulcan_environment(environment):
         raise click.UsageError("--environment selects a Vulcan environment and requires -i.")
 
 
-@click.group(name="cloudex")
+INTERNAL_COMMANDS = ("devices", "request", "release")
+
+
+class CloudExGroup(click.Group):
+    """List the internal NeatOps lease commands only for an internal invocation.
+
+    They stay hidden for external developers and for the generated public
+    command reference, while sima-cli -i cloudex --help still shows them.
+    """
+
+    def format_commands(self, ctx, formatter):
+        super().format_commands(ctx, formatter)
+        if not (isinstance(ctx.obj, dict) and ctx.obj.get("internal")):
+            return
+        rows = [
+            (name, self.commands[name].get_short_help_str(limit=45))
+            for name in INTERNAL_COMMANDS if name in self.commands
+        ]
+        if rows:
+            with formatter.section("Internal NeatOps commands"):
+                formatter.write_dl(rows)
+
+
+@click.group(name="cloudex", cls=CloudExGroup)
 @click.option("-i", "--internal", is_flag=True, help="Use internal Vulcan CloudEx and NeatOps authentication.")
 @click.pass_context
 def cloudex_group(ctx, internal):
@@ -309,7 +332,7 @@ def cloudex_group(ctx, internal):
     "--attempts",
     type=click.IntRange(1, 5),
     hidden=True,
-    help="Troubleshooting only: how many direct attempts to make before the relay attempt.",
+    help="Troubleshooting only: the most direct attempts to make before the relay attempt.",
 )
 @click.option(
     "--verbose",

@@ -19,7 +19,7 @@ sima-cli cloudex connect [OPTIONS]
 | `--allocation` | Connect to your NeatOps allocation ID without copying a key (requires -i). |
 | `--environment` | Vulcan environment (requires -i). (default: production) |
 | `--transport` | Troubleshooting only: force a connection path instead of trying direct first, then the relay. |
-| `--attempts` | Troubleshooting only: how many direct attempts to make before the relay attempt. |
+| `--attempts` | Troubleshooting only: the most direct attempts to make before the relay attempt. |
 | `--verbose` | Print each sanitized connection stage for troubleshooting. |
 
 ## Arguments

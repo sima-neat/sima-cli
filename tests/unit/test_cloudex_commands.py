@@ -49,6 +49,15 @@ def test_cloudex_is_listed_in_root_help_without_its_internal_commands():
     assert invoke_main(["cloudex", "devices", "--help"]).exit_code == 0
 
 
+def test_internal_help_still_lists_the_neatops_lease_commands():
+    internal = invoke_main(["cloudex", "--help"])
+
+    assert internal.exit_code == 0
+    assert "Internal NeatOps commands" in internal.output
+    for command in ("devices", "request", "release"):
+        assert command in internal.output
+
+
 def test_connect_prompts_for_backend_key_without_putting_it_in_argv(monkeypatch):
     session = _session("b" * 32, "ll2")
     monkeypatch.setattr(commands, "decode_key", Mock(return_value={"profile": True}))

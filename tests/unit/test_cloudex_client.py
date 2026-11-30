@@ -1162,14 +1162,13 @@ def test_auto_connect_moves_to_relay_after_one_direct_preferred_attempt(tmp_path
 
     def wait_for_attempt(_sid, _process, _report, _log, deadline, _progress, **_kwargs):
         if len(transports) == 1:
-            assert deadline == 1020
+            # The direct path is tried first, but only with what can be spared.
+            assert deadline == 1000 + client.DIRECT_SETUP_WINDOW_SECONDS
             clock.return_value = deadline
             raise client.DirectHandshakeError("No usable path")
-        if len(transports) == 2:
-            assert deadline == 1055
-            clock.return_value = deadline
-            raise client.DirectHandshakeError("WireGuard handshake stalled")
+        # The relay keeps a window that can finish a handshake, not the remainder.
         assert deadline == 1060
+        assert deadline - clock.return_value >= client.RELAY_SETUP_WINDOW_SECONDS
         return {"status": "connected", "path": "relay"}
 
     wait = Mock(side_effect=wait_for_attempt)
@@ -1177,6 +1176,75 @@ def test_auto_connect_moves_to_relay_after_one_direct_preferred_attempt(tmp_path
 
     result = client.connect(profile, store, Mock())
 
-    assert transports == ["p2p", "routed", "routed"]
+    assert transports == ["p2p", "routed"]
     assert result["ice_path"] == "relay"
-    assert client.disconnect_session.call_count == 2
+    assert client.disconnect_session.call_count == 1
+
+
+def test_auto_plan_reserves_the_relay_window_before_spending_on_direct():
+    plan = client._attempt_plan("auto", None)
+
+    assert [transport for transport, _budget in plan] == ["p2p", "routed"]
+    assert plan[0][1] == client.DIRECT_SETUP_WINDOW_SECONDS
+    assert plan[1][1] >= client.RELAY_SETUP_WINDOW_SECONDS
+    assert sum(budget for _transport, budget in plan) == client.CONNECTION_SETUP_TIMEOUT_SECONDS
+
+
+def test_auto_plan_drops_direct_attempts_that_cannot_hold_a_handshake():
+    plan = client._attempt_plan("auto", 5)
+
+    direct = [budget for transport, budget in plan if transport == "p2p"]
+    relay = [budget for transport, budget in plan if transport == "routed"]
+    # Five direct attempts do not fit beside the reserved relay window, so the
+    # plan makes fewer of them rather than starving the relay.
+    assert len(direct) < 5
+    assert min(direct) >= client.MIN_DIRECT_SETUP_WINDOW_SECONDS
+    assert relay == [client.RELAY_SETUP_WINDOW_SECONDS]
+
+
+@pytest.mark.parametrize("transport,attempts,expected", [
+    ("turn", None, [("routed", 60)]),
+    ("p2p", None, [("p2p", 20)] * 3),
+    ("p2p", 2, [("p2p", 30)] * 2),
+])
+def test_explicit_transport_plans_keep_their_whole_budget(transport, attempts, expected):
+    assert client._attempt_plan(transport, attempts) == expected
+
+
+def test_all_paths_failed_names_each_path_and_its_budget(tmp_path, monkeypatch):
+    store = client.SessionStore(tmp_path)
+    profile = allocation_profile()
+    api = Mock(url=profile["api_url"], requester=profile["requester"],
+               secret=profile["allocation_secret"], allocation_id=profile["allocation_id"])
+    api.call.return_value = {"session_id": "d" * 32, "expires_at": 9999999999,
+                             "wireguard": {"remote_address": "10.252.1.2/32"}}
+    monkeypatch.setattr(client.CloudExAPI, "from_profile", Mock(return_value=api))
+    monkeypatch.setattr(client, "authorize_admin", Mock())
+    monkeypatch.setattr(client, "_forwarder_sudo_prefix", Mock(return_value=[]))
+    monkeypatch.setattr(installer, "ensure_forwarder", Mock(return_value=tmp_path / "forwarder"))
+    monkeypatch.setattr(client, "disconnect_session", Mock())
+    monkeypatch.setattr(client.subprocess, "Popen", Mock(return_value=Mock(pid=123)))
+    clock = Mock(return_value=1000)
+    monkeypatch.setattr(client.time, "time", clock)
+
+    def expire(_sid, _process, _report, _log, deadline, _progress, **_kwargs):
+        clock.return_value = deadline
+        raise client.DirectHandshakeError("ICE stayed in Checking")
+
+    monkeypatch.setattr(client, "_wait_forwarder", expire)
+
+    with pytest.raises(client.CloudExError) as failure:
+        client.connect(profile, store, Mock())
+
+    message = str(failure.value)
+    assert "direct (20s budget)" in message
+    assert "relay (40s budget)" in message
+    assert "ICE stayed in Checking" in message
+
+
+def test_untried_paths_are_reported_as_untried():
+    plan = [("p2p", 20.0), ("routed", 40.0)]
+
+    assert client._paths_attempted(plan, [20.0]) == (
+        "direct (20s budget), relay (not tried; the connection deadline expired)"
+    )

@@ -32,17 +32,21 @@ def invoke_main(arguments, **kwargs):
         return CliRunner().invoke(main, ["-i"] + arguments, **kwargs)
 
 
-def test_cloudex_is_hidden_from_root_help_but_directly_available():
+def test_cloudex_is_listed_in_root_help_without_its_internal_commands():
     root = invoke_main(["--help"])
-    direct = invoke_main(["cloudex", "--help"])
+    direct = CliRunner().invoke(commands.cloudex_group, ["--help"], env={"SIMA_CLI_INTERNAL": "0"})
 
     assert root.exit_code == 0
-    assert "cloudex" not in root.output
+    assert "cloudex" in root.output
     assert direct.exit_code == 0
     assert "connect" in direct.output
     assert "disconnect" in direct.output
     assert "list" in direct.output
     assert "update" in direct.output
+    # The NeatOps lease commands stay internal; -i keeps them usable.
+    for internal in ("devices", "request", "release"):
+        assert internal not in direct.output
+    assert invoke_main(["cloudex", "devices", "--help"]).exit_code == 0
 
 
 def test_connect_prompts_for_backend_key_without_putting_it_in_argv(monkeypatch):

@@ -92,6 +92,7 @@ pip install sima-cli
 | --- | --- |
 | [`sima-cli appzoo`](../../../sima-cli/commands/sima-cli-appzoo.md) | App Zoo에서 샘플 앱에 접속하세요. |
 | [`sima-cli bootimg`](../../../sima-cli/commands/sima-cli-bootimg.md) | SiMa DevKit를 부팅할 수 있는 이미지를 준비합니다. |
+| [`sima-cli cloudex`](../../../sima-cli/commands/sima-cli-cloudex.md) | 할당된 DevKit에 암호화된 터널로 연결합니다. |
 | [`sima-cli device`](../../../sima-cli/commands/sima-cli-device.md) | 로컬 네트워크에서 주변의 SiMa.ai 장치를 찾아보세요. |
 | [`sima-cli download`](../../../sima-cli/commands/sima-cli-download.md) | 지정된 URL에서 파일 또는 전체 폴더를 다운로드합니다. |
 | [`sima-cli install`](../../../sima-cli/commands/sima-cli-install.md) | SiMa 패키지를 설치합니다. |
@@ -117,6 +118,7 @@ pip install sima-cli
 - [`sima-cli`](../../../sima-cli/commands/sima-cli.md)
 - [`sima-cli appzoo`](../../../sima-cli/commands/sima-cli-appzoo.md)
 - [`sima-cli bootimg`](../../../sima-cli/commands/sima-cli-bootimg.md)
+- [`sima-cli cloudex`](../../../sima-cli/commands/sima-cli-cloudex.md)
 - [`sima-cli device`](../../../sima-cli/commands/sima-cli-device.md)
 - [`sima-cli download`](../../../sima-cli/commands/sima-cli-download.md)
 - [`sima-cli install`](../../../sima-cli/commands/sima-cli-install.md)
@@ -140,6 +142,12 @@ pip install sima-cli
 - [`sima-cli appzoo describe`](../../../sima-cli/commands/sima-cli-appzoo-describe.md)
 - [`sima-cli appzoo get`](../../../sima-cli/commands/sima-cli-appzoo-get.md)
 - [`sima-cli appzoo list`](../../../sima-cli/commands/sima-cli-appzoo-list.md)
+- [`sima-cli cloudex connect`](../../../sima-cli/commands/sima-cli-cloudex-connect.md)
+- [`sima-cli cloudex disconnect`](../../../sima-cli/commands/sima-cli-cloudex-disconnect.md)
+- [`sima-cli cloudex list`](../../../sima-cli/commands/sima-cli-cloudex-list.md)
+- [`sima-cli cloudex login`](../../../sima-cli/commands/sima-cli-cloudex-login.md)
+- [`sima-cli cloudex logout`](../../../sima-cli/commands/sima-cli-cloudex-logout.md)
+- [`sima-cli cloudex update`](../../../sima-cli/commands/sima-cli-cloudex-update.md)
 - [`sima-cli device discover`](../../../sima-cli/commands/sima-cli-device-discover.md)
 - [`sima-cli mla meminfo`](../../../sima-cli/commands/sima-cli-mla-meminfo.md)
 - [`sima-cli models branches`](../../../sima-cli/commands/sima-cli-models-branches.md)

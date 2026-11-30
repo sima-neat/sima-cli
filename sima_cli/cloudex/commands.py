@@ -1,4 +1,8 @@
-"""Hidden, experimental CloudEx command group."""
+"""CloudEx command group: connect to DevKits allocated to the signed-in developer.
+
+The key-based connection commands work against the public service; the NeatOps
+lease operations are internal and stay behind -i.
+"""
 
 import base64
 import contextlib
@@ -245,11 +249,17 @@ def _internal_cloudex():
     return bool(ctx and isinstance(ctx.obj, dict) and ctx.obj.get("internal"))
 
 
-def _require_vulcan():
-    if not _internal_cloudex():
-        raise click.ClickException(
-            "CloudEx is not available on Arthas yet. Use sima-cli -i cloudex for Vulcan."
-        )
+def _require_vulcan(feature=None):
+    """Refuse the NeatOps lease operations that only the internal service serves."""
+    if _internal_cloudex():
+        return
+    ctx = click.get_current_context(silent=True)
+    if feature is None:
+        feature = "sima-cli cloudex " + ctx.info_name if ctx is not None else "This command"
+    raise click.ClickException(
+        "{} manages internal Vulcan NeatOps leases and requires -i. Request a DevKit in the "
+        "SiMa Developer Portal, then connect with sima-cli cloudex connect --key-file FILE.".format(feature)
+    )
 
 
 def _vulcan_only(function):
@@ -260,11 +270,17 @@ def _vulcan_only(function):
     return wrapped
 
 
-@click.group(name="cloudex", hidden=True)
+def _require_vulcan_environment(environment):
+    """Keep --environment a Vulcan selector: it has no meaning without -i."""
+    if environment != "production" and not _internal_cloudex():
+        raise click.UsageError("--environment selects a Vulcan environment and requires -i.")
+
+
+@click.group(name="cloudex")
 @click.option("-i", "--internal", is_flag=True, help="Use internal Vulcan CloudEx and NeatOps authentication.")
 @click.pass_context
 def cloudex_group(ctx, internal):
-    """Manage CloudEx devices; use -i for internal Vulcan access."""
+    """Connect to a DevKit allocated to you over an encrypted tunnel."""
     ctx.ensure_object(dict)
     ctx.obj["internal"] = internal or ctx.obj.get("internal", False) or os.getenv("SIMA_CLI_INTERNAL", "0") in ("1", "true", "yes")
 
@@ -280,22 +296,34 @@ def cloudex_group(ctx, internal):
     is_flag=True,
     help="Read the allocation key from standard input for automation.",
 )
-@click.option("--allocation", help="Connect to your NeatOps allocation ID without copying a key.")
+@click.option("--allocation", help="Connect to your NeatOps allocation ID without copying a key (requires -i).")
 @click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
-@click.option("--transport", type=click.Choice(["auto", "p2p", "turn"]), default="auto", hidden=True)
-@click.option("--attempts", type=click.IntRange(1, 5), hidden=True)
+@click.option(
+    "--transport",
+    type=click.Choice(["auto", "p2p", "turn"]),
+    default="auto",
+    hidden=True,
+    help="Troubleshooting only: force a connection path instead of trying direct first, then the relay.",
+)
+@click.option(
+    "--attempts",
+    type=click.IntRange(1, 5),
+    hidden=True,
+    help="Troubleshooting only: how many direct attempts to make before the relay attempt.",
+)
 @click.option(
     "--verbose",
     is_flag=True,
     help="Print each sanitized connection stage for troubleshooting.",
 )
-@_vulcan_only
 def connect_command(key_file, key_stdin, allocation, environment, transport, attempts, verbose):
     """Connect to an allocated DevKit using a securely supplied key."""
     if sum(bool(value) for value in (key_file, key_stdin, allocation)) > 1:
         raise click.UsageError("Use either --key-file or --key-stdin, not both; --allocation must be used alone.")
+    _require_vulcan_environment(environment)
     try:
         if allocation:
+            _require_vulcan("sima-cli cloudex connect --allocation")
             api = _neatops_api(environment)
             profile = _allocation_profile(api, _allocation_id(allocation))
             _connect_profile(profile, verbose=verbose, attempts=attempts, transport=transport, diagnostics_api=api)
@@ -313,7 +341,6 @@ def connect_command(key_file, key_stdin, allocation, environment, transport, att
     show_default=True,
     help="Kerrigan branch whose latest forwarder should be installed.",
 )
-@_vulcan_only
 def update_command(branch):
     """Install or update the native CloudEx forwarder."""
     try:
@@ -406,7 +433,6 @@ def _select_recorded_sessions(sessions, selector, choose, multiple_hint):
 @cloudex_group.command("disconnect")
 @click.option("--session", "session_id", help="Session ID or unique prefix to disconnect.")
 @click.option("--all", "disconnect_all", is_flag=True, help="Disconnect every recorded CloudEx session.")
-@_vulcan_only
 def disconnect_command(session_id, disconnect_all):
     """Disconnect one or all CloudEx sessions."""
     if session_id and disconnect_all:
@@ -888,7 +914,6 @@ def power_cycle_command(session_id, key_file, key_stdin, yes, no_reconnect, aban
 @click.option("--benchmark", is_flag=True, help="Stress-test RTT and maximum bidirectional throughput for each connection.")
 @click.option("--duration", type=click.IntRange(1, 60), default=10, show_default=True,
               help="Throughput measurement window in seconds.")
-@_vulcan_only
 def list_command(benchmark, duration):
     """List locally recorded CloudEx connections."""
     store = _store()
@@ -999,13 +1024,13 @@ def _neatops_api(environment):
 @click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
 def login_command(environment):
     """Sign in to the Developer Portal, or NeatOps with -i."""
+    _require_vulcan_environment(environment)
     if not _internal_cloudex():
-        if environment != "production":
-            raise click.UsageError("--environment selects a Vulcan environment and requires -i.")
         from sima_cli.auth.devportal import login_external
         if not login_external(loginDocker=False):
             raise click.ClickException("Developer Portal sign-in was not completed.")
-        console.print("Signed in to the Developer Portal. CloudEx is not available on Arthas yet.")
+        console.print("Signed in to the Developer Portal. "
+                      "Connect to an allocated DevKit with sima-cli cloudex connect --key-file FILE.")
         return
     try:
         _neatops_login(NeatOps(environment))
@@ -1017,9 +1042,8 @@ def login_command(environment):
 @click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
 def logout_command(environment):
     """Sign out of the Developer Portal, or NeatOps with -i; keep leases."""
+    _require_vulcan_environment(environment)
     if not _internal_cloudex():
-        if environment != "production":
-            raise click.UsageError("--environment selects a Vulcan environment and requires -i.")
         from sima_cli.auth.auth0 import clear_external_login_state
         clear_external_login_state()
         console.print("Signed out of the Developer Portal.")
@@ -1031,7 +1055,7 @@ def logout_command(environment):
         raise click.ClickException(str(exc)) from exc
 
 
-@cloudex_group.command("devices")
+@cloudex_group.command("devices", hidden=True)
 @click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
 @_vulcan_only
 def devices_command(environment):
@@ -1056,7 +1080,7 @@ def devices_command(environment):
         raise click.ClickException(str(exc)) from exc
 
 
-@cloudex_group.command("request")
+@cloudex_group.command("request", hidden=True)
 @click.option("--device", help="Device ID or exact name; otherwise choose interactively.")
 @click.option("--cluster", help="Appliance ID, to disambiguate devices.")
 @click.option("--duration", type=click.Choice(list(DURATIONS)), default="1h", show_default=True)
@@ -1158,7 +1182,7 @@ def _release_allocation(allocation_id, store, get_api):
     return failures
 
 
-@cloudex_group.command("release")
+@cloudex_group.command("release", hidden=True)
 @click.argument("allocation_id", required=False)
 @click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
 @_vulcan_only

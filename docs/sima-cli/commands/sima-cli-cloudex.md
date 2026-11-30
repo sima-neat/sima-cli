@@ -1,0 +1,50 @@
+# `sima-cli cloudex`
+
+Connect to a DevKit allocated to you over an encrypted tunnel.
+
+Parent command: [`sima-cli`](./sima-cli.md)
+
+## Usage
+
+```bash
+sima-cli cloudex [OPTIONS] COMMAND [ARGS]...
+```
+
+## Options
+
+| Name | Description |
+| --- | --- |
+| `-i, --internal` | Use internal Vulcan CloudEx and NeatOps authentication. |
+
+## Arguments
+
+None.
+
+## Subcommands
+
+- [`sima-cli cloudex connect`](./sima-cli-cloudex-connect.md): Connect to an allocated DevKit using a securely supplied key.
+- [`sima-cli cloudex disconnect`](./sima-cli-cloudex-disconnect.md): Disconnect one or all CloudEx sessions.
+- [`sima-cli cloudex list`](./sima-cli-cloudex-list.md): List locally recorded CloudEx connections.
+- [`sima-cli cloudex login`](./sima-cli-cloudex-login.md): Sign in to the Developer Portal, or NeatOps with -i.
+- [`sima-cli cloudex logout`](./sima-cli-cloudex-logout.md): Sign out of the Developer Portal, or NeatOps with -i; keep leases.
+- [`sima-cli cloudex update`](./sima-cli-cloudex-update.md): Install or update the native CloudEx forwarder.
+
+## Full Help
+
+```text
+Usage: sima-cli cloudex [OPTIONS] COMMAND [ARGS]...
+
+  Connect to a DevKit allocated to you over an encrypted tunnel.
+
+Options:
+  -i, --internal  Use internal Vulcan CloudEx and NeatOps authentication.
+  --help          Show this message and exit.
+
+Commands:
+  connect     Connect to an allocated DevKit using a securely supplied key.
+  disconnect  Disconnect one or all CloudEx sessions.
+  list        List locally recorded CloudEx connections.
+  login       Sign in to the Developer Portal, or NeatOps with -i.
+  logout      Sign out of the Developer Portal, or NeatOps with -i; keep...
+  update      Install or update the native CloudEx forwarder.
+```

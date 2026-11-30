@@ -42,6 +42,8 @@ EDGEMATIC_STUDIO_TERMINAL_PORT_RANGE = "8761-8770"
 CODE_UI_SECRET_BYTES = 32
 CODE_UI_CREDENTIAL_CACHE_FILE = "sdk-code-ui-tokens.json"
 INSIGHT_BROWSER_ICE_ADDRESS_FILE = "browser-ice-address"
+# The address sima-cli last wrote, to tell its own value from one set by hand.
+GENERATED_BROWSER_ICE_ADDRESS_FILE = ".browser-ice-address.sima-cli"
 SYS_CLASS_NET = Path("/sys/class/net")
 WSLINFO = "/bin/wslinfo"
 console = Console()
@@ -853,20 +855,40 @@ def write_insight_browser_ice_address(config_dir: Path) -> str:
     (Video Viewer and webcam publishing) instead of CONTAINER_HOST_IP, which
     stays the DevKit-facing address. The WSL2 address can change when WSL
     restarts, so this runs before every container start, not only at create.
-    Only an engine running inside the distro publishes ports on that address,
-    so with Docker Desktop the file is left as it is.
+    Only an engine running inside the distro publishes ports on that address.
+
+    Anywhere else nothing is written, and an address this function wrote
+    earlier is removed, so a switch to mirrored mode or Docker Desktop returns
+    Insight to its default. A value someone has changed since is kept.
     Returns the address written, or "" when nothing was written.
     """
+    path = config_dir / INSIGHT_BROWSER_ICE_ADDRESS_FILE
+    record = config_dir / GENERATED_BROWSER_ICE_ADDRESS_FILE
     address = _wsl_windows_reachable_ipv4()
     if not address or not _docker_engine_runs_in_this_distro():
+        _remove_generated_browser_ice_address(path, record)
         return ""
     config_dir.mkdir(parents=True, exist_ok=True)
-    path = config_dir / INSIGHT_BROWSER_ICE_ADDRESS_FILE
     # Insight expects the file to be replaced atomically, never seen half-written.
     staged = path.with_name(f".{path.name}.tmp")
     staged.write_text(f"{address}\n", encoding="utf-8")
     staged.replace(path)
+    record.write_text(f"{address}\n", encoding="utf-8")
     return address
+
+
+def _remove_generated_browser_ice_address(path: Path, record: Path) -> None:
+    """Remove the browser ICE address sima-cli wrote, unless it was changed since."""
+    try:
+        generated = record.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return
+    try:
+        if path.read_text(encoding="utf-8").strip() == generated:
+            path.unlink()
+    except FileNotFoundError:
+        pass
+    record.unlink()
 
 
 def _generate_code_ui_token() -> str:

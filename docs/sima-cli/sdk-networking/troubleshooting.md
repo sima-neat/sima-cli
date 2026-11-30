@@ -118,9 +118,10 @@ browser on Windows cannot use `localhost` for this, because Windows forwards
 only TCP into WSL, and it cannot reach a CloudEx or VPN tunnel address.
 `CONTAINER_HOST_IP` stays the DevKit-facing address. A value written by hand is
 replaced at the next start. In other networking modes, such as mirrored, and
-with Docker Desktop, sima-cli leaves the file unchanged. Insight reads the file
-when it starts: after changing it in a running container, run
-`insight-admin restart` inside that container.
+with Docker Desktop, sima-cli does not write the file. It removes an address it
+wrote earlier, so Insight goes back to `CONTAINER_HOST_IP`, but keeps a value
+changed by hand. Insight reads the file when it starts: after changing it in a
+running container, run `insight-admin restart` inside that container.
 
 Hosted ALB/shared-ingress provisioning must apply its routing override **after
 SDK setup**: write the public URL to `launch-url` and `proxy` to `url-routing`, then

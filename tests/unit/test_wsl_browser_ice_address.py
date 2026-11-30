@@ -127,7 +127,7 @@ def test_write_replaces_a_stale_wsl_address(tmp_path):
          patch.object(neat, "_docker_engine_runs_in_this_distro", return_value=True):
         assert neat.write_insight_browser_ice_address(tmp_path) == WSL_ADDRESS
     assert (tmp_path / "browser-ice-address").read_text() == f"{WSL_ADDRESS}\n"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["browser-ice-address"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".browser-ice-address.sima-cli", "browser-ice-address"]
 
 
 def test_write_leaves_a_provisioned_address_alone_off_wsl(tmp_path):
@@ -139,13 +139,54 @@ def test_write_leaves_a_provisioned_address_alone_off_wsl(tmp_path):
     engine_probe.assert_not_called()
 
 
-def test_write_leaves_the_file_alone_with_docker_desktop(tmp_path):
+def test_write_leaves_a_user_value_alone_with_docker_desktop(tmp_path):
     # Docker Desktop publishes ports on the Windows side; whatever the user set stays.
     (tmp_path / "browser-ice-address").write_text("192.168.1.50\n")
     with patch.object(neat, "_wsl_windows_reachable_ipv4", return_value=WSL_ADDRESS), \
          patch.object(neat, "_docker_engine_runs_in_this_distro", return_value=False):
         assert neat.write_insight_browser_ice_address(tmp_path) == ""
     assert (tmp_path / "browser-ice-address").read_text() == "192.168.1.50\n"
+
+
+def _write_in_nat_mode(config_dir):
+    with patch.object(neat, "_wsl_windows_reachable_ipv4", return_value=WSL_ADDRESS), \
+         patch.object(neat, "_docker_engine_runs_in_this_distro", return_value=True):
+        assert neat.write_insight_browser_ice_address(config_dir) == WSL_ADDRESS
+
+
+SWITCHED_AWAY_FROM_NAT = pytest.mark.parametrize("reachable, local_engine", [
+    ("", True),  # mirrored or another networking mode
+    (WSL_ADDRESS, False),  # Docker Desktop
+], ids=["mirrored-mode", "docker-desktop"])
+
+
+@SWITCHED_AWAY_FROM_NAT
+def test_switching_away_removes_the_address_sima_cli_wrote(tmp_path, reachable, local_engine):
+    _write_in_nat_mode(tmp_path)
+    with patch.object(neat, "_wsl_windows_reachable_ipv4", return_value=reachable), \
+         patch.object(neat, "_docker_engine_runs_in_this_distro", return_value=local_engine):
+        assert neat.write_insight_browser_ice_address(tmp_path) == ""
+    # Without the file Insight falls back to CONTAINER_HOST_IP.
+    assert list(tmp_path.iterdir()) == []
+
+
+@SWITCHED_AWAY_FROM_NAT
+def test_switching_away_keeps_a_value_changed_by_hand(tmp_path, reachable, local_engine):
+    _write_in_nat_mode(tmp_path)
+    (tmp_path / "browser-ice-address").write_text("127.0.0.1\n")
+    with patch.object(neat, "_wsl_windows_reachable_ipv4", return_value=reachable), \
+         patch.object(neat, "_docker_engine_runs_in_this_distro", return_value=local_engine):
+        assert neat.write_insight_browser_ice_address(tmp_path) == ""
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["browser-ice-address"]
+    assert (tmp_path / "browser-ice-address").read_text() == "127.0.0.1\n"
+
+
+def test_switching_away_after_the_file_was_deleted_by_hand(tmp_path):
+    _write_in_nat_mode(tmp_path)
+    (tmp_path / "browser-ice-address").unlink()
+    with patch.object(neat, "_wsl_windows_reachable_ipv4", return_value=""):
+        assert neat.write_insight_browser_ice_address(tmp_path) == ""
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize("result, local", [

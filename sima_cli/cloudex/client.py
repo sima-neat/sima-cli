@@ -867,6 +867,10 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
                 # the plan reserved, so a direct attempt that lands on the relay
                 # must not spend it. Where the allocation is too short for that
                 # reservation to hold, the extension is the better bet instead.
+                # This reads the window from the session in hand, which assumes
+                # the expiry belongs to the allocation rather than to each new
+                # ICE session; a per-session expiry would make the estimate for
+                # the next attempt pessimistic, never longer than it gets.
                 effective_relay_deadline = effective_deadline
             report = _wait_forwarder(
                 remote_session_id,

@@ -455,14 +455,17 @@ def _connection_deadline(allocated, overall_deadline=None):
     return deadline
 
 
-def _lease_deadline(allocated, overall_deadline):
-    """Bound by the allocation's term alone, which a later attempt inherits.
+def _lease_deadline(allocated):
+    """The allocation's own term, or None when the response does not state one.
 
     setup_expires_at belongs to the session in hand: the service writes it per
     ICE session as min(allocation term, now + setup window), so a later attempt
     creates a session with a fresh setup window and only the term carries over.
     """
-    return _connection_deadline({"expires_at": allocated.get("expires_at")}, overall_deadline)
+    try:
+        return float(allocated["expires_at"])
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def _attempt_plan(transport, attempts, budget=CONNECTION_SETUP_TIMEOUT_SECONDS):
@@ -790,6 +793,7 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
     last_error = None
     budgets = []
     connection_deadline = time.time() + CONNECTION_SETUP_TIMEOUT_SECONDS
+    deadline_ceiling = connection_deadline + RELAY_SETUP_WINDOW_SECONDS
     for number, (selected_transport, attempt_budget) in enumerate(plan, 1):
         now = time.time()
         if now >= connection_deadline:
@@ -869,17 +873,19 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
             # The allocation can expire before the planned window ends, so
             # report the window this attempt was given, not the planned one.
             effective_deadline = _connection_deadline(allocated, attempt_deadline)
-            budgets[-1] = max(0.0, effective_deadline - now)
             effective_relay_deadline = _connection_deadline(allocated, relay_deadline)
-            if routed_follows and (_lease_deadline(allocated, connection_deadline)
-                                   - effective_deadline >= RELAY_SETUP_WINDOW_SECONDS):
-                # The routed attempt after this one will really get the window
-                # the plan reserved, so a direct attempt that lands on the relay
-                # must not spend it. Only the allocation's term limits that
-                # attempt, because its session gets a setup window of its own;
-                # where the term itself is too short for the reservation to
-                # hold, finishing the handshake in hand is the better bet.
+            lease_deadline = _lease_deadline(allocated)
+            if routed_follows and (lease_deadline is None or lease_deadline - effective_deadline
+                                   >= RELAY_SETUP_WINDOW_SECONDS):
+                # The routed attempt after this one owns the window the plan
+                # reserved, so a direct attempt that lands on the relay must not
+                # spend it. Only the allocation's term can deny that attempt its
+                # window, because its session gets a setup window of its own;
+                # where the term itself is that short, finishing the handshake
+                # already in hand is the better bet.
                 effective_relay_deadline = effective_deadline
+            # A budget is what the attempt may use, extension included.
+            budgets[-1] = max(0.0, max(effective_deadline, effective_relay_deadline) - now)
             report = _wait_forwarder(
                 remote_session_id,
                 process,
@@ -932,6 +938,16 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
                 raise
             if number == len(plan):
                 raise _all_paths_failed(plan, budgets, exc) from exc
+            if routed_follows:
+                # Tearing down a failed attempt, which the service can hold
+                # while the appliance confirms, and any time an attempt spends
+                # past its own deadline are not the untried relay's to lose. Its
+                # reserved window survives them, bounded by how long the whole
+                # command may take.
+                connection_deadline = min(
+                    deadline_ceiling,
+                    connection_deadline + max(0.0, time.time() - attempt_deadline),
+                )
             next_transport = plan[number][0]
             progress.update("Connection setup timed out. Retrying over the relay" if next_transport == "routed"
                             else "Connection setup timed out. Retrying with fresh ICE candidates")

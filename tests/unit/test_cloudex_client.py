@@ -1288,7 +1288,8 @@ def test_direct_attempt_cannot_spend_the_window_reserved_for_the_relay(tmp_path,
 
 
 def _relay_extension_windows(tmp_path, monkeypatch, *, setup_window=None,
-                             expires_at=9999999999):
+                             expires_at=9999999999, attempts=None, teardown=0,
+                             connect_on=2, overrun=0.0):
     """Record the (deadline, relay_deadline) each attempt receives.
 
     Each attempt creates its own ICE session, and the service stamps that
@@ -1312,22 +1313,28 @@ def _relay_extension_windows(tmp_path, monkeypatch, *, setup_window=None,
     monkeypatch.setattr(client, "authorize_admin", Mock())
     monkeypatch.setattr(client, "_forwarder_sudo_prefix", Mock(return_value=[]))
     monkeypatch.setattr(installer, "ensure_forwarder", Mock(return_value=tmp_path / "forwarder"))
-    monkeypatch.setattr(client, "disconnect_session", Mock())
     monkeypatch.setattr(client.subprocess, "Popen", Mock(return_value=Mock(pid=123)))
     clock = Mock(return_value=1000)
     monkeypatch.setattr(client.time, "time", clock)
     windows = []
 
+    def tear_down(*_args, **_kwargs):
+        # Teardown takes wall-clock time of its own, as it does on a real DevKit.
+        clock.return_value += teardown
+
+    monkeypatch.setattr(client, "disconnect_session", Mock(side_effect=tear_down))
+
     def wait_for_attempt(_sid, _process, _report, _log, deadline, _progress, **kwargs):
         windows.append((deadline, kwargs["relay_deadline"]))
         # The ICE path lands on the relay, so the extension decides the window.
-        clock.return_value = max(deadline, kwargs["relay_deadline"])
-        if len(windows) == 1:
+        # An attempt returns a moment after its deadline, as polling does.
+        clock.return_value = max(deadline, kwargs["relay_deadline"]) + overrun
+        if len(windows) < connect_on:
             raise client.DirectHandshakeError("ICE selected the relay but stalled")
         return {"status": "connected", "path": "relay"}
 
     monkeypatch.setattr(client, "_wait_forwarder", wait_for_attempt)
-    client.connect(profile, store, Mock())
+    client.connect(profile, store, Mock(), attempts=attempts)
     return windows
 
 
@@ -1350,3 +1357,40 @@ def test_direct_attempt_keeps_the_relay_extension_when_the_lease_is_too_short(
 
     # The lease ends at 1030, so no routed attempt can be given its 35s window.
     assert windows[0] == (1020, 1030)
+
+
+def test_several_direct_attempts_still_leave_the_relay_its_window(tmp_path, monkeypatch):
+    """--attempts must not buy direct time out of the relay's reservation.
+
+    The plan leaves the relay exactly its window, so a direct attempt that
+    returns a moment late used to release the extension and let the next direct
+    attempt take the relay's share.
+    """
+    windows = _relay_extension_windows(tmp_path, monkeypatch, attempts=2, connect_on=3,
+                                       overrun=0.5)
+
+    assert len(windows) == 3
+    for deadline, relay_deadline in windows[:2]:
+        assert relay_deadline == deadline
+    # The routed attempt starts where the last direct attempt stopped.
+    assert windows[2][0] - windows[1][0] >= client.RELAY_SETUP_WINDOW_SECONDS
+
+
+def test_teardown_between_attempts_does_not_spend_the_relay_window(tmp_path, monkeypatch):
+    """Cleanup can hold for seconds; the untried path keeps its planned window."""
+    windows = _relay_extension_windows(tmp_path, monkeypatch, teardown=25)
+
+    direct_deadline = windows[0][0]
+    assert direct_deadline == 1020
+    # Without the teardown allowance the relay attempt would start at 1045 with
+    # 15s left; it must still get the window the plan reserved.
+    assert windows[1][0] - (direct_deadline + 25) >= client.RELAY_SETUP_WINDOW_SECONDS
+
+
+def test_an_extended_direct_attempt_reports_the_window_it_may_use(tmp_path, monkeypatch):
+    """With no relay attempt to protect, the extension is part of the budget."""
+    plan = client._attempt_plan("p2p", 2)
+    assert [transport for transport, _budget in plan] == ["p2p", "p2p"]
+    assert client._paths_attempted(plan, [client.RELAY_SETUP_WINDOW_SECONDS, 25.0]) == (
+        "direct (35s budget), direct (25s budget)"
+    )

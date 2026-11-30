@@ -690,7 +690,8 @@ def _drop_stopped_siblings(store, connected):
 
 ALLOCATION_ENDED = (
     "The relay power cycle of {} completed, but its CloudEx allocation has ended, so it cannot be "
-    "reconnected. The saved power-cycle state was removed; request a new allocation in NeatOps."
+    "reconnected. The saved power-cycle state was removed; request a new DevKit in the SiMa "
+    "Developer Portal, or in NeatOps with -i."
 )
 ALLOCATION_ENDED_TUNNEL_KEPT = (
     " The ended connection's local tunnel could not be stopped; remove it with "

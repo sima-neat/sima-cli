@@ -792,8 +792,8 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
     plan = _attempt_plan(transport, attempts)
     last_error = None
     budgets = []
+    # The deadline bounds the setup windows, not the teardown between them.
     connection_deadline = time.time() + CONNECTION_SETUP_TIMEOUT_SECONDS
-    deadline_ceiling = connection_deadline + RELAY_SETUP_WINDOW_SECONDS
     for number, (selected_transport, attempt_budget) in enumerate(plan, 1):
         now = time.time()
         if now >= connection_deadline:
@@ -941,13 +941,11 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
             if routed_follows:
                 # Tearing down a failed attempt, which the service can hold
                 # while the appliance confirms, and any time an attempt spends
-                # past its own deadline are not the untried relay's to lose. Its
-                # reserved window survives them, bounded by how long the whole
-                # command may take.
-                connection_deadline = min(
-                    deadline_ceiling,
-                    connection_deadline + max(0.0, time.time() - attempt_deadline),
-                )
+                # past its own deadline are not the untried relay's to lose, so
+                # the deadline moves with them. That waiting has already
+                # happened; the plan still hands out only its own 60s of setup
+                # windows, and the allocation's term still bounds every one.
+                connection_deadline += max(0.0, time.time() - attempt_deadline)
             next_transport = plan[number][0]
             progress.update("Connection setup timed out. Retrying over the relay" if next_transport == "routed"
                             else "Connection setup timed out. Retrying with fresh ICE candidates")

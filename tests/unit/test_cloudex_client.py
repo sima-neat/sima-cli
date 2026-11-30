@@ -1376,15 +1376,24 @@ def test_several_direct_attempts_still_leave_the_relay_its_window(tmp_path, monk
     assert windows[2][0] - windows[1][0] >= client.RELAY_SETUP_WINDOW_SECONDS
 
 
-def test_teardown_between_attempts_does_not_spend_the_relay_window(tmp_path, monkeypatch):
-    """Cleanup can hold for seconds; the untried path keeps its planned window."""
-    windows = _relay_extension_windows(tmp_path, monkeypatch, teardown=25)
+@pytest.mark.parametrize("attempts,teardown,relay_attempt", [
+    (None, 25, 1),
+    (None, 45, 1),
+    # Two direct attempts leave the relay exactly its window, so two slow
+    # teardowns used to eat it, and a slower pair skipped the relay outright.
+    (2, 25, 2),
+    (2, 40, 2),
+])
+def test_teardown_between_attempts_does_not_spend_the_relay_window(
+    tmp_path, monkeypatch, attempts, teardown, relay_attempt
+):
+    """Cleanup can hold for tens of seconds; the untried path keeps its window."""
+    windows = _relay_extension_windows(tmp_path, monkeypatch, attempts=attempts,
+                                       teardown=teardown, connect_on=relay_attempt + 1)
 
-    direct_deadline = windows[0][0]
-    assert direct_deadline == 1020
-    # Without the teardown allowance the relay attempt would start at 1045 with
-    # 15s left; it must still get the window the plan reserved.
-    assert windows[1][0] - (direct_deadline + 25) >= client.RELAY_SETUP_WINDOW_SECONDS
+    assert len(windows) == relay_attempt + 1
+    relay_started = windows[relay_attempt - 1][0] + teardown
+    assert windows[relay_attempt][0] - relay_started >= client.RELAY_SETUP_WINDOW_SECONDS
 
 
 def test_an_extended_direct_attempt_reports_the_window_it_may_use(tmp_path, monkeypatch):

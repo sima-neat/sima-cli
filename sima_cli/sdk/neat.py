@@ -869,25 +869,45 @@ def write_insight_browser_ice_address(config_dir: Path) -> str:
         _remove_generated_browser_ice_address(path, record)
         return ""
     config_dir.mkdir(parents=True, exist_ok=True)
-    # Insight expects the file to be replaced atomically, never seen half-written.
-    staged = path.with_name(f".{path.name}.tmp")
-    staged.write_text(f"{address}\n", encoding="utf-8")
-    staged.replace(path)
-    record.write_text(f"{address}\n", encoding="utf-8")
+    # Record the address before writing it, together with the generated address
+    # it replaces, so a failed or interrupted write leaves no generated address
+    # unrecorded. The record never holds more than these two.
+    owned = {address}
+    current = _read_stripped(path)
+    if current in _generated_browser_ice_addresses(record):
+        owned.add(current)
+    _replace_file(record, "".join(f"{owned_address}\n" for owned_address in sorted(owned)))
+    _replace_file(path, f"{address}\n")
     return address
 
 
+def _read_stripped(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return ""
+
+
+def _generated_browser_ice_addresses(record: Path) -> List[str]:
+    try:
+        return record.read_text(encoding="utf-8").split()
+    except FileNotFoundError:
+        return []
+
+
+def _replace_file(path: Path, content: str) -> None:
+    """Replace path atomically: Insight must never see browser-ice-address half-written."""
+    staged = path.with_name(f".{path.name.lstrip('.')}.tmp")
+    staged.write_text(content, encoding="utf-8")
+    staged.replace(path)
+
+
 def _remove_generated_browser_ice_address(path: Path, record: Path) -> None:
-    """Remove the browser ICE address sima-cli wrote, unless it was changed since."""
-    try:
-        generated = record.read_text(encoding="utf-8").strip()
-    except FileNotFoundError:
+    """Remove a browser ICE address sima-cli wrote, unless it was changed since."""
+    if not record.exists():
         return
-    try:
-        if path.read_text(encoding="utf-8").strip() == generated:
-            path.unlink()
-    except FileNotFoundError:
-        pass
+    if _read_stripped(path) in _generated_browser_ice_addresses(record):
+        path.unlink()
     record.unlink()
 
 

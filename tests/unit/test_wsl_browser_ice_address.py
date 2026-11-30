@@ -181,6 +181,48 @@ def test_switching_away_keeps_a_value_changed_by_hand(tmp_path, reachable, local
     assert (tmp_path / "browser-ice-address").read_text() == "127.0.0.1\n"
 
 
+def test_a_failed_record_write_leaves_the_address_unchanged(tmp_path):
+    _write_in_nat_mode(tmp_path)
+    record = tmp_path / ".browser-ice-address.sima-cli"
+    record.unlink()
+    record.mkdir()  # the record cannot be replaced
+    with patch.object(neat, "_wsl_windows_reachable_ipv4", return_value="172.28.160.9"), \
+         patch.object(neat, "_docker_engine_runs_in_this_distro", return_value=True), \
+         pytest.raises(OSError):
+        neat.write_insight_browser_ice_address(tmp_path)
+    assert (tmp_path / "browser-ice-address").read_text() == f"{WSL_ADDRESS}\n"
+
+
+def test_a_failed_address_write_keeps_the_replaced_address_recorded(tmp_path):
+    _write_in_nat_mode(tmp_path)
+    replace_file = neat._replace_file
+
+    def address_write_fails(path, content):
+        if path.name == "browser-ice-address":
+            raise OSError("interrupted")
+        replace_file(path, content)
+
+    with patch.object(neat, "_wsl_windows_reachable_ipv4", return_value="172.28.160.9"), \
+         patch.object(neat, "_docker_engine_runs_in_this_distro", return_value=True), \
+         patch.object(neat, "_replace_file", side_effect=address_write_fails), \
+         pytest.raises(OSError):
+        neat.write_insight_browser_ice_address(tmp_path)
+    assert (tmp_path / "browser-ice-address").read_text() == f"{WSL_ADDRESS}\n"
+
+    with patch.object(neat, "_wsl_windows_reachable_ipv4", return_value=""):
+        neat.write_insight_browser_ice_address(tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_record_keeps_only_the_current_and_replaced_addresses(tmp_path):
+    for address in ["172.28.160.1", "172.28.160.2", "172.28.160.3"]:
+        with patch.object(neat, "_wsl_windows_reachable_ipv4", return_value=address), \
+             patch.object(neat, "_docker_engine_runs_in_this_distro", return_value=True):
+            neat.write_insight_browser_ice_address(tmp_path)
+    assert (tmp_path / ".browser-ice-address.sima-cli").read_text().split() == ["172.28.160.2", "172.28.160.3"]
+    assert (tmp_path / "browser-ice-address").read_text() == "172.28.160.3\n"
+
+
 def test_switching_away_after_the_file_was_deleted_by_hand(tmp_path):
     _write_in_nat_mode(tmp_path)
     (tmp_path / "browser-ice-address").unlink()

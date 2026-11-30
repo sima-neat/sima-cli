@@ -1287,17 +1287,27 @@ def test_direct_attempt_cannot_spend_the_window_reserved_for_the_relay(tmp_path,
     assert result["ice_path"] == "relay"
 
 
-def test_direct_attempt_keeps_the_relay_extension_when_the_allocation_is_too_short(
-    tmp_path, monkeypatch
-):
-    """With no room for the reservation, finishing the handshake in hand wins."""
+def _relay_extension_windows(tmp_path, monkeypatch, *, setup_window=None,
+                             expires_at=9999999999):
+    """Record the (deadline, relay_deadline) each attempt receives.
+
+    Each attempt creates its own ICE session, and the service stamps that
+    session with setup_expires_at = min(allocation term, now + setup window),
+    so a later attempt gets a fresh window. The fake API does the same.
+    """
     store = client.SessionStore(tmp_path)
     profile = allocation_profile()
     api = Mock(url=profile["api_url"], requester=profile["requester"],
                secret=profile["allocation_secret"], allocation_id=profile["allocation_id"])
-    api.call.return_value = {"session_id": "d" * 32, "expires_at": 9999999999,
-                             "setup_expires_at": 1040,
-                             "wireguard": {"remote_address": "10.252.1.2/32"}}
+
+    def allocate(method, _path, *_args, **_kwargs):
+        allocated = {"session_id": "d" * 32, "expires_at": expires_at,
+                     "wireguard": {"remote_address": "10.252.1.2/32"}}
+        if setup_window is not None and method == "POST":
+            allocated["setup_expires_at"] = min(expires_at, client.time.time() + setup_window)
+        return allocated
+
+    api.call.side_effect = allocate
     monkeypatch.setattr(client.CloudExAPI, "from_profile", Mock(return_value=api))
     monkeypatch.setattr(client, "authorize_admin", Mock())
     monkeypatch.setattr(client, "_forwarder_sudo_prefix", Mock(return_value=[]))
@@ -1312,12 +1322,31 @@ def test_direct_attempt_keeps_the_relay_extension_when_the_allocation_is_too_sho
         windows.append((deadline, kwargs["relay_deadline"]))
         # The ICE path lands on the relay, so the extension decides the window.
         clock.return_value = max(deadline, kwargs["relay_deadline"])
+        if len(windows) == 1:
+            raise client.DirectHandshakeError("ICE selected the relay but stalled")
         return {"status": "connected", "path": "relay"}
 
     monkeypatch.setattr(client, "_wait_forwarder", wait_for_attempt)
+    client.connect(profile, store, Mock())
+    return windows
 
-    result = client.connect(profile, store, Mock())
 
-    # One attempt only: the direct attempt ran to the relay window and connected.
-    assert windows == [(1020, 1035)]
-    assert result["ice_path"] == "relay"
+def test_a_short_session_setup_window_does_not_release_the_relay_reservation(
+    tmp_path, monkeypatch
+):
+    """setup_expires_at is per session, so the next attempt gets a fresh window."""
+    windows = _relay_extension_windows(tmp_path, monkeypatch, setup_window=40)
+
+    direct_deadline, direct_relay_deadline = windows[0]
+    assert direct_relay_deadline == direct_deadline == 1020
+    assert windows[1][0] - direct_deadline >= client.RELAY_SETUP_WINDOW_SECONDS
+
+
+def test_direct_attempt_keeps_the_relay_extension_when_the_lease_is_too_short(
+    tmp_path, monkeypatch
+):
+    """With no room left in the term, finishing the handshake in hand wins."""
+    windows = _relay_extension_windows(tmp_path, monkeypatch, expires_at=1030)
+
+    # The lease ends at 1030, so no routed attempt can be given its 35s window.
+    assert windows[0] == (1020, 1030)

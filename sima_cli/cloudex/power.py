@@ -103,7 +103,7 @@ class UnreadableOperation(CloudExError):
         self.path = path
         super().__init__(
             "CloudEx power-cycle state {} is unreadable; inspect it, then remove it or run "
-            "sima-cli -i cloudex power-cycle --abandon".format(path)
+            "sima-cli cloudex power-cycle --abandon".format(path)
         )
 
 
@@ -437,14 +437,14 @@ def submit_cycle(api, store, operation):
                 "a power cycle is already in progress on this DevKit; it may be this request (an earlier "
                 "attempt timed out) or another one. A rerun sends this same request again, which cycles the "
                 "DevKit once more if the current cycle was someone else's. If you do not want another cycle, "
-                "sima-cli -i cloudex power-cycle --abandon discards it"
+                "sima-cli cloudex power-cycle --abandon discards it"
             ) from exc
         maybe_accepted = retry or call_retried
         if exc.status == 429 and maybe_accepted and api_error_message(exc) != COOLDOWN_ERROR:
             raise PowerCyclePending(
                 "the service is throttling requests ({}), and an earlier attempt may have been accepted, "
                 "so the same request will be retried. If the DevKit was not power-cycled and you no longer "
-                "want it to be, sima-cli -i cloudex power-cycle --abandon discards it".format(api_error_message(exc))
+                "want it to be, sima-cli cloudex power-cycle --abandon discards it".format(api_error_message(exc))
             ) from exc
         if (exc.status in REFUSED_BEFORE_REPLAY_LOOKUP and (maybe_accepted or allocation_ended(exc))) \
                 or (maybe_accepted and exc.status == 404):
@@ -460,7 +460,7 @@ def submit_cycle(api, store, operation):
             raise PowerCyclePending(
                 "the service refused the request ({}), but an earlier attempt may have been accepted, so "
                 "the same request will be retried. If the DevKit was not power-cycled and you no longer "
-                "want it to be, sima-cli -i cloudex power-cycle --abandon discards it".format(api_error_message(exc))
+                "want it to be, sima-cli cloudex power-cycle --abandon discards it".format(api_error_message(exc))
             ) from exc
         if exc.status == 404:
             store.delete(operation["allocation_id"])
@@ -514,7 +514,7 @@ def wait_for_cycle(api, store, operation, progress, timeout=None):
             if exc.status == 404:
                 raise PowerCyclePending(
                     "power command {} is no longer known to CloudEx; its outcome cannot be confirmed. "
-                    "Run sima-cli -i cloudex power-cycle --abandon to discard it".format(operation["command_id"])
+                    "Run sima-cli cloudex power-cycle --abandon to discard it".format(operation["command_id"])
                 ) from exc
             raise PowerCyclePending("power command status is unavailable ({})".format(api_error_message(exc))) from exc
         except CloudExError as exc:

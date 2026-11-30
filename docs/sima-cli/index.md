@@ -147,6 +147,7 @@ pip install sima-cli
 - [`sima-cli cloudex list`](commands/sima-cli-cloudex-list.md)
 - [`sima-cli cloudex login`](commands/sima-cli-cloudex-login.md)
 - [`sima-cli cloudex logout`](commands/sima-cli-cloudex-logout.md)
+- [`sima-cli cloudex power-cycle`](commands/sima-cli-cloudex-power-cycle.md)
 - [`sima-cli cloudex update`](commands/sima-cli-cloudex-update.md)
 - [`sima-cli device discover`](commands/sima-cli-device-discover.md)
 - [`sima-cli mla meminfo`](commands/sima-cli-mla-meminfo.md)

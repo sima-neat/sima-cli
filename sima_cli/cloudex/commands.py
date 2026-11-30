@@ -521,7 +521,7 @@ def disconnect_command(session_id, disconnect_all):
 
 
 POWER_INTERRUPTION = "Power will be interrupted for 5 seconds."
-RESUME_COMMAND = "sima-cli -i cloudex power-cycle"
+RESUME_COMMAND = "sima-cli cloudex power-cycle"
 POWER_RESUME_HINT = "Rerun {} to resume.".format(RESUME_COMMAND)
 
 
@@ -694,7 +694,7 @@ ALLOCATION_ENDED = (
 )
 ALLOCATION_ENDED_TUNNEL_KEPT = (
     " The ended connection's local tunnel could not be stopped; remove it with "
-    "sima-cli -i cloudex disconnect --session {}."
+    "sima-cli cloudex disconnect --session {}."
 )
 
 
@@ -823,7 +823,7 @@ def _run_power_cycle(session_id, key_file, key_stdin, yes, no_reconnect, abandon
             except power.OperationExists:
                 raise click.ClickException(
                     "A power cycle for {} is already pending or in progress in another sima-cli run. "
-                    "Rerun sima-cli -i cloudex power-cycle to resume it; no new cycle was sent.".format(device)
+                    "Rerun sima-cli cloudex power-cycle to resume it; no new cycle was sent.".format(device)
                 ) from None
         else:
             allocation_id = operation["allocation_id"]
@@ -872,8 +872,8 @@ def _run_power_cycle(session_id, key_file, key_stdin, yes, no_reconnect, abandon
         if no_reconnect:
             operations.delete(allocation_id)
             console.print("Relay power returned; {} may still be booting. CloudEx reconnection was skipped; "
-                          "the previous tunnel may be stale. Reconnect with sima-cli -i cloudex connect "
-                          "or remove it with sima-cli -i cloudex disconnect.".format(device), markup=False)
+                          "the previous tunnel may be stale. Reconnect with sima-cli cloudex connect "
+                          "or remove it with sima-cli cloudex disconnect.".format(device), markup=False)
             return
 
         if phase != power.COMPLETED and session and session_expired(session):
@@ -925,7 +925,6 @@ def _run_power_cycle(session_id, key_file, key_stdin, yes, no_reconnect, abandon
 @click.option("--yes", is_flag=True, help="Do not ask for confirmation; required without an interactive terminal.")
 @click.option("--no-reconnect", is_flag=True, help="Stop after the relay power event instead of reconnecting CloudEx.")
 @click.option("--abandon", is_flag=True, help="Discard a pending power-cycle record without sending anything.")
-@_vulcan_only
 def power_cycle_command(session_id, key_file, key_stdin, yes, no_reconnect, abandon):
     """Power-cycle your allocated DevKit and reconnect CloudEx.
 
@@ -943,11 +942,10 @@ def power_cycle_command(session_id, key_file, key_stdin, yes, no_reconnect, aban
         raise click.ClickException(str(exc)) from exc
     except power.PowerCyclePending as exc:
         message = str(exc)
-        if message.startswith(power.PARTIAL_SUCCESS):
-            # The agreed partial-success sentence (vulcan#238) names the public
-            # command; while CloudEx is internal-only, also give the one that works.
-            message += "\nResume with: " + RESUME_COMMAND
-        else:
+        if not message.startswith(power.PARTIAL_SUCCESS):
+            # The agreed partial-success sentence (vulcan#238) already names the
+            # command to rerun, and it is the one that works now that CloudEx
+            # needs no -i. Every other pending state still needs it spelled out.
             message += ". The power-cycle state is saved. " + POWER_RESUME_HINT
         console.print(message, style="yellow", markup=False, soft_wrap=True)
         raise click.exceptions.Exit(1)
@@ -1000,7 +998,7 @@ def list_command(benchmark, duration):
         rows.append((session, status, measurement))
     console.print(_session_table(rows, show_benchmark=benchmark))
     if any(status.get("reason") == LEASE_EXPIRED for _session, status, _measurement in rows):
-        console.print("Run sima-cli -i cloudex disconnect to remove expired records.", markup=False, soft_wrap=True)
+        console.print("Run sima-cli cloudex disconnect to remove expired records.", markup=False, soft_wrap=True)
     if benchmark:
         console.print("[bold cyan]Allocation expiry[/bold cyan]")
         for session in sessions:
@@ -1217,7 +1215,7 @@ def _release_allocation(allocation_id, store, get_api):
                 with StageProgress("Disconnecting CloudEx") as progress:
                     disconnect_session(session, store, progress, authorize=False)
             except CloudExError as exc:
-                failures.append("Tunnel cleanup failed: {}. Local retry state retained; retry sima-cli -i cloudex disconnect.".format(exc))
+                failures.append("Tunnel cleanup failed: {}. Local retry state retained; retry sima-cli cloudex disconnect.".format(exc))
                 local_cleanup_blocked |= disconnect_requires_admin(session)
     if local_cleanup_blocked:
         failures.append("Lease release skipped because its local CloudEx tunnel is still running.")

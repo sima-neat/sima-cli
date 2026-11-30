@@ -430,7 +430,7 @@ def test_list_tells_how_to_remove_expired_records(monkeypatch):
     assert result.exit_code == 0, result.output
     assert "● connected" in result.output
     assert result.output.count("lease expired") == 2
-    assert result.output.count("Run sima-cli -i cloudex disconnect to remove expired records.") == 1
+    assert result.output.count("Run sima-cli cloudex disconnect to remove expired records.") == 1
 
 
 def test_expiry_text_marks_expired_sessions():

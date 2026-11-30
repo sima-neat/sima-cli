@@ -27,6 +27,7 @@ None.
 - [`sima-cli cloudex list`](./sima-cli-cloudex-list.md): List locally recorded CloudEx connections.
 - [`sima-cli cloudex login`](./sima-cli-cloudex-login.md): Sign in to the Developer Portal, or the internal service with -i.
 - [`sima-cli cloudex logout`](./sima-cli-cloudex-logout.md): Sign out of the Developer Portal, or the internal service with -i; keep leases.
+- [`sima-cli cloudex power-cycle`](./sima-cli-cloudex-power-cycle.md): Power-cycle your allocated DevKit and reconnect CloudEx.
 - [`sima-cli cloudex update`](./sima-cli-cloudex-update.md): Install or update the native CloudEx forwarder.
 
 ## Full Help
@@ -42,10 +43,11 @@ Options:
   --help          Show this message and exit.
 
 Commands:
-  connect     Connect to an allocated DevKit using a securely supplied key.
-  disconnect  Disconnect one or all CloudEx sessions.
-  list        List locally recorded CloudEx connections.
-  login       Sign in to the Developer Portal, or the internal service...
-  logout      Sign out of the Developer Portal, or the internal service...
-  update      Install or update the native CloudEx forwarder.
+  connect      Connect to an allocated DevKit using a securely supplied key.
+  disconnect   Disconnect one or all CloudEx sessions.
+  list         List locally recorded CloudEx connections.
+  login        Sign in to the Developer Portal, or the internal service...
+  logout       Sign out of the Developer Portal, or the internal service...
+  power-cycle  Power-cycle your allocated DevKit and reconnect CloudEx.
+  update       Install or update the native CloudEx forwarder.
 ```

@@ -158,13 +158,14 @@ def _saved_operation(env, phase, session_id="b" * 32):
 # Command surface ---------------------------------------------------------
 
 
-def test_power_cycle_is_a_direct_hidden_cloudex_command():
+def test_power_cycle_is_a_public_cloudex_command():
     with patch("sima_cli.cli._initialize_main_context"):
-        group = CliRunner().invoke(main, ["-i", "cloudex", "--help"])
-        root = CliRunner().invoke(main, ["--help"])
+        group = CliRunner().invoke(main, ["cloudex", "--help"], env={"SIMA_CLI_INTERNAL": "0"})
+        root = CliRunner().invoke(main, ["--help"], env={"SIMA_CLI_INTERNAL": "0"})
         control = CliRunner().invoke(main, ["-i", "cloudex", "control", "--help"])
+    # The key-based flow, power-cycle included, no longer needs -i (#443).
     assert "power-cycle" in group.output
-    assert "cloudex" not in root.output
+    assert "cloudex" in root.output
     assert control.exit_code == 2
 
 
@@ -175,11 +176,14 @@ def test_power_cycle_rejects_raw_key_and_routing_overrides(option):
     assert "No such option" in result.output
 
 
-def test_power_cycle_requires_internal_cloudex():
+def test_power_cycle_runs_without_internal_cloudex(monkeypatch):
+    run = Mock()
+    monkeypatch.setattr(commands, "_run_power_cycle", run)
     with patch("sima_cli.cli._initialize_main_context"):
-        result = CliRunner().invoke(main, ["cloudex", "power-cycle"])
-    assert result.exit_code != 0
-    assert "sima-cli -i cloudex" in result.output
+        result = CliRunner().invoke(main, ["cloudex", "power-cycle"], env={"SIMA_CLI_INTERNAL": "0"})
+    assert result.exit_code == 0, result.output
+    assert "requires -i" not in result.output
+    run.assert_called_once()
 
 
 # Selection and confirmation ---------------------------------------------
@@ -729,7 +733,7 @@ def test_ended_allocation_with_an_unstoppable_tunnel_says_so(env, monkeypatch):
     output = result.output.replace("\n", " ")
     assert "allocation has ended" in output
     assert "could not be stopped" in output
-    assert "sima-cli -i cloudex disconnect --session bbbbbbbb" in output
+    assert "sima-cli cloudex disconnect --session bbbbbbbb" in output
     assert not env.op_path.exists()
     assert [s["session_id"] for s in env.store.list()] == ["b" * 32]
 
@@ -795,7 +799,7 @@ def test_ctrl_c_keeps_record_for_resume(env):
     result = invoke(["--yes"])
 
     assert result.exit_code == 130
-    assert "Rerun sima-cli -i cloudex power-cycle to resume" in result.output
+    assert "Rerun sima-cli cloudex power-cycle to resume" in result.output
     assert json.loads(env.op_path.read_text())["phase"] == power.CYCLE_SUBMITTED
 
 
@@ -1814,22 +1818,24 @@ def test_first_submission_time_keeps_subsecond_precision(tmp_path, monkeypatch):
     assert store.load(ALLOCATION)["submitted_at"] == 1_234.5
 
 
-def test_resume_hints_name_the_internal_invocation(env, monkeypatch):
+def test_resume_hints_name_the_public_invocation(env, monkeypatch):
     env.store.write(_record())
     _connect_failing_with(env, [DirectHandshakeError("ICE connection state Failed")])
 
     partial = invoke(["--yes"])
 
-    # The partial-success sentence stays as agreed in vulcan#238; the working command follows it.
+    # The partial-success sentence stays as agreed in vulcan#238, and it now
+    # names the command that works, so nothing is appended to it.
     assert power.PARTIAL_SUCCESS in partial.output.replace("\n", " ")
-    assert "Resume with: sima-cli -i cloudex power-cycle" in partial.output
+    assert "Resume with:" not in partial.output
+    assert " -i cloudex" not in partial.output
 
     env.api.states = [KeyboardInterrupt()]
     env.operations.delete(ALLOCATION)
     interrupted = invoke(["--yes"])
 
     assert interrupted.exit_code == 130
-    assert "Rerun sima-cli -i cloudex power-cycle to resume" in interrupted.output
+    assert "Rerun sima-cli cloudex power-cycle to resume" in interrupted.output
 
 
 def test_exact_server_response_shape_drives_submit_and_wait_to_completed(tmp_path, monkeypatch):

@@ -455,6 +455,16 @@ def _connection_deadline(allocated, overall_deadline=None):
     return deadline
 
 
+def _lease_deadline(allocated, overall_deadline):
+    """Bound by the allocation's term alone, which a later attempt inherits.
+
+    setup_expires_at belongs to the session in hand: the service writes it per
+    ICE session as min(allocation term, now + setup window), so a later attempt
+    creates a session with a fresh setup window and only the term carries over.
+    """
+    return _connection_deadline({"expires_at": allocated.get("expires_at")}, overall_deadline)
+
+
 def _attempt_plan(transport, attempts, budget=CONNECTION_SETUP_TIMEOUT_SECONDS):
     """Split the connection deadline into per-attempt budgets, relay share first.
 
@@ -861,16 +871,14 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
             effective_deadline = _connection_deadline(allocated, attempt_deadline)
             budgets[-1] = max(0.0, effective_deadline - now)
             effective_relay_deadline = _connection_deadline(allocated, relay_deadline)
-            if routed_follows and (_connection_deadline(allocated, connection_deadline)
+            if routed_follows and (_lease_deadline(allocated, connection_deadline)
                                    - effective_deadline >= RELAY_SETUP_WINDOW_SECONDS):
                 # The routed attempt after this one will really get the window
                 # the plan reserved, so a direct attempt that lands on the relay
-                # must not spend it. Where the allocation is too short for that
-                # reservation to hold, the extension is the better bet instead.
-                # This reads the window from the session in hand, which assumes
-                # the expiry belongs to the allocation rather than to each new
-                # ICE session; a per-session expiry would make the estimate for
-                # the next attempt pessimistic, never longer than it gets.
+                # must not spend it. Only the allocation's term limits that
+                # attempt, because its session gets a setup window of its own;
+                # where the term itself is too short for the reservation to
+                # hold, finishing the handshake in hand is the better bet.
                 effective_relay_deadline = effective_deadline
             report = _wait_forwarder(
                 remote_session_id,

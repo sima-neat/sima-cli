@@ -866,28 +866,22 @@ def resolve_edgematic_studio_choice(
     install_requested: bool = False,
     port_only: bool = False,
     interactive: bool = True,
+    auto_install: bool = False,
+    skip_install: bool = False,
 ) -> Tuple[bool, bool]:
-    """
-    Decide whether setup installs Edgematic Studio and publishes its port.
+    """Return (install, publish_port) only for explicit Studio requests.
 
-    Studio is opt-in, and both halves are settled before the container is
-    created: port maps are immutable afterwards, so a prompt at install time
-    could not govern the port.
-
-    Returns (install, publish_port).
+    interactive and auto_install are retained for compatibility; neither opts in.
     """
-    from sima_cli.sdk.neat import EDGEMATIC_STUDIO_CONTAINER_PORT
+    if skip_install or not (install_requested or port_only):
+        return False, False
 
     extension_install_args = _edgematic_studio_install_args()
     if not extension_install_args:
-        if install_requested or port_only:
-            print("ℹ️  Edgematic Studio is not available on this host platform; skipping.")
+        print("ℹ️  Edgematic Studio is not available on this host platform; skipping.")
         return False, False
 
-    if install_requested:
-        return True, True
-
-    if port_only:
+    if port_only and not install_requested:
         print(
             "ℹ️  Publishing Edgematic Studio's port without installing it "
             "(--edgematic-studio-port). Install it from the SDK container shell with: "
@@ -895,40 +889,7 @@ def resolve_edgematic_studio_choice(
         )
         return False, True
 
-    if not interactive:
-        print(
-            "ℹ️  Edgematic Studio is opt-in and will not be installed. Pass "
-            "--edgematic-studio to install it, or --edgematic-studio-port to publish "
-            "its port for a manual install."
-        )
-        return False, False
-
-    console.print(
-        Panel(
-            "[yellow]This SDK can install Edgematic Studio as an optional extension.[/yellow]\n\n"
-            "Edgematic Studio is a browser-based development environment for building "
-            "and running AI applications with an AI agent, an editor, and DevKit tooling "
-            "in one place.\n"
-            "It will be installed on your host in the SDK extensions directory "
-            "mounted into this container at /sdk-extensions.\n"
-            "The download is small, but it also fetches a coding-agent CLI and its skills, "
-            f"and setup publishes its HTTP port ({EDGEMATIC_STUDIO_CONTAINER_PORT}) on this host.\n"
-            "It is a preview: its documentation and support are still in progress, so it is "
-            "only installed if you ask for it here.\n\n"
-            "Answering no leaves the port unpublished. To enable it later, recreate this "
-            "container with:\n"
-            "sima-cli sdk setup --edgematic-studio",
-            title="Edgematic Studio Extension (optional)",
-            border_style="green",
-            style="green",
-            expand=False,
-        )
-    )
-    if yes_no_prompt("Install the Edgematic Studio extension now?", default_yes=False):
-        return True, True
-    print("ℹ️  Skipping Edgematic Studio; its port will not be published.")
-    print("   To enable it later, recreate this container with: sima-cli sdk setup --edgematic-studio")
-    return False, False
+    return True, True
 
 
 def ensure_edgematic_studio_installed(
@@ -1686,6 +1647,7 @@ def configure_container(
     yes_to_all=False,
     no_model_sdk=False,
     install_edgematic_studio=False,
+    prompt_edgematic_studio=False,
     minimal=False,
     user_and_workspace_only=False,
 ) -> bool:
@@ -1796,6 +1758,13 @@ def configure_container(
             allow_prompt=not (noninteractive or yes_to_all),
             uid=uid,
             gid=gid,
+        )
+
+    if not minimal and (prompt_edgematic_studio or install_edgematic_studio):
+        install_edgematic_studio, _ = resolve_edgematic_studio_choice(
+            install_requested=install_edgematic_studio,
+            interactive=not (noninteractive or yes_to_all),
+            auto_install=yes_to_all,
         )
 
     if install_edgematic_studio:
@@ -1924,6 +1893,7 @@ def start_docker_container(
     insight_video_channels=4,
     no_model_sdk=False,
     install_edgematic_studio=False,
+    prompt_edgematic_studio=False,
     publish_edgematic_studio_port=False,
     minimal=False,
 ):
@@ -1941,6 +1911,7 @@ def start_docker_container(
     if no_insight:
         # Studio drives the Insight APIs.
         install_edgematic_studio = False
+        prompt_edgematic_studio = False
         publish_edgematic_studio_port = False
     container_name = sanitize_container_name(image)
     hostname = sanitize_container_hostname(container_name)
@@ -2130,6 +2101,7 @@ def start_docker_container(
         yes_to_all=yes_to_all,
         no_model_sdk=no_model_sdk,
         install_edgematic_studio=install_edgematic_studio,
+        prompt_edgematic_studio=prompt_edgematic_studio,
         minimal=minimal,
         user_and_workspace_only=ros2_sdk_image,
     )

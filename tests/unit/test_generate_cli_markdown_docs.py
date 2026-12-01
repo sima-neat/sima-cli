@@ -88,3 +88,15 @@ def test_compare_dirs_ignores_manual_extra_files():
         (actual / "sdk-networking" / "index.md").write_text("manual guide\n", encoding="utf-8")
 
         assert docs_generator.compare_dirs(expected, actual) == []
+
+
+def test_setup_reference_hides_studio_options_and_description():
+    from sima_cli.sdk.commands import setup
+
+    doc = docs_generator.CommandDoc(["sima-cli", "sdk", "setup"], setup, None)
+    page = docs_generator.render_command_page(doc, {doc.full_name: doc})
+
+    assert "--edgematic-studio" not in page
+    assert "--studio" not in page
+    assert "Edgematic Studio" not in page
+    assert "--no-model-compiler" in page

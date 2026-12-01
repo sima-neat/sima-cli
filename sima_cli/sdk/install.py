@@ -42,7 +42,6 @@ from sima_cli.sdk.utils import (
     confirm_to_remove_exiting_container,
     sanitize_container_name,
     ensure_simasdkbridge_network,
-    resolve_edgematic_studio_choice,
     start_docker_container,
     bootstrap_devkit_container,
     configure_container_user,
@@ -1091,6 +1090,7 @@ def setup_and_start(
     no_model_sdk: bool = False,
     edgematic_studio: bool = False,
     edgematic_studio_port: bool = False,
+    no_edgematic_studio: bool = False,
     minimal: bool = False,
     workspace: Optional[str] = None,
     persistent_network_profile: bool = False,
@@ -1103,6 +1103,12 @@ def setup_and_start(
     if not 1 <= insight_video_channels <= MAX_INSIGHT_VIDEO_CHANNELS:
         raise RuntimeError(
             f"--insight-video-channels must be between 1 and {MAX_INSIGHT_VIDEO_CHANNELS}."
+        )
+
+    if no_edgematic_studio and (edgematic_studio or edgematic_studio_port):
+        raise RuntimeError(
+            "--no-edgematic-studio cannot be combined with --edgematic-studio "
+            "or --edgematic-studio-port."
         )
 
     # Studio drives the Insight APIs; fail rather than drop the positive option.
@@ -1205,9 +1211,6 @@ def setup_and_start(
     if minimal and any(is_neat_sdk_image(img) for img in selected_images):
         click.echo("ℹ️  Skipping Insight setup because --minimal was specified.")
 
-    # Asked once, on the first Neat container that is actually created.
-    studio_choice = None
-
     for img in selected_images:
         container_name = sanitize_container_name(img)
         print_section(f"🔄 CONTAINER START SEQUENCE for {container_name}")
@@ -1227,16 +1230,15 @@ def setup_and_start(
             if config["port_mapping_required"]:
                 create_config_json(file_path="config.json", selected_images=selected_images, port=port)
 
-            if skip_insight or not is_neat_sdk_image(img):
-                install_studio, publish_studio_port = False, False
-            else:
-                if studio_choice is None:
-                    studio_choice = resolve_edgematic_studio_choice(
-                        install_requested=edgematic_studio,
-                        port_only=edgematic_studio_port,
-                        interactive=not (noninteractive or yes_to_all),
-                    )
-                install_studio, publish_studio_port = studio_choice
+            # Studio installation and port publication require explicit opt-in.
+            # Docker port mappings must be reserved before launch.
+            studio_supported = (
+                is_neat_sdk_image(img) and not skip_insight and not no_edgematic_studio
+            )
+            install_studio = studio_supported and edgematic_studio
+            publish_studio_port = studio_supported and (
+                install_studio or edgematic_studio_port
+            )
 
             start_docker_container(
                 uid=uid,

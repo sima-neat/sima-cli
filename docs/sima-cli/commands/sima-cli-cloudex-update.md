@@ -12,9 +12,7 @@ sima-cli cloudex update [OPTIONS]
 
 ## Options
 
-| Name | Description |
-| --- | --- |
-| `--branch` | Internal: install the forwarder from this source branch (requires -i). (default: develop) |
+None.
 
 ## Arguments
 

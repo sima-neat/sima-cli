@@ -19,8 +19,6 @@ sima-cli cloudex connect [OPTIONS]
 | `--key-prompt` | Ask for an allocation key at a hidden prompt instead of listing your DevKits. |
 | `--allocation` | Connect to an internal allocation ID without copying a key (requires -i). |
 | `--environment` | Vulcan environment (requires -i). (default: production) |
-| `--transport` | Troubleshooting only: force a connection path instead of trying direct first, then the relay. |
-| `--attempts` | Troubleshooting only: the most direct attempts to make before the relay attempt. |
 | `--verbose` | Print each sanitized connection stage for troubleshooting. |
 
 ## Arguments

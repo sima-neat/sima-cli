@@ -323,13 +323,18 @@ class Arthas:
         if not isinstance(returned, str) or not returned or returned == used:
             return
         from sima_cli.auth.auth0 import TOKEN_FILE
+        from sima_cli.auth.token_lock import token_file_lock
 
-        stored = self._portal_tokens()
-        if stored.get("refresh_token") == returned:
-            return
-        stored["refresh_token"] = returned
         try:
-            _rewrite_portal_tokens(stored)
+            with token_file_lock(TOKEN_FILE):
+                stored = self._portal_tokens()
+                # A login, logout or another rotation may have completed while
+                # the HTTP exchange was pending. Its session takes precedence;
+                # never attach this response to a different or deleted login.
+                if stored.get("refresh_token") != used:
+                    return
+                stored["refresh_token"] = returned
+                _rewrite_portal_tokens(stored)
         except (OSError, ValueError, TypeError):
             # The exchange already succeeded, so the developer gets the DevKit
             # they asked for; only a later command pays, with one sign-in. The

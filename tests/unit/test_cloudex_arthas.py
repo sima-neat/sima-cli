@@ -831,7 +831,8 @@ def test_the_write_leaves_no_temporary_file_behind(api, monkeypatch, portal_toke
 
     api.access_token()
 
-    assert [path.name for path in portal_tokens.parent.iterdir()] == [portal_tokens.name]
+    assert sorted(path.name for path in portal_tokens.parent.iterdir()) == [
+        portal_tokens.name, portal_tokens.name + ".lock"]
 
 
 def test_a_write_that_fails_still_hands_over_the_devkit(api, monkeypatch, portal_tokens):
@@ -891,7 +892,8 @@ def test_an_interrupted_write_leaves_the_sign_in_intact(api, monkeypatch, portal
     assert api.access_token() == ACCESS
     assert portal_tokens.read_bytes() == before
     assert len(warnings) == 1
-    assert [path.name for path in portal_tokens.parent.iterdir()] == [portal_tokens.name]
+    assert sorted(path.name for path in portal_tokens.parent.iterdir()) == [
+        portal_tokens.name, portal_tokens.name + ".lock"]
 
 
 def test_a_rotated_token_is_kept_even_when_the_audience_is_refused(api, monkeypatch,
@@ -986,3 +988,36 @@ def test_a_revoked_refresh_token_is_replaced_even_while_the_access_token_lives(
     assert "Signed in to the Developer Portal." in result.output
     assert NO_DEVKITS in result.output
     assert json.loads(path.read_text())["refresh_token"] == "reissued"
+
+
+@pytest.mark.parametrize("change", ["login", "logout", "rotation"])
+def test_exchange_does_not_overwrite_a_session_changed_while_pending(
+        api, monkeypatch, portal_tokens, change):
+    from sima_cli.auth import auth0
+
+    # Use the real missing-file behavior; the fixture's reader assumes existence.
+    monkeypatch.setattr(auth0, "load_tokens", lambda: (
+        json.loads(portal_tokens.read_text()) if portal_tokens.exists() else None))
+    newer = {"access_token": "new-account-access", "refresh_token": "new-account-refresh",
+             "expires_in": 3600}
+
+    def exchange(*args, **kwargs):
+        assert kwargs["data"]["refresh_token"] == REFRESH
+        if change == "login":
+            auth0.save_tokens(newer)
+        elif change == "logout":
+            auth0.clear_external_login_state()
+        else:
+            api._keep_rotated_refresh_token(REFRESH, newer["refresh_token"])
+        return 200, {"access_token": ACCESS, "expires_in": 3600,
+                     "refresh_token": "late-rotated-refresh"}
+
+    monkeypatch.setattr(arthas, "_json_request", exchange)
+
+    assert api.access_token() == ACCESS
+    if change == "logout":
+        assert not portal_tokens.exists()
+    elif change == "login":
+        assert json.loads(portal_tokens.read_text()) == newer
+    else:
+        assert json.loads(portal_tokens.read_text())["refresh_token"] == newer["refresh_token"]

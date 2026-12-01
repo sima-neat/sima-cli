@@ -8,6 +8,7 @@ import shutil
 import base64
 import hashlib
 import webbrowser
+from sima_cli.auth.token_lock import remove_token_file
 
 from typing import Optional
 from http.cookiejar import MozillaCookieJar
@@ -214,7 +215,10 @@ def _logout_external_credentials():
         full_path = os.path.join(HOME_DIR, filename)
         if os.path.exists(full_path):
             try:
-                os.remove(full_path)
+                if filename == ".tokens.json":
+                    remove_token_file(full_path)
+                else:
+                    os.remove(full_path)
             except Exception as e:
                 click.echo(f"⚠️ Failed to delete {full_path}: {e}", err=True)
 

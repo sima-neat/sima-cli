@@ -103,7 +103,7 @@ pip install sima-cli
 | [`sima-cli modelzoo`](../../../sima-cli/commands/sima-cli-modelzoo.md) | Отримайте доступ до моделей із Model Zoo. |
 | [`sima-cli neat`](../../../sima-cli/commands/sima-cli-neat.md) | Знайдіть, завантажте та встановіть артефакти збірки Neat. |
 | [`sima-cli network`](../../../sima-cli/commands/sima-cli-network.md) | Налаштуйте мережеву IP-адресу на DevKit. |
-| [`sima-cli nvme`](../../../sima-cli/commands/sima-cli-nvme.md) | Виконуйте операції NVMe на Modalix DevKit. |
+| [`sima-cli nvme`](../../../sima-cli/commands/sima-cli-nvme.md) | Виконуйте операції NVMe на Modalix SoM і DVT DevKit зі сховищем NVMe. |
 | [`sima-cli packages`](../../../sima-cli/commands/sima-cli-packages.md) | Керуйте реєстром пакетів sima-cli (переглядайте список, здійснюйте перевірку, очищайте тощо). |
 | [`sima-cli peripherals`](../../../sima-cli/commands/sima-cli-peripherals.md) | Показуйте камери та мікрофони, підключені до цього DevKit. |
 | [`sima-cli playbooks`](../../../sima-cli/commands/sima-cli-playbooks.md) | Встановіть і керуйте сценаріями (Codex/Claude). |

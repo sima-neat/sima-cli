@@ -103,7 +103,7 @@ pip install sima-cli
 | [`sima-cli modelzoo`](../../../sima-cli/commands/sima-cli-modelzoo.md) | Model Zooからモデルにアクセスしてください。 |
 | [`sima-cli neat`](../../../sima-cli/commands/sima-cli-neat.md) | Neatのビルドアーティファクトを検索、ダウンロード、インストールしてください。 |
 | [`sima-cli network`](../../../sima-cli/commands/sima-cli-network.md) | DevKit のネットワーク IP アドレスを設定します。 |
-| [`sima-cli nvme`](../../../sima-cli/commands/sima-cli-nvme.md) | NVMe 操作を、Modalix DevKit 上で実行します。 |
+| [`sima-cli nvme`](../../../sima-cli/commands/sima-cli-nvme.md) | NVMe ストレージを搭載した Modalix SoM および DVT DevKit で NVMe 操作を実行します。 |
 | [`sima-cli packages`](../../../sima-cli/commands/sima-cli-packages.md) | sima-cli パッケージレジストリを管理します（リスト表示、詳細確認、クリーンアップなど）。 |
 | [`sima-cli peripherals`](../../../sima-cli/commands/sima-cli-peripherals.md) | この DevKit に接続されているカメラとマイクを表示します。 |
 | [`sima-cli playbooks`](../../../sima-cli/commands/sima-cli-playbooks.md) | プレイブックをインストールおよび管理します（Codex/Claude）。 |

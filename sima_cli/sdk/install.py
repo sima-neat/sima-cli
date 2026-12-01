@@ -1384,18 +1384,15 @@ def setup_and_start(
             if config["port_mapping_required"]:
                 create_config_json(file_path="config.json", selected_images=selected_images, port=port)
 
-            # Docker port mappings must be reserved before launch. The Studio
-            # confirmation itself runs after the other extensions are configured.
+            # Studio installation and port publication require explicit opt-in.
+            # Docker port mappings must be reserved before launch.
             studio_supported = (
                 is_neat_sdk_image(img) and not skip_insight and not no_edgematic_studio
                 and bool(_edgematic_studio_arch())
             )
             install_studio = studio_supported and edgematic_studio
-            prompt_studio = studio_supported and not (
-                edgematic_studio or edgematic_studio_port
-            ) and (yes_to_all or not noninteractive)
             publish_studio_port = studio_supported and (
-                install_studio or prompt_studio or edgematic_studio_port
+                install_studio or edgematic_studio_port
             )
 
             start_docker_container(
@@ -1414,7 +1411,6 @@ def setup_and_start(
                 insight_video_channels=insight_video_channels,
                 no_model_sdk=skip_model_sdk,
                 install_edgematic_studio=install_studio,
-                prompt_edgematic_studio=prompt_studio,
                 publish_edgematic_studio_port=publish_studio_port,
                 minimal=minimal,
                 all_extensions=all_extensions,

@@ -307,11 +307,18 @@ def _report_no_devkits(waiting):
     console.print(NO_DEVKITS_ALLOCATED + " " + ASK_IN_PORTAL, markup=False, soft_wrap=True)
 
 
-def _developer_portal_login():
-    """Sign in to the Developer Portal: the one flow every external path uses."""
+def _developer_portal_login(force=False):
+    """Sign in to the Developer Portal: the one flow every external path uses.
+
+    `force` skips the two short-circuits that exist for a caller who only wants
+    to be signed in *somehow*: `login_external` returns early when the cached
+    session still validates, and `get_or_refresh_tokens` returns the stored
+    tokens while the access token is inside its lifetime. Neither looks at the
+    refresh token, so neither replaces a dead one.
+    """
     from sima_cli.auth.devportal import login_external
 
-    if not login_external(loginDocker=False):
+    if not login_external(force=force, loginDocker=False):
         raise CloudExError("Developer Portal sign-in was not completed.")
 
 
@@ -320,8 +327,17 @@ def _arthas_login(_api):
 
     The portal sign-in belongs to this installation rather than to one service,
     so unlike the NeatOps callback this ignores the client that asked for it.
+
+    **Forced, because this is only ever reached when the stored sign-in cannot
+    authorize anything.** The audience exchange asks for a token with the
+    refresh token and nothing else, so it reports `invalid_grant` while the
+    cached access token may still be valid for hours -- after a revocation, or
+    after a rotated token this process failed to persist. An unforced sign-in
+    would see that live access token, declare the developer signed in, change
+    nothing, and leave the exchange to fail a second time on the same dead
+    credential: the automatic sign-in this command promises would never happen.
     """
-    _developer_portal_login()
+    _developer_portal_login(force=True)
     console.print("Signed in to the Developer Portal.")
 
 

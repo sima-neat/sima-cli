@@ -5,6 +5,7 @@ import builtins
 import json
 import os
 import stat
+import time
 
 import pytest
 import requests
@@ -28,6 +29,7 @@ GRANT = "11111111-2222-3333-4444-555555555555"
 OTHER_GRANT = "66666666-7777-8888-9999-aaaaaaaaaaaa"
 PROFILE = {"environment": "arthas-production", "api_url": API_URL, "requester": "r",
            "allocation_id": "a" * 32, "allocation_secret": "s" * 32}
+NO_DEVKITS = "You have no DevKits allocated."
 
 
 def _grant(request_id=GRANT, state="ready", **extra):
@@ -537,14 +539,18 @@ def test_a_partial_listing_says_which_devkits_were_not_read(connect, portal):
 
 
 def test_bare_connect_signs_in_through_the_developer_portal(connect, portal):
-    """Sign-in is the flow `cloudex login` already uses, and runs before any spinner."""
+    """Sign-in is the flow `cloudex login` already uses, and runs before any spinner.
+
+    Forced: this is reached only when the stored sign-in cannot authorize, and an
+    unforced one would stop at a still-valid access token (#450).
+    """
     portal.authenticate.side_effect = lambda: commands._arthas_login(portal)
     portal.connectable.return_value = ([], 0, True)
 
     result = _invoke(["connect"])
 
     assert result.exit_code == 0, result.output
-    portal.login_external.assert_called_once_with(loginDocker=False)
+    portal.login_external.assert_called_once_with(force=True, loginDocker=False)
 
 
 def test_an_abandoned_sign_in_is_an_error_and_lists_nothing(connect, portal, monkeypatch):
@@ -930,3 +936,53 @@ def test_a_token_whose_payload_is_not_an_object_is_left_to_the_service(api, monk
                         lambda *a, **k: (200, {"access_token": token, "expires_in": 3600}))
 
     assert api.access_token() == token
+
+
+# A dead refresh token behind a live access token (#450) --------------------
+
+def test_a_revoked_refresh_token_is_replaced_even_while_the_access_token_lives(
+        connect, monkeypatch, tmp_path):
+    """The exchange asks with the refresh token and nothing else, so it reports
+    `invalid_grant` while the cached access token may be valid for hours --
+    after a revocation, or after a rotated token this process failed to persist.
+
+    An unforced sign-in short-circuits on that live access token, in two
+    separate places, and leaves the dead refresh token on disk; the exchange
+    then fails a second time on the same credential and the automatic sign-in
+    this command promises never happens.
+    """
+    path = tmp_path / ".tokens.json"
+    path.write_text(json.dumps({"access_token": "docs-token", "refresh_token": "revoked",
+                                "expires_in": 86400, "timestamp": time.time()}))
+    monkeypatch.setattr("sima_cli.auth.auth0.TOKEN_FILE", str(path))
+    monkeypatch.setattr("sima_cli.auth.auth0.load_tokens",
+                        lambda: json.loads(path.read_text()))
+    monkeypatch.setattr(arthas, "_local_configuration", lambda: dict(LOCAL))
+    monkeypatch.setattr(arthas, "_published_audience", lambda *_a: AUDIENCE)
+
+    def portal_login(force=False, loginDocker=True):
+        # What the real one does: unforced, a live access token means "already
+        # signed in" and the refresh token is never touched.
+        if force:
+            path.write_text(json.dumps({"access_token": "docs-token",
+                                        "refresh_token": "reissued",
+                                        "expires_in": 86400, "timestamp": time.time()}))
+        return object()
+
+    monkeypatch.setattr("sima_cli.auth.devportal.login_external", portal_login)
+
+    def exchange(method, url, **kwargs):
+        if url.endswith("/oauth/token"):
+            if kwargs["data"]["refresh_token"] == "revoked":
+                return 403, {"error": "invalid_grant"}
+            return 200, {"access_token": ACCESS, "expires_in": 3600}
+        return 200, _page([])
+
+    monkeypatch.setattr(arthas, "_json_request", exchange)
+
+    result = _invoke(["connect"])
+
+    assert result.exit_code == 0, result.output
+    assert "Signed in to the Developer Portal." in result.output
+    assert NO_DEVKITS in result.output
+    assert json.loads(path.read_text())["refresh_token"] == "reissued"

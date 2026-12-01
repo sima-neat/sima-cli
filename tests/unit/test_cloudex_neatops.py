@@ -696,7 +696,7 @@ def test_external_cloudex_login_uses_developer_portal_only(monkeypatch):
     monkeypatch.setattr(commands, "NeatOps", vulcan_login)
     result = CliRunner().invoke(commands.cloudex_group, ["login"], env={"SIMA_CLI_INTERNAL": "0"})
     assert result.exit_code == 0, result.output
-    portal_login.assert_called_once_with(loginDocker=False)
+    portal_login.assert_called_once_with(force=False, loginDocker=False)
     vulcan_login.assert_not_called()
     assert "Developer Portal" in result.output
 
@@ -782,7 +782,7 @@ def test_root_external_login_uses_portal_without_internal_initialization(monkeyp
     result = CliRunner().invoke(cli.main, ["cloudex", "login"], env={"SIMA_CLI_INTERNAL": "0"})
     assert result.exit_code == 0, result.output
     initialize.assert_not_called()
-    portal_login.assert_called_once_with(loginDocker=False)
+    portal_login.assert_called_once_with(force=False, loginDocker=False)
     vulcan_api.assert_not_called()
 
 

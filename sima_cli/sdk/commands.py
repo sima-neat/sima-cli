@@ -371,13 +371,15 @@ def launch_sdk_tool(tool: str, cmd, ctx, recover_unavailable: bool = False):
     "--studio",
     "edgematic_studio",
     is_flag=True,
-    help="Install the Edgematic Studio extension and publish its port. Otherwise prompts after the other extensions; -y accepts.",
+    hidden=True,
+    help="Install the Edgematic Studio extension and publish its port. Off by default.",
 )
 @click.option(
     "--no-edgematic-studio",
     "--no-studio",
     "no_edgematic_studio",
     is_flag=True,
+    hidden=True,
     help="Skip the Edgematic Studio extension and do not publish its port.",
 )
 @click.option(
@@ -385,6 +387,7 @@ def launch_sdk_tool(tool: str, cmd, ctx, recover_unavailable: bool = False):
     "--studio-port",
     "edgematic_studio_port",
     is_flag=True,
+    hidden=True,
     help="Publish the Edgematic Studio port without installing it, for a manual install later.",
 )
 @click.option(
@@ -445,9 +448,7 @@ def setup(
     """Initialize SDK environment and select components to start.
 
     Model Compiler retains its local/online/skip installation menu. The
-    Codex/Claude extension selection follows, then Edgematic Studio confirmation.
-    -y accepts Studio installation automatically. Its HTTP port is reserved
-    before launch for installation now or later; --no-studio skips the mapping.
+    Codex/Claude extension selection follows.
 
     Set CODE_SERVER_WITHOUT_PASSWORD=1 or pass --code-server-without-password
     for code-server behind an authenticated gateway with trusted HTTPS.

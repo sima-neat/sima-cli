@@ -130,7 +130,7 @@ def argument_description(param: click.Argument) -> str:
 def render_param_table(params: Iterable[click.Parameter], param_type: type) -> str:
     rows = []
     for param in params:
-        if not isinstance(param, param_type):
+        if not isinstance(param, param_type) or getattr(param, "hidden", False):
             continue
         if isinstance(param, click.Option):
             name = ", ".join(param.opts + param.secondary_opts)

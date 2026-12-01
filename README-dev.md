@@ -181,8 +181,16 @@ atomic publication continue to protect downloaded artifacts.
 
 CloudEx separates external Arthas access from internal Vulcan access. Without
 `-i`, `cloudex login` uses the Developer Portal, and `cloudex logout` clears only
-Developer Portal credentials. External CloudEx device operations report that
-Arthas support is not available yet; they never use Vulcan credentials or sessions.
+Developer Portal credentials. The key-based commands work without `-i` and never
+use Vulcan credentials or sessions: `connect` with a key file, a key on standard
+input or a hidden prompt, plus `list`, `disconnect`, `update` and `power-cycle`.
+The NeatOps lease commands (`devices`, `request`, `release`) refuse without
+`-i` and are hidden from help and from the generated public command reference,
+which `sima-cli -i cloudex --help` lists again under "Internal NeatOps
+commands". `connect --allocation`, a non-production `--environment` and `update
+--branch` refuse without `-i` too; the reference marks each of them as internal
+rather than hiding it, because the generator lists a command's options whether
+or not they are hidden.
 
 Use `sima-cli -i cloudex ...` (or `sima-cli cloudex -i ...`) for internal Vulcan
 production. `SIMA_CLI_INTERNAL=1` also selects internal access. Internal commands

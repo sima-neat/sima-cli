@@ -32,17 +32,36 @@ def invoke_main(arguments, **kwargs):
         return CliRunner().invoke(main, ["-i"] + arguments, **kwargs)
 
 
-def test_cloudex_is_hidden_from_root_help_but_directly_available():
+def test_cloudex_is_listed_in_root_help_without_its_internal_commands():
     root = invoke_main(["--help"])
-    direct = invoke_main(["cloudex", "--help"])
+    direct = CliRunner().invoke(commands.cloudex_group, ["--help"], env={"SIMA_CLI_INTERNAL": "0"})
 
     assert root.exit_code == 0
-    assert "cloudex" not in root.output
+    assert "cloudex" in root.output
     assert direct.exit_code == 0
     assert "connect" in direct.output
     assert "disconnect" in direct.output
     assert "list" in direct.output
     assert "update" in direct.output
+    # The NeatOps lease commands stay internal; -i keeps them usable.
+    for internal in ("devices", "request", "release"):
+        assert internal not in direct.output
+    assert invoke_main(["cloudex", "devices", "--help"]).exit_code == 0
+
+
+@pytest.mark.parametrize("arguments,environment", [
+    (["-i", "cloudex", "--help"], {"SIMA_CLI_INTERNAL": "0"}),
+    (["cloudex", "-i", "--help"], {"SIMA_CLI_INTERNAL": "0"}),
+    (["cloudex", "--help"], {"SIMA_CLI_INTERNAL": "1"}),
+])
+def test_internal_help_still_lists_the_neatops_lease_commands(arguments, environment):
+    with patch("sima_cli.cli._initialize_main_context"):
+        internal = CliRunner().invoke(main, arguments, env=environment)
+
+    assert internal.exit_code == 0, internal.output
+    assert "Internal NeatOps commands" in internal.output
+    for command in ("devices", "request", "release"):
+        assert command in internal.output
 
 
 def test_connect_prompts_for_backend_key_without_putting_it_in_argv(monkeypatch):
@@ -179,6 +198,29 @@ def test_update_accepts_explicit_branch(monkeypatch):
 
     assert result.exit_code == 0, result.output
     assert update.call_args.args[0] == "release/test"
+
+
+def test_external_update_installs_the_released_branch_and_refuses_another(monkeypatch):
+    """--branch chooses which build runs as root, so it stays internal (#443)."""
+    update = Mock(return_value={
+        "branch": "develop",
+        "version": "0.1.0+abc1234",
+        "artifact": "abc1234",
+        "path": "/usr/local/bin/kerrigan-p2p-forwarder",
+    })
+    monkeypatch.setattr(commands, "install_forwarder", update)
+    runner = CliRunner()
+
+    allowed = runner.invoke(commands.cloudex_group, ["update"], env={"SIMA_CLI_INTERNAL": "0"})
+    refused = runner.invoke(
+        commands.cloudex_group, ["update", "--branch", "feature/x"], env={"SIMA_CLI_INTERNAL": "0"}
+    )
+
+    assert allowed.exit_code == 0, allowed.output
+    assert update.call_args.args[0] == "develop"
+    assert refused.exit_code != 0
+    assert "requires -i" in refused.output
+    assert update.call_count == 1
 
 
 def test_update_on_native_windows_skips_sudo_and_reports_unsupported_package(
@@ -388,7 +430,7 @@ def test_list_tells_how_to_remove_expired_records(monkeypatch):
     assert result.exit_code == 0, result.output
     assert "● connected" in result.output
     assert result.output.count("lease expired") == 2
-    assert result.output.count("Run sima-cli -i cloudex disconnect to remove expired records.") == 1
+    assert result.output.count("Run sima-cli cloudex disconnect to remove expired records.") == 1
 
 
 def test_expiry_text_marks_expired_sessions():

@@ -1,4 +1,8 @@
-"""Hidden, experimental CloudEx command group."""
+"""CloudEx command group: connect to DevKits allocated to the signed-in developer.
+
+The key-based connection commands work against the public service; the NeatOps
+lease operations are internal and stay behind -i.
+"""
 
 import base64
 import contextlib
@@ -245,11 +249,17 @@ def _internal_cloudex():
     return bool(ctx and isinstance(ctx.obj, dict) and ctx.obj.get("internal"))
 
 
-def _require_vulcan():
-    if not _internal_cloudex():
-        raise click.ClickException(
-            "CloudEx is not available on Arthas yet. Use sima-cli -i cloudex for Vulcan."
-        )
+def _require_vulcan(feature=None):
+    """Refuse the NeatOps lease operations that only the internal service serves."""
+    if _internal_cloudex():
+        return
+    ctx = click.get_current_context(silent=True)
+    if feature is None:
+        feature = "sima-cli cloudex " + ctx.info_name if ctx is not None else "This command"
+    raise click.ClickException(
+        "{} is internal and requires -i. Request a DevKit in the SiMa Developer Portal, "
+        "then connect with sima-cli cloudex connect --key-file FILE.".format(feature)
+    )
 
 
 def _vulcan_only(function):
@@ -260,11 +270,61 @@ def _vulcan_only(function):
     return wrapped
 
 
-@click.group(name="cloudex", hidden=True)
-@click.option("-i", "--internal", is_flag=True, help="Use internal Vulcan CloudEx and NeatOps authentication.")
+def _require_vulcan_environment(environment):
+    """Keep --environment a Vulcan selector: it has no meaning without -i."""
+    if environment != "production" and not _internal_cloudex():
+        raise click.UsageError("--environment selects a Vulcan environment and requires -i.")
+
+
+INTERNAL_COMMANDS = ("devices", "request", "release")
+
+
+def _group_flags(args):
+    """The group's own flags: the options it consumes before its subcommand."""
+    flags = []
+    for arg in args:
+        if not arg.startswith("-"):
+            break
+        flags.append(arg)
+    return flags
+
+
+class CloudExGroup(click.Group):
+    """List the internal NeatOps lease commands only for an internal invocation.
+
+    They stay hidden for external developers and for the generated public
+    command reference, while sima-cli -i cloudex --help still shows them.
+    """
+
+    def parse_args(self, ctx, args):
+        # --help is eager, so it prints before this group's callback records the
+        # flag. Note the group's own -i here, for help formatting only; gating
+        # still reads the value the callback resolved.
+        ctx.meta["cloudex_help_internal"] = any(
+            flag in ("-i", "--internal") for flag in _group_flags(args)
+        )
+        return super().parse_args(ctx, args)
+
+    def format_commands(self, ctx, formatter):
+        super().format_commands(ctx, formatter)
+        internal = (isinstance(ctx.obj, dict) and ctx.obj.get("internal")) or \
+            ctx.meta.get("cloudex_help_internal")
+        if not internal:
+            return
+        rows = [
+            (name, self.commands[name].get_short_help_str(limit=45))
+            for name in INTERNAL_COMMANDS if name in self.commands
+        ]
+        if rows:
+            with formatter.section("Internal NeatOps commands"):
+                formatter.write_dl(rows)
+
+
+@click.group(name="cloudex", cls=CloudExGroup)
+@click.option("-i", "--internal", is_flag=True, help="Use the internal SiMa CloudEx service, authorized SiMa employees only.")
 @click.pass_context
 def cloudex_group(ctx, internal):
-    """Manage CloudEx devices; use -i for internal Vulcan access."""
+    """Connect to a DevKit allocated to you over an encrypted tunnel."""
     ctx.ensure_object(dict)
     ctx.obj["internal"] = internal or ctx.obj.get("internal", False) or os.getenv("SIMA_CLI_INTERNAL", "0") in ("1", "true", "yes")
 
@@ -280,22 +340,34 @@ def cloudex_group(ctx, internal):
     is_flag=True,
     help="Read the allocation key from standard input for automation.",
 )
-@click.option("--allocation", help="Connect to your NeatOps allocation ID without copying a key.")
+@click.option("--allocation", help="Connect to an internal allocation ID without copying a key (requires -i).")
 @click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
-@click.option("--transport", type=click.Choice(["auto", "p2p", "turn"]), default="auto", hidden=True)
-@click.option("--attempts", type=click.IntRange(1, 5), hidden=True)
+@click.option(
+    "--transport",
+    type=click.Choice(["auto", "p2p", "turn"]),
+    default="auto",
+    hidden=True,
+    help="Troubleshooting only: force a connection path instead of trying direct first, then the relay.",
+)
+@click.option(
+    "--attempts",
+    type=click.IntRange(1, 5),
+    hidden=True,
+    help="Troubleshooting only: the most direct attempts to make before the relay attempt.",
+)
 @click.option(
     "--verbose",
     is_flag=True,
     help="Print each sanitized connection stage for troubleshooting.",
 )
-@_vulcan_only
 def connect_command(key_file, key_stdin, allocation, environment, transport, attempts, verbose):
     """Connect to an allocated DevKit using a securely supplied key."""
     if sum(bool(value) for value in (key_file, key_stdin, allocation)) > 1:
         raise click.UsageError("Use either --key-file or --key-stdin, not both; --allocation must be used alone.")
+    _require_vulcan_environment(environment)
     try:
         if allocation:
+            _require_vulcan("sima-cli cloudex connect --allocation")
             api = _neatops_api(environment)
             profile = _allocation_profile(api, _allocation_id(allocation))
             _connect_profile(profile, verbose=verbose, attempts=attempts, transport=transport, diagnostics_api=api)
@@ -311,11 +383,15 @@ def connect_command(key_file, key_stdin, allocation, environment, transport, att
     "--branch",
     default=DEFAULT_BRANCH,
     show_default=True,
-    help="Kerrigan branch whose latest forwarder should be installed.",
+    hidden=True,
+    help="Internal: install the forwarder from this source branch (requires -i).",
 )
-@_vulcan_only
 def update_command(branch):
     """Install or update the native CloudEx forwarder."""
+    # The branch selects which build runs as root during installation, so leave
+    # that choice to internal callers and install the released branch otherwise.
+    if branch != DEFAULT_BRANCH:
+        _require_vulcan("sima-cli cloudex update --branch")
     try:
         console.print("[cyan]→[/cyan] Authorizing CloudEx forwarder installation")
         _authorize_supported_host()
@@ -406,7 +482,6 @@ def _select_recorded_sessions(sessions, selector, choose, multiple_hint):
 @cloudex_group.command("disconnect")
 @click.option("--session", "session_id", help="Session ID or unique prefix to disconnect.")
 @click.option("--all", "disconnect_all", is_flag=True, help="Disconnect every recorded CloudEx session.")
-@_vulcan_only
 def disconnect_command(session_id, disconnect_all):
     """Disconnect one or all CloudEx sessions."""
     if session_id and disconnect_all:
@@ -446,7 +521,7 @@ def disconnect_command(session_id, disconnect_all):
 
 
 POWER_INTERRUPTION = "Power will be interrupted for 5 seconds."
-RESUME_COMMAND = "sima-cli -i cloudex power-cycle"
+RESUME_COMMAND = "sima-cli cloudex power-cycle"
 POWER_RESUME_HINT = "Rerun {} to resume.".format(RESUME_COMMAND)
 
 
@@ -615,11 +690,12 @@ def _drop_stopped_siblings(store, connected):
 
 ALLOCATION_ENDED = (
     "The relay power cycle of {} completed, but its CloudEx allocation has ended, so it cannot be "
-    "reconnected. The saved power-cycle state was removed; request a new allocation in NeatOps."
+    "reconnected. The saved power-cycle state was removed; request a new DevKit in the SiMa "
+    "Developer Portal, or in NeatOps with -i."
 )
 ALLOCATION_ENDED_TUNNEL_KEPT = (
     " The ended connection's local tunnel could not be stopped; remove it with "
-    "sima-cli -i cloudex disconnect --session {}."
+    "sima-cli cloudex disconnect --session {}."
 )
 
 
@@ -748,7 +824,7 @@ def _run_power_cycle(session_id, key_file, key_stdin, yes, no_reconnect, abandon
             except power.OperationExists:
                 raise click.ClickException(
                     "A power cycle for {} is already pending or in progress in another sima-cli run. "
-                    "Rerun sima-cli -i cloudex power-cycle to resume it; no new cycle was sent.".format(device)
+                    "Rerun sima-cli cloudex power-cycle to resume it; no new cycle was sent.".format(device)
                 ) from None
         else:
             allocation_id = operation["allocation_id"]
@@ -797,8 +873,8 @@ def _run_power_cycle(session_id, key_file, key_stdin, yes, no_reconnect, abandon
         if no_reconnect:
             operations.delete(allocation_id)
             console.print("Relay power returned; {} may still be booting. CloudEx reconnection was skipped; "
-                          "the previous tunnel may be stale. Reconnect with sima-cli -i cloudex connect "
-                          "or remove it with sima-cli -i cloudex disconnect.".format(device), markup=False)
+                          "the previous tunnel may be stale. Reconnect with sima-cli cloudex connect "
+                          "or remove it with sima-cli cloudex disconnect.".format(device), markup=False)
             return
 
         if phase != power.COMPLETED and session and session_expired(session):
@@ -850,7 +926,6 @@ def _run_power_cycle(session_id, key_file, key_stdin, yes, no_reconnect, abandon
 @click.option("--yes", is_flag=True, help="Do not ask for confirmation; required without an interactive terminal.")
 @click.option("--no-reconnect", is_flag=True, help="Stop after the relay power event instead of reconnecting CloudEx.")
 @click.option("--abandon", is_flag=True, help="Discard a pending power-cycle record without sending anything.")
-@_vulcan_only
 def power_cycle_command(session_id, key_file, key_stdin, yes, no_reconnect, abandon):
     """Power-cycle your allocated DevKit and reconnect CloudEx.
 
@@ -868,11 +943,10 @@ def power_cycle_command(session_id, key_file, key_stdin, yes, no_reconnect, aban
         raise click.ClickException(str(exc)) from exc
     except power.PowerCyclePending as exc:
         message = str(exc)
-        if message.startswith(power.PARTIAL_SUCCESS):
-            # The agreed partial-success sentence (vulcan#238) names the public
-            # command; while CloudEx is internal-only, also give the one that works.
-            message += "\nResume with: " + RESUME_COMMAND
-        else:
+        if not message.startswith(power.PARTIAL_SUCCESS):
+            # The agreed partial-success sentence (vulcan#238) already names the
+            # command to rerun, and it is the one that works now that CloudEx
+            # needs no -i. Every other pending state still needs it spelled out.
             message += ". The power-cycle state is saved. " + POWER_RESUME_HINT
         console.print(message, style="yellow", markup=False, soft_wrap=True)
         raise click.exceptions.Exit(1)
@@ -888,7 +962,6 @@ def power_cycle_command(session_id, key_file, key_stdin, yes, no_reconnect, aban
 @click.option("--benchmark", is_flag=True, help="Stress-test RTT and maximum bidirectional throughput for each connection.")
 @click.option("--duration", type=click.IntRange(1, 60), default=10, show_default=True,
               help="Throughput measurement window in seconds.")
-@_vulcan_only
 def list_command(benchmark, duration):
     """List locally recorded CloudEx connections."""
     store = _store()
@@ -926,7 +999,7 @@ def list_command(benchmark, duration):
         rows.append((session, status, measurement))
     console.print(_session_table(rows, show_benchmark=benchmark))
     if any(status.get("reason") == LEASE_EXPIRED for _session, status, _measurement in rows):
-        console.print("Run sima-cli -i cloudex disconnect to remove expired records.", markup=False, soft_wrap=True)
+        console.print("Run sima-cli cloudex disconnect to remove expired records.", markup=False, soft_wrap=True)
     if benchmark:
         console.print("[bold cyan]Allocation expiry[/bold cyan]")
         for session in sessions:
@@ -998,14 +1071,14 @@ def _neatops_api(environment):
 @cloudex_group.command("login")
 @click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
 def login_command(environment):
-    """Sign in to the Developer Portal, or NeatOps with -i."""
+    """Sign in to the Developer Portal, or the internal service with -i."""
+    _require_vulcan_environment(environment)
     if not _internal_cloudex():
-        if environment != "production":
-            raise click.UsageError("--environment selects a Vulcan environment and requires -i.")
         from sima_cli.auth.devportal import login_external
         if not login_external(loginDocker=False):
             raise click.ClickException("Developer Portal sign-in was not completed.")
-        console.print("Signed in to the Developer Portal. CloudEx is not available on Arthas yet.")
+        console.print("Signed in to the Developer Portal. "
+                      "Connect to an allocated DevKit with sima-cli cloudex connect --key-file FILE.")
         return
     try:
         _neatops_login(NeatOps(environment))
@@ -1016,10 +1089,9 @@ def login_command(environment):
 @cloudex_group.command("logout")
 @click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
 def logout_command(environment):
-    """Sign out of the Developer Portal, or NeatOps with -i; keep leases."""
+    """Sign out of the Developer Portal, or the internal service with -i; keep leases."""
+    _require_vulcan_environment(environment)
     if not _internal_cloudex():
-        if environment != "production":
-            raise click.UsageError("--environment selects a Vulcan environment and requires -i.")
         from sima_cli.auth.auth0 import clear_external_login_state
         clear_external_login_state()
         console.print("Signed out of the Developer Portal.")
@@ -1031,7 +1103,7 @@ def logout_command(environment):
         raise click.ClickException(str(exc)) from exc
 
 
-@cloudex_group.command("devices")
+@cloudex_group.command("devices", hidden=True)
 @click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
 @_vulcan_only
 def devices_command(environment):
@@ -1056,7 +1128,7 @@ def devices_command(environment):
         raise click.ClickException(str(exc)) from exc
 
 
-@cloudex_group.command("request")
+@cloudex_group.command("request", hidden=True)
 @click.option("--device", help="Device ID or exact name; otherwise choose interactively.")
 @click.option("--cluster", help="Appliance ID, to disambiguate devices.")
 @click.option("--duration", type=click.Choice(list(DURATIONS)), default="1h", show_default=True)
@@ -1144,7 +1216,7 @@ def _release_allocation(allocation_id, store, get_api):
                 with StageProgress("Disconnecting CloudEx") as progress:
                     disconnect_session(session, store, progress, authorize=False)
             except CloudExError as exc:
-                failures.append("Tunnel cleanup failed: {}. Local retry state retained; retry sima-cli -i cloudex disconnect.".format(exc))
+                failures.append("Tunnel cleanup failed: {}. Local retry state retained; retry sima-cli cloudex disconnect.".format(exc))
                 local_cleanup_blocked |= disconnect_requires_admin(session)
     if local_cleanup_blocked:
         failures.append("Lease release skipped because its local CloudEx tunnel is still running.")
@@ -1158,7 +1230,7 @@ def _release_allocation(allocation_id, store, get_api):
     return failures
 
 
-@cloudex_group.command("release")
+@cloudex_group.command("release", hidden=True)
 @click.argument("allocation_id", required=False)
 @click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
 @_vulcan_only

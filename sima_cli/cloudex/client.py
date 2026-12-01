@@ -24,6 +24,10 @@ MACOS_TUNNEL_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/
 MACOS_WIREGUARD_INSTALL = "Install WireGuard CLI support with: brew install wireguard-tools"
 CONNECTION_SETUP_TIMEOUT_SECONDS = 60
 RELAY_SETUP_WINDOW_SECONDS = 35
+DIRECT_SETUP_WINDOW_SECONDS = 20
+MIN_DIRECT_SETUP_WINDOW_SECONDS = 12
+DIRECT_ONLY_ATTEMPTS = 3
+TRANSPORT_LABELS = {"p2p": "direct", "routed": "relay"}
 DIAGNOSTIC_LOG_LINES = 50
 ICE_SELECTION_TIMING = re.compile(r"ICE diagnostics phase=selected elapsed_ms=([0-9]{1,6}) pairs=[0-9]{1,6}")
 MAX_DIAGNOSTIC_TIMING_MS = 900_000
@@ -451,6 +455,62 @@ def _connection_deadline(allocated, overall_deadline=None):
     return deadline
 
 
+def _lease_deadline(allocated):
+    """The allocation's own term, or None when the response does not state one.
+
+    setup_expires_at belongs to the session in hand: the service writes it per
+    ICE session as min(allocation term, now + setup window), so a later attempt
+    creates a session with a fresh setup window and only the term carries over.
+    """
+    try:
+        return float(allocated["expires_at"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _attempt_plan(transport, attempts, budget=CONNECTION_SETUP_TIMEOUT_SECONDS):
+    """Split the connection deadline into per-attempt budgets, relay share first.
+
+    A routed handshake needs RELAY_SETUP_WINDOW_SECONDS, and on a network that
+    gathers only a relay candidate it is the only path that can connect. So the
+    relay keeps its window from the start instead of inheriting whatever the
+    direct attempts leave behind, and auto mode makes fewer direct attempts
+    rather than ending on a relay attempt too short to finish a handshake.
+    """
+    if transport == "turn":
+        return [("routed", budget)]
+    if transport == "p2p":
+        count = DIRECT_ONLY_ATTEMPTS if attempts is None else attempts
+        return [("p2p", budget / count)] * count
+    requested = 1 if attempts is None else attempts
+    direct_window = min(requested * DIRECT_SETUP_WINDOW_SECONDS,
+                        max(0.0, budget - RELAY_SETUP_WINDOW_SECONDS))
+    count = min(requested, int(direct_window // MIN_DIRECT_SETUP_WINDOW_SECONDS))
+    plan = [("p2p", direct_window / count)] * count if count else []
+    return plan + [("routed", budget - sum(attempt for _transport, attempt in plan))]
+
+
+def _paths_attempted(plan, budgets):
+    """Describe each planned path and the setup budget it actually received."""
+    described = []
+    for index, (transport, _budget) in enumerate(plan):
+        label = TRANSPORT_LABELS.get(transport, transport)
+        if index < len(budgets):
+            described.append("{} ({:.0f}s budget)".format(label, budgets[index]))
+        else:
+            described.append("{} (not tried; the connection deadline expired)".format(label))
+    return ", ".join(described)
+
+
+def _all_paths_failed(plan, budgets, error):
+    detail = str(error) if error else "no connection attempt completed"
+    return CloudExError(
+        "CloudEx could not connect over any path. Tried: {}. Last failure: {}".format(
+            _paths_attempted(plan, budgets), detail
+        )
+    )
+
+
 def _forwarder_failure(log_path):
     stage, _ = _forwarder_log_state(log_path)
     suffix = "; last stage: " + stage if stage else ""
@@ -729,25 +789,27 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
         return existing
     sudo_prefix = _forwarder_sudo_prefix(progress=progress)
     forwarder = ensure_forwarder(progress=progress)
-    if transport == "auto":
-        choices = ["p2p", "routed", "routed"] if attempts is None else ["p2p"] * attempts + ["routed"]
-    elif transport == "turn":
-        choices = ["routed"]
-    else:
-        choices = ["p2p"] * (3 if attempts is None else attempts)
+    plan = _attempt_plan(transport, attempts)
     last_error = None
+    budgets = []
+    # The deadline bounds the setup windows, not the teardown between them.
     connection_deadline = time.time() + CONNECTION_SETUP_TIMEOUT_SECONDS
-    for number, selected_transport in enumerate(choices, 1):
+    for number, (selected_transport, attempt_budget) in enumerate(plan, 1):
         now = time.time()
         if now >= connection_deadline:
             break
         started = time.monotonic()
-        attempt_deadline = now + (connection_deadline - now) / (len(choices) - number + 1)
+        # The last attempt also inherits what the earlier ones did not spend, so
+        # a direct path that fails fast hands its remaining budget to the relay.
+        attempt_deadline = (connection_deadline if number == len(plan)
+                            else min(connection_deadline, now + attempt_budget))
         # P2P can also select TURN. Give an attempt that uses relay a longer
         # setup window while preserving the overall and server deadlines.
         relay_deadline = min(connection_deadline, now + RELAY_SETUP_WINDOW_SECONDS)
+        routed_follows = any(later == "routed" for later, _budget in plan[number:])
         if selected_transport == "routed":
             attempt_deadline = max(attempt_deadline, relay_deadline)
+        budgets.append(attempt_deadline - now)
         session_id = uuid.uuid4().hex
         session = {
             "version": 1,
@@ -761,7 +823,9 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
             "status": "creating",
         }
         store.write_recovery(session)
-        progress.update("Requesting a DevKit session ({}/{})".format(number, len(choices)))
+        progress.update("Requesting a DevKit session over the {} path ({}/{})".format(
+            TRANSPORT_LABELS.get(selected_transport, selected_transport), number, len(plan)
+        ))
         try:
             allocated = api.call(
                 "POST", "/v1/p2p/ice-sessions", {"request_id": session_id},
@@ -806,18 +870,34 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
             log_path.chmod(0o600)
             session.update(status="connecting", forwarder_pid=process.pid)
             store.write_recovery(session)
+            # The allocation can expire before the planned window ends, so
+            # report the window this attempt was given, not the planned one.
+            effective_deadline = _connection_deadline(allocated, attempt_deadline)
+            effective_relay_deadline = _connection_deadline(allocated, relay_deadline)
+            lease_deadline = _lease_deadline(allocated)
+            if routed_follows and (lease_deadline is None or lease_deadline - effective_deadline
+                                   >= RELAY_SETUP_WINDOW_SECONDS):
+                # The routed attempt after this one owns the window the plan
+                # reserved, so a direct attempt that lands on the relay must not
+                # spend it. Only the allocation's term can deny that attempt its
+                # window, because its session gets a setup window of its own;
+                # where the term itself is that short, finishing the handshake
+                # already in hand is the better bet.
+                effective_relay_deadline = effective_deadline
+            # A budget is what the attempt may use, extension included.
+            budgets[-1] = max(0.0, max(effective_deadline, effective_relay_deadline) - now)
             report = _wait_forwarder(
                 remote_session_id,
                 process,
                 report_path,
                 log_path,
-                _connection_deadline(allocated, attempt_deadline),
+                effective_deadline,
                 progress,
                 remote_status=lambda deadline: api.call(
                     "GET", "/v1/p2p/ice-sessions/" + remote_session_id,
                     deadline=deadline,
                 ),
-                relay_deadline=_connection_deadline(allocated, relay_deadline),
+                relay_deadline=effective_relay_deadline,
             )
             wireguard = allocated.get("wireguard") or {}
             target = str(wireguard.get("remote_address") or "").partition("/")[0]
@@ -854,9 +934,19 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
             finally:
                 if isinstance(exc, Exception):
                     _submit_diagnostics(api, session, store, "failed", report_diagnostics)
-            if not isinstance(exc, DirectHandshakeError) or number == len(choices):
+            if not isinstance(exc, DirectHandshakeError):
                 raise
-            next_transport = choices[number]
+            if number == len(plan):
+                raise _all_paths_failed(plan, budgets, exc) from exc
+            if routed_follows:
+                # Tearing down a failed attempt, which the service can hold
+                # while the appliance confirms, and any time an attempt spends
+                # past its own deadline are not the untried relay's to lose, so
+                # the deadline moves with them. That waiting has already
+                # happened; the plan still hands out only its own 60s of setup
+                # windows, and the allocation's term still bounds every one.
+                connection_deadline += max(0.0, time.time() - attempt_deadline)
+            next_transport = plan[number][0]
             progress.update("Connection setup timed out. Retrying over the relay" if next_transport == "routed"
                             else "Connection setup timed out. Retrying with fresh ICE candidates")
         else:
@@ -864,7 +954,7 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
                 setup_ms = round((time.monotonic() - started) * 1000)
                 _submit_diagnostics(api, session, store, session["ice_path"], report_diagnostics, setup_ms=setup_ms)
             return session
-    raise last_error or CloudExError("CloudEx connection failed")
+    raise _all_paths_failed(plan, budgets, last_error) from last_error
 
 
 def _cleanup_pending(error):

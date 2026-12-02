@@ -268,12 +268,68 @@ def test_the_client_persists_no_credential_of_its_own(api, monkeypatch, tmp_path
     assert list(tmp_path.iterdir()) == []
 
 
-def test_an_unreachable_service_says_which_one(api, monkeypatch):
-    """The shared request helper is wired with this service's own name."""
+def test_an_unreachable_tenant_is_not_reported_as_an_unreachable_devkit_service(api,
+                                                                                 monkeypatch):
+    """The token exchange talks to the Developer Portal's tenant, not to Arthas."""
     monkeypatch.setattr(requests, "request", Mock(side_effect=requests.RequestException()))
 
-    with pytest.raises(CloudExError, match="Arthas is unavailable"):
+    with pytest.raises(CloudExError, match="The Developer Portal is unavailable"):
         api.access_token()
+
+
+def test_an_unreachable_devkit_service_says_so(api, monkeypatch, exchanged):
+    """And a read of the service itself still names the service."""
+    monkeypatch.setattr(arthas, "_json_request", Mock(side_effect=[
+        (200, {"access_token": ACCESS, "expires_in": 3600}),
+        CloudExError("Arthas is unavailable; check your connection and retry"),
+    ]))
+
+    with pytest.raises(CloudExError, match="Arthas is unavailable"):
+        api.call("GET", "/devkit-requests")
+
+
+@pytest.mark.parametrize("status", sorted(arthas.TRANSIENT_TOKEN_STATUSES))
+def test_a_rate_limit_or_an_outage_is_not_called_a_refusal(api, monkeypatch, status):
+    """429 and 5xx say nothing about which audiences this client may ask for, and
+    naming the audience would send the developer after a configuration that is
+    fine. They are told to retry instead."""
+    monkeypatch.setattr(arthas, "_json_request", lambda *a, **k: (status, {}))
+
+    with pytest.raises(CloudExError) as failure:
+        api.access_token()
+    message = str(failure.value)
+    assert "HTTP {}".format(status) in message
+    assert "retry shortly" in message
+    assert AUDIENCE not in message
+    assert "--key-file" not in message
+    assert not isinstance(failure.value, LoginRequired)
+
+
+@pytest.mark.parametrize("status,payload", [
+    (403, {"error": "access_denied"}),
+    (400, {"error": "invalid_request"}),
+    (401, {"error": "invalid_client"}),
+])
+def test_a_refusal_by_the_tenant_still_names_the_audience(api, monkeypatch, status, payload):
+    """The permanent case keeps the message that names what is missing."""
+    monkeypatch.setattr(arthas, "_json_request", lambda *a, **k: (status, payload))
+
+    with pytest.raises(CloudExError) as failure:
+        api.access_token()
+    assert AUDIENCE in str(failure.value)
+    assert "--key-file" in str(failure.value)
+
+
+def test_a_transient_status_is_read_before_the_body(api, monkeypatch):
+    """A failing proxy can return anything; a 503 does not establish that the
+    stored sign-in is spent, so it must not force a browser sign-in."""
+    monkeypatch.setattr(arthas, "_json_request",
+                        lambda *a, **k: (503, {"error": "invalid_grant"}))
+
+    with pytest.raises(CloudExError) as failure:
+        api.access_token()
+    assert "retry shortly" in str(failure.value)
+    assert not isinstance(failure.value, LoginRequired)
 
 
 @pytest.mark.parametrize("section", ["arthas-prod", "arthas-dev"])

@@ -43,13 +43,17 @@ WAITING_STATE = "requested"
 # cursor from looping; a developer who reaches it is told the list is partial.
 PAGE_LIMIT = 100
 MAX_PAGES = 20
+# A rate limit or a failure on the way to the tenant, as against a refusal by
+# it. Separated because the two call for opposite things from the developer:
+# wait, or stop waiting and go and have the audience enabled.
+TRANSIENT_TOKEN_STATUSES = frozenset((429, 500, 502, 503, 504))
 # Enough to cover a connection attempt without re-asking Auth0 mid-command,
 # and short enough that a long-lived process does not hold a stale token.
 TOKEN_SAFETY_MARGIN_SECONDS = 60
 
 
-def _json_request(method, url, **kwargs):
-    return json_request(method, url, "Arthas", **kwargs)
+def _json_request(method, url, service="Arthas", **kwargs):
+    return json_request(method, url, service, **kwargs)
 
 
 def _local_configuration():
@@ -229,7 +233,9 @@ class Arthas:
     @staticmethod
     def _request_token(config, refresh):
         """Ask the tenant for an access token for this service's audience."""
-        return _json_request("POST", config["token_url"], data={
+        # The tenant, not the DevKit service: a connection that never reaches
+        # Auth0 must not be reported as Arthas being unavailable.
+        return _json_request("POST", config["token_url"], service="The Developer Portal", data={
             "grant_type": "refresh_token",
             "client_id": config["client_id"],
             "refresh_token": refresh,
@@ -306,13 +312,21 @@ class Arthas:
             self._token = token
             self._token_expires_at = time.time() + lifetime
             return token
+        if status in TRANSIENT_TOKEN_STATUSES:
+            # Read before the body, which a rate limiter or a failing proxy does
+            # not fill in usefully. None of these says anything about which
+            # audiences this client may ask for, and calling them a refusal
+            # would send the developer after a configuration that is fine.
+            raise CloudExError(
+                "The Developer Portal did not issue a token (HTTP {}); that is a rate limit "
+                "or an outage rather than a refusal, so retry shortly.".format(status))
         if tokens.get("error") == "invalid_grant":
             raise LoginRequired("Developer Portal sign-in expired; run sima-cli cloudex login again")
-        # Everything else at this point is the tenant refusing to issue a token
-        # for this audience at all, which is a deployment fact rather than
-        # anything the developer can fix by signing in again. Name the audience
-        # so the refusal is diagnosable without the response body, which is not
-        # printed here for the reason no backend body is.
+        # What is left is the tenant refusing to issue a token for this audience
+        # at all, which is a deployment fact rather than anything the developer
+        # can fix by signing in again. Name the audience so the refusal is
+        # diagnosable without the response body, which is not printed here for
+        # the reason no backend body is.
         raise CloudExError(AUDIENCE_NOT_AVAILABLE.format(config["audience"]))
 
     def _authenticate(self):

@@ -227,6 +227,16 @@ class Arthas:
         return self.config
 
     @staticmethod
+    def _request_token(config, refresh):
+        """Ask the tenant for an access token for this service's audience."""
+        return _json_request("POST", config["token_url"], data={
+            "grant_type": "refresh_token",
+            "client_id": config["client_id"],
+            "refresh_token": refresh,
+            "audience": config["audience"],
+        })
+
+    @staticmethod
     def _portal_tokens():
         """The portal's stored tokens, or nothing if the file holds no object.
 
@@ -257,12 +267,24 @@ class Arthas:
         if self._token and self._token_expires_at > time.time() + TOKEN_SAFETY_MARGIN_SECONDS:
             return self._token
         refresh = self._portal_refresh_token()
-        status, tokens = _json_request("POST", config["token_url"], data={
-            "grant_type": "refresh_token",
-            "client_id": config["client_id"],
-            "refresh_token": refresh,
-            "audience": config["audience"],
-        })
+        status, tokens = self._request_token(config, refresh)
+        if status != 200 and tokens.get("error") == "invalid_grant":
+            # Most often this is another sima-cli process that rotated the
+            # credential between our read and our request: a rotating tenant
+            # invalidates the token it was handed, and the replacement is
+            # already on disk. Re-read once and use it rather than sending the
+            # developer to a browser for a sign-in that is still perfectly good.
+            # Nothing is locked for this: it is a read, and the conditional
+            # write is what keeps two rotations from overwriting each other.
+            #
+            # The file is the only statement of who is signed in, so if what
+            # changed it was a sign-in as somebody else rather than a rotation,
+            # the developer this connects as is whoever it now names -- the same
+            # answer the browser fallback would reach.
+            rotated = self._portal_tokens().get("refresh_token")
+            if isinstance(rotated, str) and rotated and rotated != refresh:
+                refresh = rotated
+                status, tokens = self._request_token(config, refresh)
         if status == 200:
             # First, before anything here can refuse what came back. A rotating
             # tenant killed the refresh token we just sent the moment it

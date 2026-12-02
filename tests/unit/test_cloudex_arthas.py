@@ -1045,3 +1045,89 @@ def test_a_nested_credential_write_is_not_absorbed_as_a_failed_write(api, monkey
         api.access_token()
 
     assert warnings == []
+
+
+# A credential another process rotated mid-flight ---------------------------
+
+def _invalid_grant():
+    return 403, {"error": "invalid_grant"}
+
+
+def test_a_token_another_process_rotated_is_picked_up_without_a_browser(api, monkeypatch,
+                                                                        portal_tokens):
+    """Two `cloudex connect` processes can read one refresh token and both send
+    it; the second is refused because the first rotated it. The replacement is
+    already on disk, so re-read and use it rather than opening a browser."""
+    attempts = []
+
+    def exchange(_method, _url, **kwargs):
+        sent = kwargs["data"]["refresh_token"]
+        attempts.append(sent)
+        if sent == REFRESH:
+            # The other process has just written its replacement.
+            portal_tokens.write_text(json.dumps({"access_token": "docs-token",
+                                                 "refresh_token": "rotated-by-the-other",
+                                                 "expires_in": 86400}))
+            return _invalid_grant()
+        return 200, {"access_token": ACCESS, "expires_in": 3600}
+
+    monkeypatch.setattr(arthas, "_json_request", exchange)
+    api.on_login_required = Mock(side_effect=AssertionError("asked for a browser sign-in"))
+
+    assert api.access_token() == ACCESS
+    assert attempts == [REFRESH, "rotated-by-the-other"]
+
+
+def test_an_unchanged_credential_is_not_sent_twice(api, monkeypatch, portal_tokens):
+    """Re-sending a token the file still holds would only fail the same way."""
+    request = Mock(return_value=_invalid_grant())
+    monkeypatch.setattr(arthas, "_json_request", request)
+
+    with pytest.raises(LoginRequired, match="sign-in expired"):
+        api.access_token()
+    assert request.call_count == 1
+
+
+def test_the_retry_happens_at_most_once(api, monkeypatch, portal_tokens):
+    """A rotation racing every attempt must not retry for ever.
+
+    The fake refuses a third exchange rather than letting one happen, because a
+    retry written as a loop would spin here for ever and hang this suite instead
+    of failing it.
+    """
+    attempts = []
+
+    def exchange(_method, _url, **kwargs):
+        attempts.append(kwargs["data"]["refresh_token"])
+        assert len(attempts) <= 2, "the exchange retried more than once: {}".format(attempts)
+        portal_tokens.write_text(json.dumps({"refresh_token": "rotated-{}".format(
+            len(attempts)), "expires_in": 86400}))
+        return _invalid_grant()
+
+    monkeypatch.setattr(arthas, "_json_request", exchange)
+
+    with pytest.raises(LoginRequired, match="sign-in expired"):
+        api.access_token()
+    assert attempts == [REFRESH, "rotated-1"]
+
+
+def test_a_logout_mid_flight_is_not_retried_around(api, monkeypatch, portal_tokens):
+    """There is no credential left to retry with, and recreating one would undo
+    the logout the developer asked for."""
+    from sima_cli.auth import auth0
+
+    monkeypatch.setattr(auth0, "load_tokens", lambda: (
+        json.loads(portal_tokens.read_text()) if portal_tokens.exists() else None))
+    attempts = []
+
+    def exchange(_method, _url, **kwargs):
+        attempts.append(kwargs["data"]["refresh_token"])
+        portal_tokens.unlink()
+        return _invalid_grant()
+
+    monkeypatch.setattr(arthas, "_json_request", exchange)
+
+    with pytest.raises(LoginRequired, match="sign-in expired"):
+        api.access_token()
+    assert attempts == [REFRESH]
+    assert not portal_tokens.exists()

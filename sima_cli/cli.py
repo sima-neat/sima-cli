@@ -1,6 +1,7 @@
 import os
 import shutil
 import sys
+from sima_cli.auth.token_lock import remove_token_file
 from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 import click
@@ -273,7 +274,10 @@ def logout_cmd(ctx):
         full_path = os.path.join(sima_cli_dir, filename)
         if os.path.exists(full_path):
             try:
-                os.remove(full_path)
+                if filename == ".tokens.json":
+                    remove_token_file(full_path)
+                else:
+                    os.remove(full_path)
             except Exception as e:
                 click.echo(f"⚠️ Failed to delete {full_path}: {e}", err=True)
 

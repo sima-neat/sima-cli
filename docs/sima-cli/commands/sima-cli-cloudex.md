@@ -22,7 +22,7 @@ None.
 
 ## Subcommands
 
-- [`sima-cli cloudex connect`](./sima-cli-cloudex-connect.md): Connect to an allocated DevKit using a securely supplied key.
+- [`sima-cli cloudex connect`](./sima-cli-cloudex-connect.md): Connect to a DevKit allocated to you; with no options, choose from your own.
 - [`sima-cli cloudex disconnect`](./sima-cli-cloudex-disconnect.md): Disconnect one or all CloudEx sessions.
 - [`sima-cli cloudex list`](./sima-cli-cloudex-list.md): List locally recorded CloudEx connections.
 - [`sima-cli cloudex login`](./sima-cli-cloudex-login.md): Sign in to the Developer Portal, or the internal service with -i.
@@ -43,7 +43,7 @@ Options:
   --help          Show this message and exit.
 
 Commands:
-  connect      Connect to an allocated DevKit using a securely supplied key.
+  connect      Connect to a DevKit allocated to you; with no options,...
   disconnect   Disconnect one or all CloudEx sessions.
   list         List locally recorded CloudEx connections.
   login        Sign in to the Developer Portal, or the internal service...

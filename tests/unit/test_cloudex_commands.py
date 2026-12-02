@@ -65,12 +65,13 @@ def test_internal_help_still_lists_the_neatops_lease_commands(arguments, environ
 
 
 def test_connect_prompts_for_backend_key_without_putting_it_in_argv(monkeypatch):
+    """--key-prompt keeps the hidden prompt; bare connect now lists DevKits (#444)."""
     session = _session("b" * 32, "ll2")
     monkeypatch.setattr(commands, "decode_key", Mock(return_value={"profile": True}))
     connect = Mock(return_value=session)
     monkeypatch.setattr(commands, "connect", connect)
 
-    result = invoke_main(["cloudex", "connect"], input="encoded\n")
+    result = invoke_main(["cloudex", "connect", "--key-prompt"], input="encoded\n")
 
     assert result.exit_code == 0, result.output
     assert "encoded" not in result.output
@@ -93,7 +94,7 @@ def test_connect_decodes_supported_key_from_prompt(monkeypatch, environment):
     connect = Mock(return_value=_session("b" * 32, "ll2"))
     monkeypatch.setattr(commands, "connect", connect)
 
-    result = invoke_main(["cloudex", "connect"], input=encoded + "\n")
+    result = invoke_main(["cloudex", "connect", "--key-prompt"], input=encoded + "\n")
 
     assert result.exit_code == 0, result.output
     assert connect.call_args.args[0] == profile
@@ -113,7 +114,7 @@ def test_connect_verbose_prints_sanitized_connection_stages(monkeypatch):
 
     monkeypatch.setattr(commands, "connect", staged_connect)
 
-    result = invoke_main(["cloudex", "connect", "--verbose"], input="encoded\n")
+    result = invoke_main(["cloudex", "connect", "--key-prompt", "--verbose"], input="encoded\n")
 
     assert result.exit_code == 0, result.output
     assert "joined authenticated signaling session" in result.output

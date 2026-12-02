@@ -111,7 +111,7 @@ def test_signed_api_request_does_not_follow_redirects(api, monkeypatch):
     response = Mock(status_code=200)
     response.json.return_value = {"devices": []}
     request = Mock(return_value=response)
-    monkeypatch.setattr(neatops.requests, "request", request)
+    monkeypatch.setattr(requests, "request", request)
     assert api.call("GET", "/devkits") == {"devices": []}
     assert request.call_args.kwargs["allow_redirects"] is False
     assert request.call_args.kwargs["headers"] == {"Authorization": "Bearer private-access"}
@@ -644,7 +644,8 @@ def test_vulcan_lease_operations_require_internal_and_never_touch_vulcan(monkeyp
     result = CliRunner().invoke(commands.cloudex_group, arguments, env={"SIMA_CLI_INTERNAL": "0"})
     assert result.exit_code != 0
     assert "requires -i" in result.output
-    assert "connect --key-file" in result.output
+    # The refusal points at the external path, which is now bare connect (#444).
+    assert "sima-cli cloudex connect." in result.output
     api.assert_not_called()
     store.assert_not_called()
     authorize.assert_not_called()
@@ -695,7 +696,7 @@ def test_external_cloudex_login_uses_developer_portal_only(monkeypatch):
     monkeypatch.setattr(commands, "NeatOps", vulcan_login)
     result = CliRunner().invoke(commands.cloudex_group, ["login"], env={"SIMA_CLI_INTERNAL": "0"})
     assert result.exit_code == 0, result.output
-    portal_login.assert_called_once_with(loginDocker=False)
+    portal_login.assert_called_once_with(force=False, loginDocker=False)
     vulcan_login.assert_not_called()
     assert "Developer Portal" in result.output
 
@@ -781,7 +782,7 @@ def test_root_external_login_uses_portal_without_internal_initialization(monkeyp
     result = CliRunner().invoke(cli.main, ["cloudex", "login"], env={"SIMA_CLI_INTERNAL": "0"})
     assert result.exit_code == 0, result.output
     initialize.assert_not_called()
-    portal_login.assert_called_once_with(loginDocker=False)
+    portal_login.assert_called_once_with(force=False, loginDocker=False)
     vulcan_api.assert_not_called()
 
 

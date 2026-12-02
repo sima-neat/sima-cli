@@ -8,6 +8,7 @@ import base64
 import contextlib
 import json
 import os
+import re
 import uuid
 import stat
 import sys
@@ -41,6 +42,7 @@ from .client import (
     session_expired,
     stop_local_forwarder,
 )
+from .arthas import Arthas, reported_value
 from .installer import DEFAULT_BRANCH, install_forwarder
 from .neatops import NeatOps
 
@@ -189,6 +191,215 @@ def _read_allocation_profile(key_file=None, key_stdin=False):
     return decode_key(key)
 
 
+# The DevKits a developer already holds, with no key to copy out of a browser.
+#
+# On Arthas these are grants an operator approved and named a board for: the
+# developer asked for a profile and a number of days, so this is a choice among
+# what they hold, never a search for a free board and never a request for one.
+# On Vulcan the equivalent is their own live allocations. Either way the key is
+# fetched into memory, decoded, and handed to the connection; nothing about this
+# path writes to disk.
+NO_DEVKITS_ALLOCATED = "You have no DevKits allocated."
+ASK_IN_PORTAL = (
+    "Ask for one in the SiMa Developer Portal: an operator approves it and names the board, "
+    "and then sima-cli cloudex connect connects to it."
+)
+NO_VULCAN_DEVKITS = NO_DEVKITS_ALLOCATED + " Request one with sima-cli -i cloudex request."
+CHOOSE_WITHOUT_TERMINAL = (
+    "Several DevKits are allocated to you and there is no terminal to choose in. "
+    "Run this in a terminal, or pass a key with sima-cli cloudex connect --key-file FILE."
+)
+# A Vulcan allocation in one of these is over: it is left out of the choice, and
+# waiting for one to become ready would never end.
+TERMINAL_ALLOCATION_STATES = {"released", "releasing", "expired", "failed"}
+
+
+def _instant(value):
+    """Parse a service timestamp into epoch seconds, or None where it is unreadable.
+
+    Arthas renders instants as ISO 8601, UTC with a Z suffix, which
+    datetime.fromisoformat does not accept before Python 3.11. An unreadable
+    instant renders as an unknown expiry rather than failing a connection.
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    text = value.strip()
+    if text[-1:] in ("Z", "z"):
+        text = text[:-1] + "+00:00"
+    for candidate in (text, re.sub(r"\.\d+", "", text, count=1)):
+        try:
+            parsed = datetime.fromisoformat(candidate)
+        except ValueError:
+            continue
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.timestamp()
+    return None
+
+
+def _cell(value, missing="—"):
+    """Render a value a service chose as text, never as Rich markup.
+
+    A profile or a board type is named by an operator, so a name holding square
+    brackets is ordinary rather than hostile -- and an unescaped one either
+    disappears into a style or raises MarkupError out of the command. Anything
+    that is not a string is rendered as its text for the same reason: the row
+    says what the service sent, or says nothing, and never crashes the listing.
+    """
+    if value is None or value == "":
+        return missing
+    return escape(value if isinstance(value, str) else str(value))
+
+
+def _devkit_table(rows):
+    """One row per granted DevKit.
+
+    `hardware_type` and `firmware_version` tell two grants of one profile
+    apart, and both are omitted -- not null -- wherever no board has been named
+    or a board has reported nothing, including on a service that predates them.
+    The short request ID is always shown, so two rows are never identical even
+    with neither field present.
+    """
+    table = Table("#", "DevKit", "Hardware", "Software", "State", "Expires", "ID",
+                  title="DevKits allocated to you", header_style="bold cyan",
+                  border_style="bright_black")
+    for index, row in enumerate(rows, 1):
+        table.add_row(
+            str(index),
+            _cell(row.get("profile_name"), "Unknown"),
+            _cell(row.get("hardware_type")),
+            _cell(reported_value(row.get("firmware_version"))),
+            _cell(row.get("state"), "unknown"),
+            _expiry_text(_instant(row.get("ends_at"))),
+            _short(row.get("id")),
+        )
+    return table
+
+
+def _vulcan_table(rows):
+    table = Table("#", "DevKit", "Allocation", "State", title="DevKits allocated to you",
+                  header_style="bold cyan", border_style="bright_black")
+    for index, (allocation, name) in enumerate(rows, 1):
+        table.add_row(str(index), _cell(name or allocation.get("target_id"), "Unknown"),
+                      _short(allocation.get("session_id")),
+                      _cell(allocation.get("status"), "unknown"))
+    return table
+
+
+def _select_devkit(rows, table):
+    """Choose one of the allocated DevKits, or take the only one there is."""
+    console.print(table)
+    if len(rows) == 1:
+        return rows[0]
+    if not _interactive_session_selection_available():
+        raise CloudExError(CHOOSE_WITHOUT_TERMINAL)
+    return rows[click.prompt("Choose a DevKit", type=click.IntRange(1, len(rows))) - 1]
+
+
+def _report_no_devkits(waiting):
+    """Say plainly that there is nothing to connect to. Not an error."""
+    if waiting:
+        console.print(
+            "No DevKit of yours is ready to connect to yet. {} request{} waiting for an "
+            "operator to approve it; you will be emailed when one is ready.".format(
+                waiting, " is" if waiting == 1 else "s are"),
+            markup=False, soft_wrap=True)
+        return
+    console.print(NO_DEVKITS_ALLOCATED + " " + ASK_IN_PORTAL, markup=False, soft_wrap=True)
+
+
+def _developer_portal_login(force=False):
+    """Sign in to the Developer Portal: the one flow every external path uses.
+
+    `force` skips the two short-circuits that exist for a caller who only wants
+    to be signed in *somehow*: `login_external` returns early when the cached
+    session still validates, and `get_or_refresh_tokens` returns the stored
+    tokens while the access token is inside its lifetime. Neither looks at the
+    refresh token, so neither replaces a dead one.
+    """
+    from sima_cli.auth.devportal import login_external
+
+    if not login_external(force=force, loginDocker=False):
+        raise CloudExError("Developer Portal sign-in was not completed.")
+
+
+def _arthas_login(_api):
+    """Sign in on Arthas's behalf, as the NeatOps callback does for Vulcan.
+
+    The portal sign-in belongs to this installation rather than to one service,
+    so unlike the NeatOps callback this ignores the client that asked for it.
+
+    **Forced, because this is only ever reached when the stored sign-in cannot
+    authorize anything.** The audience exchange asks for a token with the
+    refresh token and nothing else, so it reports `invalid_grant` while the
+    cached access token may still be valid for hours -- after a revocation, or
+    after a rotated token this process failed to persist. An unforced sign-in
+    would see that live access token, declare the developer signed in, change
+    nothing, and leave the exchange to fail a second time on the same dead
+    credential: the automatic sign-in this command promises would never happen.
+    """
+    _developer_portal_login(force=True)
+    console.print("Signed in to the Developer Portal.")
+
+
+def _arthas_warning(message):
+    console.print("[yellow]{}[/yellow]".format(escape(message)), soft_wrap=True)
+
+
+def _arthas_api():
+    return Arthas(on_login_required=_arthas_login, on_warning=_arthas_warning)
+
+
+def _connect_allocated_devkit(verbose=False, attempts=None, transport="auto"):
+    """Bare connect against Arthas: sign in if needed, list, pick, connect."""
+    api = _arthas_api()
+    # Sign-in prints a URL and waits for a browser, so it happens before any
+    # progress display, which would swallow it.
+    api.authenticate()
+    rows, waiting, complete = api.connectable()
+    if not complete:
+        # Said before the empty case, which would otherwise claim the developer
+        # holds nothing when the listing simply did not reach far enough.
+        console.print("[yellow]Showing your most recent DevKits only; older ones were not "
+                      "read. Connect to one of those with --key-file.[/yellow]", soft_wrap=True)
+    if not rows:
+        _report_no_devkits(waiting)
+        return
+    chosen = _select_devkit(rows, _devkit_table(rows))
+    # The key is decoded straight into a connection profile and never stored.
+    profile = decode_key(api.key(chosen.get("id")))
+    _connect_profile(profile, verbose=verbose, attempts=attempts, transport=transport)
+
+
+def _vulcan_grants(api):
+    """The caller's own Vulcan allocations that can still be connected to."""
+    inventory = api.call("GET", "/devkits")
+    names = {(device.get("cluster_id"), device.get("id")): device.get("name")
+             for device in inventory.get("devices", [])}
+    return [
+        (allocation, names.get((allocation.get("cluster_id"), allocation.get("target_id"))))
+        for allocation in inventory.get("allocations", [])
+        if allocation.get("status") not in TERMINAL_ALLOCATION_STATES
+    ]
+
+
+def _connect_allocated_vulcan_devkit(environment, verbose=False, attempts=None, transport="auto"):
+    """Bare connect against Vulcan: choose among the caller's live allocations.
+
+    The same choice as on Arthas, over NeatOps leases. Requesting a device that
+    nobody has leased yet stays sima-cli -i cloudex request.
+    """
+    api = _neatops_api(environment)
+    rows = _vulcan_grants(api)
+    if not rows:
+        console.print(NO_VULCAN_DEVKITS, markup=False, soft_wrap=True)
+        return
+    allocation, _name = _select_devkit(rows, _vulcan_table(rows))
+    profile = _allocation_profile(api, _allocation_id(allocation.get("session_id") or ""))
+    _connect_profile(profile, verbose=verbose, attempts=attempts, transport=transport,
+                     diagnostics_api=api)
+
+
 def _session_table(rows, show_benchmark=False):
     stream_counts = {
         measurement.get("parallel_streams") for _session, _status, measurement in rows
@@ -258,8 +469,8 @@ def _require_vulcan(feature=None):
     if feature is None:
         feature = "sima-cli cloudex " + ctx.info_name if ctx is not None else "This command"
     raise click.ClickException(
-        "{} is internal and requires -i. Request a DevKit in the SiMa Developer Portal, "
-        "then connect with sima-cli cloudex connect --key-file FILE.".format(feature)
+        "{} is internal and requires -i. Ask for a DevKit in the SiMa Developer Portal, "
+        "then connect to it with sima-cli cloudex connect.".format(feature)
     )
 
 
@@ -341,6 +552,11 @@ def cloudex_group(ctx, internal):
     is_flag=True,
     help="Read the allocation key from standard input for automation.",
 )
+@click.option(
+    "--key-prompt",
+    is_flag=True,
+    help="Ask for an allocation key at a hidden prompt instead of listing your DevKits.",
+)
 @click.option("--allocation", help="Connect to an internal allocation ID without copying a key (requires -i).")
 @click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
 @click.option(
@@ -361,10 +577,17 @@ def cloudex_group(ctx, internal):
     is_flag=True,
     help="Print each sanitized connection stage for troubleshooting.",
 )
-def connect_command(key_file, key_stdin, allocation, environment, transport, attempts, verbose):
-    """Connect to an allocated DevKit using a securely supplied key."""
-    if sum(bool(value) for value in (key_file, key_stdin, allocation)) > 1:
-        raise click.UsageError("Use either --key-file or --key-stdin, not both; --allocation must be used alone.")
+def connect_command(key_file, key_stdin, key_prompt, allocation, environment, transport, attempts, verbose):
+    """Connect to a DevKit allocated to you; with no options, choose from your own.
+
+    With no key and no allocation, this signs in to the SiMa Developer Portal if
+    needed, lists the DevKits already allocated to you, and connects to the one
+    you pick. Its key is held in memory only. With -i the same choice is made
+    over your internal Vulcan allocations.
+    """
+    if sum(bool(value) for value in (key_file, key_stdin, key_prompt, allocation)) > 1:
+        raise click.UsageError("Use only one of --key-file, --key-stdin and --key-prompt; "
+                               "--allocation must be used alone.")
     _require_vulcan_environment(environment)
     try:
         if allocation:
@@ -373,8 +596,15 @@ def connect_command(key_file, key_stdin, allocation, environment, transport, att
             profile = _allocation_profile(api, _allocation_id(allocation))
             _connect_profile(profile, verbose=verbose, attempts=attempts, transport=transport, diagnostics_api=api)
             return
-        profile = _read_allocation_profile(key_file, key_stdin)
-        _connect_profile(profile, verbose=verbose, attempts=attempts, transport=transport)
+        if key_file or key_stdin or key_prompt:
+            profile = _read_allocation_profile(key_file, key_stdin)
+            _connect_profile(profile, verbose=verbose, attempts=attempts, transport=transport)
+            return
+        if _internal_cloudex():
+            _connect_allocated_vulcan_devkit(environment, verbose=verbose, attempts=attempts,
+                                             transport=transport)
+            return
+        _connect_allocated_devkit(verbose=verbose, attempts=attempts, transport=transport)
     except CloudExError as exc:
         raise click.ClickException(str(exc)) from exc
 
@@ -1046,7 +1276,7 @@ def _allocation_profile(api, allocation_id, timeout=180):
         while True:
             inventory = api.call("GET", "/devkits")
             allocation = next((a for a in inventory.get("allocations", []) if a["session_id"] == allocation_id), None)
-            if not allocation or allocation.get("status") in {"released", "releasing", "expired", "failed"}:
+            if not allocation or allocation.get("status") in TERMINAL_ALLOCATION_STATES:
                 raise CloudExError("Allocation is unavailable; check sima-cli -i cloudex devices")
             if allocation.get("status") in {"ready", "active"}:
                 profile = api.call("POST", "/devkits/allocations/" + allocation_id + "/profile", {})
@@ -1075,11 +1305,12 @@ def login_command(environment):
     """Sign in to the Developer Portal, or the internal service with -i."""
     _require_vulcan_environment(environment)
     if not _internal_cloudex():
-        from sima_cli.auth.devportal import login_external
-        if not login_external(loginDocker=False):
-            raise click.ClickException("Developer Portal sign-in was not completed.")
+        try:
+            _developer_portal_login()
+        except CloudExError as exc:
+            raise click.ClickException(str(exc)) from exc
         console.print("Signed in to the Developer Portal. "
-                      "Connect to an allocated DevKit with sima-cli cloudex connect --key-file FILE.")
+                      "Connect to a DevKit allocated to you with sima-cli cloudex connect.")
         return
     try:
         _neatops_login(NeatOps(environment))

@@ -14,7 +14,6 @@ sima-cli peripherals list
 
 | Name | Description |
 | --- | --- |
-| `--socket` | Development only: the local socket of the SiMa Sentinel service to read from. (default: /run/simaai-sentinel/api.sock) |
 | `--refresh` | Look for devices again first (after plugging one in). |
 | `--json` | Print JSON instead of text. |
 

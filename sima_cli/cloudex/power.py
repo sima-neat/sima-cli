@@ -47,6 +47,10 @@ DEVICE_RETURN_POLL_SECONDS = 5
 # The allocation-scoped API reports DevKit connectability only by refusing a
 # new ICE session with this error; it is the boot-readiness signal we wait on.
 PREVIOUS_CLEANUP_PENDING_ERROR = "previous ICE session cleanup is pending"
+# Vulcan refuses a new ICE session with this while the allocated DevKit is not
+# connectable (offline, stale or unhealthy report), as it is while rebooting.
+DEVICE_OFFLINE_ERROR = "Allocated device is offline, stale, unhealthy, in maintenance or no longer Development"
+NOT_READY_CONFLICTS = {PREVIOUS_CLEANUP_PENDING_ERROR, DEVICE_OFFLINE_ERROR}
 # What the service answers once an allocation has ended: a released or expired
 # one still authenticates for a day but is refused (409), then is removed (401).
 # Other 401s (a skewed clock, a replayed nonce) are transient and not listed.
@@ -577,12 +581,15 @@ def allocation_ended(error):
 def device_not_ready(error):
     """Whether a failed reconnect means the DevKit has not come back yet.
 
-    `/v1/p2p/ice-sessions` never checks the DevKit before accepting a session.
-    A DevKit that is still booting shows up as a session it never joins, as a
-    session whose DevKit side failed to start (Kerrigan does not wait), or as
-    a previous session's cleanup still waiting on the appliance (seen by the
-    client while reconciling, or by the service refusing a new session).
-    connect() may wrap these in a cleanup error, so follow the cause chain.
+    Used only while waiting for the DevKit after a power cycle; a plain
+    connect still fails on the first of these. A DevKit that is still booting
+    shows up as the service refusing a new ICE session because the DevKit is
+    not connectable yet (its report is offline, stale or unhealthy), as a
+    session it never joins, as a session whose DevKit side failed to start
+    (Kerrigan does not wait), or as a previous session's cleanup still waiting
+    on the appliance (seen by the client while reconciling, or by the service
+    refusing a new session). connect() may wrap these in a cleanup error, so
+    follow the cause chain.
     """
     seen = set()
     while error is not None and id(error) not in seen:
@@ -590,7 +597,7 @@ def device_not_ready(error):
         if isinstance(error, (DeviceNotJoinedError, DeviceStartFailedError, CleanupPendingError)):
             return True
         if (isinstance(error, APIError) and error.status == 409
-                and api_error_message(error) == PREVIOUS_CLEANUP_PENDING_ERROR):
+                and api_error_message(error) in NOT_READY_CONFLICTS):
             return True
         error = error.__cause__
     return False

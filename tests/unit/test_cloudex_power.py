@@ -1066,14 +1066,74 @@ def test_device_that_joined_and_then_failed_is_not_retried(env):
     assert json.loads(env.op_path.read_text())["phase"] == power.RECONNECTING
 
 
-def test_legacy_device_offline_conflict_is_not_a_readiness_signal():
-    offline = APIError(409, json.dumps({"error": "Allocated device is offline, stale, unhealthy, "
-                                                 "in maintenance or no longer Development"}))
-    assert not power.device_not_ready(offline)
+def _device_offline():
+    # Vulcan's ICE-session refusal while the allocated DevKit is not connectable
+    # (sima-neat/vulcan#598, merged into sima-neat/vulcan#586).
+    return APIError(409, json.dumps({"error": "Allocated device is offline, stale, unhealthy, "
+                                              "in maintenance or no longer Development"}))
+
+
+def test_readiness_signals():
+    assert power.device_not_ready(_device_offline())
     assert power.device_not_ready(_not_joined())
     assert power.device_not_ready(CleanupPendingError("remote tunnel cleanup is still pending"))
     assert not power.device_not_ready(DirectHandshakeError("deadline expired"))
+    # Another 409 is not a readiness signal.
+    assert not power.device_not_ready(APIError(409, json.dumps({"error": "Power control is unavailable for this DevKit"})))
+    assert not power.device_not_ready(APIError(409, json.dumps({"error": "an ICE session is already active for this allocation"})))
 
+
+def test_offline_devkit_after_the_cycle_is_waited_out_until_it_connects(env):
+    env.store.write(_record())
+    attempts = _connect_failing_with(env, [_device_offline(), _device_offline(), _device_offline()])
+
+    result = invoke(["--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert len(attempts) == 4
+    assert "power-cycled and CloudEx reconnected" in result.output
+    assert power.PARTIAL_SUCCESS not in result.output.replace("\n", " ")
+
+
+def test_devkit_still_offline_at_the_deadline_is_partial_success(env, monkeypatch):
+    env.store.write(_record())
+    _connect_failing_with(env, [_device_offline() for _ in range(5)])
+    monkeypatch.setattr(power, "DEVICE_RETURN_TIMEOUT_SECONDS", 0)
+
+    result = invoke(["--yes"])
+
+    assert result.exit_code == 1
+    output = result.output.replace("\n", " ")
+    assert power.PARTIAL_SUCCESS in output
+    assert "Allocated device is offline" in output
+    assert json.loads(env.op_path.read_text())["phase"] == power.RECONNECTING
+
+
+def test_offline_refusal_wrapped_in_a_cleanup_error_is_still_waited_out(env):
+    env.store.write(_record())
+    try:
+        try:
+            raise _device_offline()
+        except APIError as inner:
+            raise CloudExError("Connection failed and cleanup is pending: x") from inner
+    except CloudExError as wrapped:
+        attempts = _connect_failing_with(env, [wrapped])
+
+    result = invoke(["--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert len(attempts) == 2
+
+
+def test_other_conflict_after_the_cycle_is_not_retried(env):
+    env.store.write(_record())
+    attempts = _connect_failing_with(env, [APIError(409, json.dumps({"error": "Power control is unavailable for this DevKit"}))])
+
+    result = invoke(["--yes"])
+
+    assert result.exit_code == 1
+    assert len(attempts) == 1
+    assert power.PARTIAL_SUCCESS in result.output.replace("\n", " ")
 
 def test_reconnect_timeout_is_partial_success_and_resumable(env, monkeypatch):
     env.store.write(_record())

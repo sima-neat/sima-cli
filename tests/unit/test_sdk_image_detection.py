@@ -1953,18 +1953,19 @@ table ip6 nm-shared-enx6c1ff720d573 {
                 self.assertEqual(result.exit_code, 0)
                 self.assertTrue(setup_start.call_args.kwargs["no_model_sdk"])
 
-    def test_setup_help_includes_edgematic_studio_flags_and_aliases(self):
+    def test_setup_help_hides_edgematic_studio_flags_and_aliases(self):
         with patch("sima_cli.sdk.commands.check_and_start_docker"):
             result = CliRunner().invoke(sdk, ["setup", "--help"])
 
         self.assertEqual(result.exit_code, 0)
-        self.assertIn("--edgematic-studio", result.output)
-        self.assertIn("--studio", result.output)
-        self.assertIn("--edgematic-studio-port", result.output)
-        self.assertIn("--studio-port", result.output)
-        # Studio is on by default, so the negative form is the one that matters.
-        self.assertIn("--no-edgematic-studio", result.output)
-        self.assertIn("--no-studio", result.output)
+        self.assertNotIn("--edgematic-studio", result.output)
+        self.assertNotIn("--studio", result.output)
+        self.assertNotIn("--edgematic-studio-port", result.output)
+        self.assertNotIn("--studio-port", result.output)
+        self.assertNotIn("--no-edgematic-studio", result.output)
+        self.assertNotIn("--no-studio", result.output)
+
+        self.assertNotIn("Edgematic Studio", result.output)
 
     def test_setup_accepts_edgematic_studio_aliases(self):
         for flag in ("--edgematic-studio", "--studio"):
@@ -3342,7 +3343,7 @@ table ip6 nm-shared-enx6c1ff720d573 {
         self.assertFalse(start_container.call_args.kwargs["install_edgematic_studio"])
         self.assertTrue(start_container.call_args.kwargs["publish_edgematic_studio_port"])
 
-    def test_setup_yes_accepts_edgematic_studio_without_prompting(self):
+    def test_setup_yes_does_not_enable_edgematic_studio(self):
         for noninteractive in (False, True):
             with self.subTest(noninteractive=noninteractive), \
                  patch("sima_cli.sdk.utils.yes_no_prompt") as prompt:
@@ -3350,55 +3351,46 @@ table ip6 nm-shared-enx6c1ff720d573 {
                     yes_to_all=True, noninteractive=noninteractive
                 )
             prompt.assert_not_called()
-            self.assertTrue(start_container.call_args.kwargs["prompt_edgematic_studio"])
+            self.assertFalse(start_container.call_args.kwargs.get("prompt_edgematic_studio", False))
             self.assertTrue(start_container.call_args.kwargs["yes_to_all"])
-            self.assertTrue(start_container.call_args.kwargs["publish_edgematic_studio_port"])
+            self.assertFalse(start_container.call_args.kwargs["publish_edgematic_studio_port"])
 
     def test_setup_skips_edgematic_studio_without_yes_in_noninteractive_mode(self):
         start_container = self._run_setup_for_studio(noninteractive=True)
         self.assertFalse(start_container.call_args.kwargs["install_edgematic_studio"])
         self.assertFalse(start_container.call_args.kwargs["publish_edgematic_studio_port"])
 
-    def test_setup_defers_studio_prompt_until_post_launch_configuration(self):
+    def test_setup_interactive_default_skips_studio_and_its_port(self):
         with patch("sima_cli.sdk.utils.yes_no_prompt") as prompt:
             start_container = self._run_setup_for_studio()
 
         prompt.assert_not_called()
         self.assertFalse(start_container.call_args.kwargs["install_edgematic_studio"])
-        self.assertTrue(start_container.call_args.kwargs["prompt_edgematic_studio"])
-        self.assertTrue(start_container.call_args.kwargs["publish_edgematic_studio_port"])
+        self.assertFalse(start_container.call_args.kwargs.get("prompt_edgematic_studio", False))
+        self.assertFalse(start_container.call_args.kwargs["publish_edgematic_studio_port"])
 
-    def test_studio_confirmation_follows_other_extension_installations(self):
-        for accepted in (False, True):
-            calls = []
-
-            def record(name):
-                return lambda *a, **k: calls.append(name)
-
-            def confirm(*args, **kwargs):
-                calls.append("studio-prompt")
-                return accepted
-
-            with self.subTest(accepted=accepted), \
+    def test_legacy_studio_prompt_does_not_opt_in_even_with_yes(self):
+        for yes_to_all in (False, True):
+            with self.subTest(yes_to_all=yes_to_all), \
                  patch("sima_cli.sdk.utils.check_os", return_value="windows"), \
-                 patch("sima_cli.sdk.utils.platform.machine", return_value="x86_64"), \
                  patch("sima_cli.sdk.utils.run_command"), \
                  patch("sima_cli.sdk.utils._copy_sima_cli_auth_cache_to_container"), \
                  patch("sima_cli.sdk.utils.ensure_sima_cli_installed"), \
-                 patch("sima_cli.sdk.utils.ensure_model_sdk_extension_installed", side_effect=record("model")), \
+                 patch("sima_cli.sdk.utils.ensure_model_sdk_extension_installed"), \
                  patch("sima_cli.sdk.utils._sync_codex_skills"), \
                  patch("sima_cli.sdk.utils.install_neat_playbooks"), \
-                 patch("sima_cli.sdk.utils.ensure_codex_vscode_extension_installed", side_effect=record("editor")), \
-                 patch("sima_cli.sdk.utils.yes_no_prompt", side_effect=confirm) as prompt, \
-                 patch("sima_cli.sdk.utils.ensure_edgematic_studio_installed", return_value=True) as studio:
+                 patch("sima_cli.sdk.utils.ensure_codex_vscode_extension_installed"), \
+                 patch("sima_cli.sdk.utils.yes_no_prompt") as prompt, \
+                 patch("sima_cli.sdk.utils.ensure_edgematic_studio_installed") as studio:
                 from sima_cli.sdk.utils import configure_container
 
-                installed = configure_container("container", prompt_edgematic_studio=True)
+                installed = configure_container(
+                    "container", prompt_edgematic_studio=True, yes_to_all=yes_to_all
+                )
 
-            self.assertEqual(calls, ["model", "editor", "studio-prompt"])
-            prompt.assert_called_once_with("Install the Edgematic Studio extension now?", default_yes=False)
-            self.assertEqual(studio.call_count, int(accepted))
-            self.assertEqual(installed, accepted)
+            prompt.assert_not_called()
+            studio.assert_not_called()
+            self.assertFalse(installed)
 
     def test_edgematic_studio_choice_defaults_to_off_without_a_terminal(self):
         with patch("sima_cli.sdk.utils.platform.machine", return_value="x86_64"), \
@@ -3410,35 +3402,28 @@ table ip6 nm-shared-enx6c1ff720d573 {
 
         prompt.assert_not_called()
 
-    def test_edgematic_studio_choice_prompts_with_default_no(self):
-        with patch("sima_cli.sdk.utils.platform.machine", return_value="x86_64"), \
-             patch("sima_cli.sdk.utils.yes_no_prompt", return_value=False) as prompt:
-            self.assertEqual(resolve_edgematic_studio_choice(), (False, False))
+    def test_edgematic_studio_choice_requires_explicit_opt_in(self):
+        for interactive in (False, True):
+            for auto_install in (False, True):
+                with self.subTest(interactive=interactive, auto_install=auto_install), \
+                     patch("sima_cli.sdk.utils.yes_no_prompt") as prompt, \
+                     patch("sima_cli.sdk.utils.console.print") as display, \
+                     patch("builtins.print") as printed:
+                    self.assertEqual(
+                        resolve_edgematic_studio_choice(
+                            interactive=interactive, auto_install=auto_install
+                        ),
+                        (False, False),
+                    )
+                prompt.assert_not_called()
+                display.assert_not_called()
+                printed.assert_not_called()
 
-        self.assertFalse(prompt.call_args.kwargs["default_yes"])
-
-        with patch("sima_cli.sdk.utils.platform.machine", return_value="x86_64"), \
-             patch("sima_cli.sdk.utils.yes_no_prompt", return_value=True):
-            # A yes has to settle the port too — port maps are fixed at create.
-            self.assertEqual(resolve_edgematic_studio_choice(), (True, True))
-
-    def test_edgematic_studio_auto_accept_still_explains_product(self):
-        with patch("sima_cli.sdk.utils.platform.machine", return_value="x86_64"), \
-             patch("sima_cli.sdk.utils.console.print") as display, \
-             patch("sima_cli.sdk.utils.yes_no_prompt") as prompt:
-            self.assertEqual(
-                resolve_edgematic_studio_choice(auto_install=True, interactive=False),
-                (True, True),
-            )
-        prompt.assert_not_called()
-        panel = display.call_args.args[0]
-        self.assertIn("browser-based development environment", panel.renderable)
-        self.assertIn("-y", panel.renderable)
 
     def test_setup_unsupported_studio_architecture_skips_prompt_and_port(self):
         with patch("sima_cli.sdk.install._edgematic_studio_arch", return_value=""):
             start_container = self._run_setup_for_studio(yes_to_all=True)
-        self.assertFalse(start_container.call_args.kwargs["prompt_edgematic_studio"])
+        self.assertFalse(start_container.call_args.kwargs.get("prompt_edgematic_studio", False))
         self.assertFalse(start_container.call_args.kwargs["install_edgematic_studio"])
         self.assertFalse(start_container.call_args.kwargs["publish_edgematic_studio_port"])
 
@@ -4315,20 +4300,21 @@ table ip6 nm-shared-enx6c1ff720d573 {
             capture_output=True,
             check=False,
         )
-        install_script = run_command.call_args_list[1].args[0][-1]
+        install_script = run_command.call_args_list[-1].args[0][-1]
+        prepare_script = run_command.call_args_list[-2].args[0][-1]
         self.assertIn("export HOME=/home/docker", install_script)
         self.assertIn("export SIMA_CLI_AUTO_ACCEPT_UPDATE=1", install_script)
         self.assertIn("export PATH=\"$HOME/.sima-cli/.venv/bin:$HOME/.local/bin:$PATH\"", install_script)
         self.assertIn("SIMA_CLI_BIN=\"$HOME/.sima-cli/.venv/bin/sima-cli\"", install_script)
-        self.assertIn("/etc/sudoers.d/sima-cli-user", install_script)
-        self.assertIn("'docker ALL=(ALL:ALL) NOPASSWD:ALL'", install_script)
-        self.assertIn("su -s /bin/bash docker -c 'sudo -n true'", install_script)
-        self.assertIn("trap cleanup_model_sdk_install EXIT", install_script)
-        self.assertLess(install_script.index("/etc/sudoers.d/sima-cli-user"), install_script.index("su -s /bin/bash docker -c"))
-        self.assertLess(install_script.index("sudo -n true"), install_script.index("\"$SIMA_CLI_BIN\" install -v 2.0.0 tools/model-compiler/amd64"))
-        self.assertLess(install_script.index("trap cleanup_model_sdk_install EXIT"), install_script.index("su -s /bin/bash docker -c"))
-        self.assertIn("chown -R docker:docker \"$HOME/extension-installation\" \"$HOME/.sima-cli\" 2>/dev/null || true", install_script)
-        self.assertIn("su -s /bin/bash docker -c", install_script)
+        self.assertIn("/etc/sudoers.d/sima-cli-user", prepare_script)
+        self.assertIn("'docker ALL=(ALL:ALL) NOPASSWD:ALL'", prepare_script)
+        self.assertIn("sudo -n true", install_script)
+        self.assertLess(install_script.index("sudo -n true"), install_script.index('"$SIMA_CLI_BIN" install'))
+        for command in run_command.call_args_list:
+            script = command.args[0][-1]
+            self.assertNotIn("chown", script)
+            self.assertNotIn("trap ", script)
+            self.assertNotIn("su -s", script)
         self.assertIn("\"$SIMA_CLI_BIN\" install -v 2.0.0 tools/model-compiler/amd64", install_script)
         self.assertNotIn("libllvm", install_script)
         self.assertEqual(run_command.call_args_list, [
@@ -4353,6 +4339,10 @@ table ip6 nm-shared-enx6c1ff720d573 {
                 "-lc",
                 unittest.mock.ANY,
             ]),
+            unittest.mock.call([
+                "docker", "exec", "-u", "docker", "container", "bash", "-lc",
+                unittest.mock.ANY,
+            ]),
         ])
 
     def test_model_sdk_extension_installs_aarch64_for_2_1_1(self):
@@ -4372,7 +4362,7 @@ table ip6 nm-shared-enx6c1ff720d573 {
                 "docker",
                 "exec",
                 "-u",
-                "root",
+                "docker",
                 "container",
                 "bash",
                 "-lc",
@@ -4384,7 +4374,7 @@ table ip6 nm-shared-enx6c1ff720d573 {
             run_command.call_args_list[-1].args[0][-1],
         )
         self.assertIn(
-            "su -s /bin/bash docker -c",
+            "sudo -n true",
             run_command.call_args_list[-1].args[0][-1],
         )
 
@@ -4400,7 +4390,7 @@ table ip6 nm-shared-enx6c1ff720d573 {
             ensure_model_sdk_extension_installed("container", "docker")
 
         install_script = run_command.call_args_list[-1].args[0][-1]
-        self.assertEqual(run_command.call_count, 1)
+        self.assertEqual(run_command.call_count, 2)
         self.assertIn(
             '"$SIMA_CLI_BIN" neat install model-compiler/amd64@v2.1.3.1',
             install_script,
@@ -4430,7 +4420,7 @@ table ip6 nm-shared-enx6c1ff720d573 {
             ensure_model_sdk_extension_installed("container", "docker", auto_install=True)
 
         prompt.assert_not_called()
-        self.assertEqual(run_command.call_count, 1)
+        self.assertEqual(run_command.call_count, 2)
 
     def test_edgematic_studio_choice_honours_the_skip_option(self):
         with patch("sima_cli.sdk.utils.platform.machine", return_value="x86_64"):

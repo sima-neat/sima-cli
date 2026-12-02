@@ -184,8 +184,42 @@ def test_request_selects_device_allocates_then_connects(command_api, monkeypatch
     command_api.call.assert_any_call("POST", "/devkits/allocations", {"request_id": AID,
         "cluster_id": "appliance-id", "target_id": "device-id", "duration_seconds": 14400})
     profile.assert_called_once_with(command_api, AID)
-    connect.assert_called_once_with(PROFILE, verbose=False, diagnostics_api=command_api)
+    connect.assert_called_once_with(PROFILE, verbose=False, diagnostics_api=command_api, announce_authorization=False)
     assert "allocation_secret" not in result.output
+
+
+def test_request_announces_tunnel_authorization_once_before_the_first_sudo_prompt(command_api, monkeypatch):
+    monkeypatch.setattr(commands.uuid, "uuid4", lambda: Mock(hex=AID))
+    monkeypatch.setattr(commands, "_allocation_profile", lambda *a: PROFILE)
+    monkeypatch.setattr(commands, "_store", Mock())
+    monkeypatch.setattr(commands, "connect", Mock(return_value={
+        "session_id": "b" * 32, "device": "ll2", "target": "10.252.1.2", "ice_path": "direct",
+    }))
+    events = []
+    print_line = commands.console.print
+
+    def record_print(*args, **kwargs):
+        if args and "Authorizing encrypted tunnel access" in str(args[0]):
+            events.append("announce")
+        print_line(*args, **kwargs)
+
+    monkeypatch.setattr(commands.console, "print", record_print)
+    commands._authorize_supported_host.side_effect = lambda: events.append("sudo")
+    api_call = command_api.call.side_effect
+
+    def record_call(method, path, data=None):
+        if method == "POST":
+            events.append("reserve")
+        return api_call(method, path, data)
+
+    command_api.call.side_effect = record_call
+
+    result = CliRunner().invoke(commands.cloudex_group, ["-i", "request", "--device", "device-id"])
+
+    assert result.exit_code == 0, result.output
+    # The second check only renews sudo's cache before the forwarder starts.
+    assert events == ["announce", "sudo", "reserve", "sudo"]
+    assert result.output.count("Authorizing encrypted tunnel access") == 1
 
 
 def test_request_rejects_duration_before_allocating(command_api):
@@ -597,11 +631,10 @@ def test_command_api_enables_automatic_browser_login(monkeypatch):
 
 
 @pytest.mark.parametrize("arguments", [
-    ["request"], ["devices"], ["connect", "--allocation", AID],
-    ["connect", "--key-stdin"], ["update"], ["list"], ["disconnect"], ["release", AID],
+    ["request"], ["devices"], ["connect", "--allocation", AID], ["release", AID],
     ["request", "--environment", "production"], ["devices", "--environment", "staging"],
 ])
-def test_external_cloudex_operations_never_touch_vulcan(monkeypatch, arguments):
+def test_vulcan_lease_operations_require_internal_and_never_touch_vulcan(monkeypatch, arguments):
     api = Mock(side_effect=AssertionError("External command reached Vulcan"))
     store = Mock(side_effect=AssertionError("External command accessed internal sessions"))
     authorize = Mock(side_effect=AssertionError("External command requested administrator access"))
@@ -610,10 +643,49 @@ def test_external_cloudex_operations_never_touch_vulcan(monkeypatch, arguments):
     monkeypatch.setattr(commands, "_authorize_supported_host", authorize)
     result = CliRunner().invoke(commands.cloudex_group, arguments, env={"SIMA_CLI_INTERNAL": "0"})
     assert result.exit_code != 0
-    assert "CloudEx is not available on Arthas yet" in result.output
+    assert "requires -i" in result.output
+    assert "connect --key-file" in result.output
     api.assert_not_called()
     store.assert_not_called()
     authorize.assert_not_called()
+
+
+@pytest.mark.parametrize("arguments", [
+    ["connect", "--key-stdin"], ["update"], ["list"], ["disconnect"],
+])
+def test_key_based_operations_run_without_internal_and_never_touch_vulcan(monkeypatch, arguments):
+    """Arthas carries the key-based flow, so these must not ask for -i (#443)."""
+    api = Mock(side_effect=AssertionError("External command reached Vulcan"))
+    monkeypatch.setattr(commands, "NeatOps", api)
+    monkeypatch.setattr(commands, "_store", Mock(return_value=Mock(list=Mock(return_value=[]))))
+    monkeypatch.setattr(commands, "_authorize_supported_host", Mock())
+    monkeypatch.setattr(commands, "decode_key", Mock(return_value={"profile": True}))
+    monkeypatch.setattr(commands, "connect", Mock(return_value={
+        "session_id": "b" * 32, "device": "ll2", "target": "10.252.1.2", "ice_path": "relay",
+    }))
+    monkeypatch.setattr(commands, "install_forwarder", Mock(return_value={
+        "branch": "main", "version": "1.2.3", "path": "/tmp/forwarder",
+    }))
+    result = CliRunner().invoke(
+        commands.cloudex_group, arguments, input="key\n", env={"SIMA_CLI_INTERNAL": "0"}
+    )
+    assert result.exit_code == 0, result.output
+    assert "requires -i" not in result.output
+    api.assert_not_called()
+
+
+@pytest.mark.parametrize("arguments", [
+    ["connect", "--environment", "staging"], ["login", "--environment", "staging"],
+    ["logout", "--environment", "staging"],
+])
+def test_external_commands_cannot_select_a_vulcan_environment(monkeypatch, arguments):
+    api = Mock(side_effect=AssertionError("External command reached Vulcan"))
+    monkeypatch.setattr(commands, "NeatOps", api)
+    monkeypatch.setattr(commands, "connect", Mock(side_effect=AssertionError("Unexpected connection")))
+    result = CliRunner().invoke(commands.cloudex_group, arguments, env={"SIMA_CLI_INTERNAL": "0"})
+    assert result.exit_code != 0
+    assert "requires -i" in result.output
+    api.assert_not_called()
 
 
 def test_external_cloudex_login_uses_developer_portal_only(monkeypatch):

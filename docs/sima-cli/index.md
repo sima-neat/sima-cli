@@ -105,6 +105,7 @@ pip install sima-cli
 | --- | --- |
 | [`sima-cli appzoo`](commands/sima-cli-appzoo.md) | Access sample apps from the App Zoo. |
 | [`sima-cli bootimg`](commands/sima-cli-bootimg.md) | Prepare a bootable image for the SiMa DevKit. |
+| [`sima-cli cloudex`](commands/sima-cli-cloudex.md) | Connect to a DevKit allocated to you over an encrypted tunnel. |
 | [`sima-cli device`](commands/sima-cli-device.md) | Discover nearby SiMa.ai devices on the local network. |
 | [`sima-cli download`](commands/sima-cli-download.md) | Download a file or a whole folder from a given URL. |
 | [`sima-cli install`](commands/sima-cli-install.md) | Install SiMa packages. |
@@ -115,7 +116,7 @@ pip install sima-cli
 | [`sima-cli modelzoo`](commands/sima-cli-modelzoo.md) | Access models from the Model Zoo. |
 | [`sima-cli neat`](commands/sima-cli-neat.md) | Discover, download, and install Neat build artifacts. |
 | [`sima-cli network`](commands/sima-cli-network.md) | Setup Network IP address on the DevKit |
-| [`sima-cli nvme`](commands/sima-cli-nvme.md) | Perform NVMe operations on the Modalix DevKit. |
+| [`sima-cli nvme`](commands/sima-cli-nvme.md) | Perform NVMe operations on Modalix SoM and DVT DevKits with NVMe storage. |
 | [`sima-cli packages`](commands/sima-cli-packages.md) | Manage sima-cli package registry (list, inspect, clean, etc.) |
 | [`sima-cli peripherals`](commands/sima-cli-peripherals.md) | Show the cameras and microphones plugged into this DevKit. |
 | [`sima-cli playbooks`](commands/sima-cli-playbooks.md) | Install and manage playbooks (Codex/Claude). |
@@ -130,6 +131,7 @@ pip install sima-cli
 - [`sima-cli`](commands/sima-cli.md)
 - [`sima-cli appzoo`](commands/sima-cli-appzoo.md)
 - [`sima-cli bootimg`](commands/sima-cli-bootimg.md)
+- [`sima-cli cloudex`](commands/sima-cli-cloudex.md)
 - [`sima-cli device`](commands/sima-cli-device.md)
 - [`sima-cli download`](commands/sima-cli-download.md)
 - [`sima-cli install`](commands/sima-cli-install.md)
@@ -153,6 +155,13 @@ pip install sima-cli
 - [`sima-cli appzoo describe`](commands/sima-cli-appzoo-describe.md)
 - [`sima-cli appzoo get`](commands/sima-cli-appzoo-get.md)
 - [`sima-cli appzoo list`](commands/sima-cli-appzoo-list.md)
+- [`sima-cli cloudex connect`](commands/sima-cli-cloudex-connect.md)
+- [`sima-cli cloudex disconnect`](commands/sima-cli-cloudex-disconnect.md)
+- [`sima-cli cloudex list`](commands/sima-cli-cloudex-list.md)
+- [`sima-cli cloudex login`](commands/sima-cli-cloudex-login.md)
+- [`sima-cli cloudex logout`](commands/sima-cli-cloudex-logout.md)
+- [`sima-cli cloudex power-cycle`](commands/sima-cli-cloudex-power-cycle.md)
+- [`sima-cli cloudex update`](commands/sima-cli-cloudex-update.md)
 - [`sima-cli device discover`](commands/sima-cli-device-discover.md)
 - [`sima-cli mla meminfo`](commands/sima-cli-mla-meminfo.md)
 - [`sima-cli models branches`](commands/sima-cli-models-branches.md)

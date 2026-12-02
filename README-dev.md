@@ -181,8 +181,16 @@ atomic publication continue to protect downloaded artifacts.
 
 CloudEx separates external Arthas access from internal Vulcan access. Without
 `-i`, `cloudex login` uses the Developer Portal, and `cloudex logout` clears only
-Developer Portal credentials. External CloudEx device operations report that
-Arthas support is not available yet; they never use Vulcan credentials or sessions.
+Developer Portal credentials. The key-based commands work without `-i` and never
+use Vulcan credentials or sessions: `connect` with a key file, a key on standard
+input or a hidden prompt, plus `list`, `disconnect`, `update` and `power-cycle`.
+The NeatOps lease commands (`devices`, `request`, `release`) refuse without
+`-i` and are hidden from help and from the generated public command reference,
+which `sima-cli -i cloudex --help` lists again under "Internal NeatOps
+commands". `connect --allocation`, a non-production `--environment` and `update
+--branch` refuse without `-i` too; the reference marks each of them as internal
+rather than hiding it, because the generator lists a command's options whether
+or not they are hidden.
 
 Use `sima-cli -i cloudex ...` (or `sima-cli cloudex -i ...`) for internal Vulcan
 production. `SIMA_CLI_INTERNAL=1` also selects internal access. Internal commands
@@ -216,6 +224,24 @@ ID is printed for inspection, reconnection, or release. A failed or ambiguous
 request is never automatically retried with a new allocation ID. Disconnecting
 a tunnel and logging out retain the device lease; `release` ends it and starts
 server-side cleanup. Existing allocation-key connection commands still work.
+
+The tunnel keeps running after `request` or `connect` returns, until
+`cloudex disconnect` or the end of the lease. It does not depend on the shell
+that started it, so it also works when `request` or `connect` is the only
+command of a terminal session, as in the PowerShell example below.
+
+On Windows, run CloudEx in WSL; the forwarder is packaged for Linux and macOS
+only. The tunnel's interface and route are created inside WSL, not in Windows,
+so run SSH in WSL as well. From PowerShell, for example:
+
+```powershell
+wsl -e bash -lc 'sima-cli -i cloudex request'
+wsl ssh sima@DEVKIT_ADDRESS
+```
+
+While the tunnel is up, it keeps the WSL distribution running even with no WSL
+window open (checked on WSL 2.7.10). Once the tunnel ends, WSL can stop the
+distribution as usual.
 
 The paired Vulcan change publishes `/cli-config.json` and registers the exact
 loopback callback on both dashboard OAuth clients. Deploy that change before

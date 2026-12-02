@@ -48,7 +48,9 @@ DEVICE_RETURN_POLL_SECONDS = 5
 # new ICE session with this error; it is the boot-readiness signal we wait on.
 PREVIOUS_CLEANUP_PENDING_ERROR = "previous ICE session cleanup is pending"
 # Vulcan refuses a new ICE session with this while the allocated DevKit is not
-# connectable (offline, stale or unhealthy report), as it is while rebooting.
+# connectable, as it is while rebooting. The same text covers maintenance and a
+# DevKit no longer in Development, which the client cannot tell apart, so those
+# are waited out too and end as partial success at the deadline.
 DEVICE_OFFLINE_ERROR = "Allocated device is offline, stale, unhealthy, in maintenance or no longer Development"
 NOT_READY_CONFLICTS = {PREVIOUS_CLEANUP_PENDING_ERROR, DEVICE_OFFLINE_ERROR}
 # What the service answers once an allocation has ended: a released or expired
@@ -584,7 +586,7 @@ def device_not_ready(error):
     Used only while waiting for the DevKit after a power cycle; a plain
     connect still fails on the first of these. A DevKit that is still booting
     shows up as the service refusing a new ICE session because the DevKit is
-    not connectable yet (its report is offline, stale or unhealthy), as a
+    not connectable yet (DEVICE_OFFLINE_ERROR), as a
     session it never joins, as a session whose DevKit side failed to start
     (Kerrigan does not wait), or as a previous session's cleanup still waiting
     on the appliance (seen by the client while reconciling, or by the service

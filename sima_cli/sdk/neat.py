@@ -41,6 +41,11 @@ EDGEMATIC_STUDIO_CONTAINER_PORT = 8088
 EDGEMATIC_STUDIO_TERMINAL_PORT_RANGE = "8761-8770"
 CODE_UI_SECRET_BYTES = 32
 CODE_UI_CREDENTIAL_CACHE_FILE = "sdk-code-ui-tokens.json"
+INSIGHT_BROWSER_ICE_ADDRESS_FILE = "browser-ice-address"
+# The address sima-cli last wrote, to tell its own value from one set by hand.
+GENERATED_BROWSER_ICE_ADDRESS_FILE = ".browser-ice-address.sima-cli"
+SYS_CLASS_NET = Path("/sys/class/net")
+WSLINFO = "/bin/wslinfo"
 console = Console()
 
 
@@ -54,6 +59,7 @@ class NeatRunConfig:
     cert_file_host_path: str
     key_file_host_path: str
     webrtc_host_ip: str = ""
+    browser_ice_address: str = ""
     code_ui_token: str = ""
     code_server_without_password: bool = False
     code_ui_supported: bool = True
@@ -753,6 +759,158 @@ def _write_insight_url_routing(config_dir: Path) -> None:
     (config_dir / "url-routing").write_text("direct\n", encoding="utf-8")
 
 
+def _wsl_networking_mode() -> str:
+    """Return WSL's networking mode as wslinfo reports it ("nat", "mirrored", ...), or "" if unknown."""
+    try:
+        result = subprocess.run(
+            [WSLINFO, "--networking-mode"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except FileNotFoundError:
+        # WSL init links wslinfo at every boot since WSL 2.0.4, and stable WSL
+        # releases before it offer only NAT networking.
+        return "nat"
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if result.returncode != 0:
+        return ""
+    return (result.stdout or "").strip().lower()
+
+
+def _network_adapter_ipv4s() -> List[str]:
+    """Usable IPv4s on interfaces backed by a network device, in interface order.
+
+    In WSL2 these are the Hyper-V adapters (hv_netvsc). VPN and tunnel
+    interfaces (CloudEx WireGuard, Tailscale, OpenVPN), Docker bridges and veth
+    pairs are virtual and have no device link, whatever they are named.
+    """
+    try:
+        import psutil
+    except Exception:
+        return []
+
+    adapters = []
+    for iface, addrs in psutil.net_if_addrs().items():
+        sys_iface = SYS_CLASS_NET / iface
+        if not (sys_iface / "device").exists():
+            continue
+        try:
+            ifindex = int((sys_iface / "ifindex").read_text().strip())
+        except (OSError, ValueError):
+            continue
+        for addr in addrs:
+            if addr.family == socket.AF_INET and _is_usable_ipv4(addr.address):
+                adapters.append((ifindex, addr.address))
+    return [address for _ifindex, address in sorted(adapters)]
+
+
+def _wsl_windows_reachable_ipv4() -> str:
+    """Return the IPv4 a Windows browser reaches this WSL2 distro at in NAT mode, or "".
+
+    In NAT mode WSL2 forwards only TCP from Windows localhost into the distro,
+    so a Windows browser can send WebRTC UDP to Docker-published ports only at
+    the address of the distro's network adapter (eth0). A CloudEx or VPN tunnel
+    address, which DevKit setup may choose as CONTAINER_HOST_IP, is routable
+    inside the distro but not from Windows, even when the tunnel owns the
+    default route, so only adapter addresses are considered.
+
+    Any other mode returns "". In mirrored mode the adapters carry the Windows
+    host's own addresses, which reach the distro only with hostAddressLoopback
+    enabled (off by default), while 127.0.0.1 always does.
+    """
+    if not _is_wsl() or _wsl_networking_mode() != "nat":
+        return ""
+    adapter_ips = _network_adapter_ipv4s()
+    return adapter_ips[0] if adapter_ips else ""
+
+
+def _docker_engine_runs_in_this_distro() -> bool:
+    """Return True when `docker info` reports an engine other than Docker Desktop.
+
+    Docker Desktop runs its engine in its own WSL backend and publishes ports on
+    the Windows side, so they may have no listener at this distro's adapter
+    address. Anything not confirmed as a local engine counts as False.
+    """
+    try:
+        result = subprocess.run(
+            ["docker", "info", "--format", "{{.OperatingSystem}}"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    operating_system = (result.stdout or "").strip()
+    return result.returncode == 0 and bool(operating_system) and "docker desktop" not in operating_system.lower()
+
+
+def write_insight_browser_ice_address(config_dir: Path) -> str:
+    """On WSL2 in NAT mode, point Insight's browser WebRTC candidates at the Windows-reachable address.
+
+    Insight reads browser-ice-address at startup and advertises it to browsers
+    (Video Viewer and webcam publishing) instead of CONTAINER_HOST_IP, which
+    stays the DevKit-facing address. The WSL2 address can change when WSL
+    restarts, so this runs before every container start, not only at create.
+    Only an engine running inside the distro publishes ports on that address.
+
+    Anywhere else nothing is written, and an address this function wrote
+    earlier is removed, so a switch to mirrored mode or Docker Desktop returns
+    Insight to its default. A value someone has changed since is kept.
+    Returns the address written, or "" when nothing was written.
+    """
+    path = config_dir / INSIGHT_BROWSER_ICE_ADDRESS_FILE
+    record = config_dir / GENERATED_BROWSER_ICE_ADDRESS_FILE
+    address = _wsl_windows_reachable_ipv4()
+    if not address or not _docker_engine_runs_in_this_distro():
+        _remove_generated_browser_ice_address(path, record)
+        return ""
+    config_dir.mkdir(parents=True, exist_ok=True)
+    # Record the address before writing it, together with the generated address
+    # it replaces, so a failed or interrupted write leaves no generated address
+    # unrecorded. The record never holds more than these two.
+    owned = {address}
+    current = _read_stripped(path)
+    if current in _generated_browser_ice_addresses(record):
+        owned.add(current)
+    _replace_file(record, "".join(f"{owned_address}\n" for owned_address in sorted(owned)))
+    _replace_file(path, f"{address}\n")
+    return address
+
+
+def _read_stripped(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return ""
+
+
+def _generated_browser_ice_addresses(record: Path) -> List[str]:
+    try:
+        return record.read_text(encoding="utf-8").split()
+    except FileNotFoundError:
+        return []
+
+
+def _replace_file(path: Path, content: str) -> None:
+    """Replace path atomically: Insight must never see browser-ice-address half-written."""
+    staged = path.with_name(f".{path.name.lstrip('.')}.tmp")
+    staged.write_text(content, encoding="utf-8")
+    staged.replace(path)
+
+
+def _remove_generated_browser_ice_address(path: Path, record: Path) -> None:
+    """Remove a browser ICE address sima-cli wrote, unless it was changed since."""
+    if not record.exists():
+        return
+    if _read_stripped(path) in _generated_browser_ice_addresses(record):
+        path.unlink()
+    record.unlink()
+
+
 def _generate_code_ui_token() -> str:
     # OpenVSCode images pass the token as `--connection-token "<token>"` and read a value that
     # starts with "-" as an option: the server then rejects the token or prints usage and exits.
@@ -912,6 +1070,7 @@ def prepare_neat_container_run(
             code_ui_url = f"https://localhost:{int(code_ui_https['host'])}"
     port_map_path = _write_port_map(config_dir, port_map)
     _write_insight_url_routing(config_dir)
+    browser_ice_address = write_insight_browser_ice_address(config_dir)
     return NeatRunConfig(
         port_map=port_map,
         port_args=port_args,
@@ -921,6 +1080,7 @@ def prepare_neat_container_run(
         cert_file_host_path=str(cert_file),
         key_file_host_path=str(key_file),
         webrtc_host_ip=webrtc_host_ip,
+        browser_ice_address=browser_ice_address,
         code_ui_token=code_ui_token,
         code_ui_container_name=container_name,
         code_ui_base_url=code_ui_url if isinstance(code_ui, dict) else "",
@@ -1134,6 +1294,8 @@ def print_neat_setup_summary(config: NeatRunConfig) -> None:
         )
     if config.webrtc_host_ip:
         rows.append(("iceHost", config.webrtc_host_ip))
+    if config.browser_ice_address:
+        rows.append(("browserIceHost", config.browser_ice_address))
     if config.port_map_host_path:
         rows.append(("config", config.port_map_host_path))
     if config.cert_host_dir:

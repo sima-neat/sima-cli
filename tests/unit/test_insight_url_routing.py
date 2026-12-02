@@ -10,7 +10,8 @@ from sima_cli.sdk.neat import prepare_neat_container_run
 def prepare(workspace, **kwargs):
     with patch("sima_cli.sdk.neat._is_port_available", return_value=True), \
          patch("sima_cli.sdk.neat._ensure_certificates", return_value=(workspace / "cert.pem", workspace / "key.pem")), \
-         patch("sima_cli.sdk.neat._detect_webrtc_host_ip", return_value="192.0.2.10"):
+         patch("sima_cli.sdk.neat._detect_webrtc_host_ip", return_value="192.0.2.10"), \
+         patch("sima_cli.sdk.neat._is_wsl", return_value=False):
         return prepare_neat_container_run(str(workspace), "sdk-latest", **kwargs)
 
 

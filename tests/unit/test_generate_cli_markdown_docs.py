@@ -106,3 +106,15 @@ def test_models_reference_is_generated_without_exposing_hidden_commands(tmp_path
     assert "sima-cli models --stg branches --json" in page
     assert "\b" not in page
     assert main.commands["models"].hidden
+
+
+def test_setup_reference_hides_studio_options_and_description():
+    from sima_cli.sdk.commands import setup
+
+    doc = docs_generator.CommandDoc(["sima-cli", "sdk", "setup"], setup, None)
+    page = docs_generator.render_command_page(doc, {doc.full_name: doc})
+
+    assert "--edgematic-studio" not in page
+    assert "--studio" not in page
+    assert "Edgematic Studio" not in page
+    assert "--no-model-compiler" in page

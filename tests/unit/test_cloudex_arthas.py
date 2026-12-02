@@ -1021,3 +1021,27 @@ def test_exchange_does_not_overwrite_a_session_changed_while_pending(
         assert json.loads(portal_tokens.read_text()) == newer
     else:
         assert json.loads(portal_tokens.read_text())["refresh_token"] == newer["refresh_token"]
+
+
+def test_a_nested_credential_write_is_not_absorbed_as_a_failed_write(api, monkeypatch,
+                                                                     portal_tokens):
+    """This path files OSError, ValueError and TypeError as a write that did not
+    happen, warns and carries on -- right for a full disk, wrong for a
+    programming mistake, which must not be able to reach a release quietly."""
+    from sima_cli.auth import auth0
+    from sima_cli.auth.token_lock import NestedCredentialWrite, token_file_lock
+
+    _rotating(monkeypatch)
+
+    def writer_that_locks_again(_tokens):
+        with token_file_lock(auth0.TOKEN_FILE):  # the mistake the guard names
+            pass
+
+    monkeypatch.setattr(arthas, "_rewrite_portal_tokens", writer_that_locks_again)
+    warnings = []
+    api.on_warning = warnings.append
+
+    with pytest.raises(NestedCredentialWrite):
+        api.access_token()
+
+    assert warnings == []

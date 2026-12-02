@@ -3,10 +3,13 @@
 
 The MSI is built twice, as 1.0.0 and 1.1.0 with the same upgrade code. Through the installed
 sima-cli command it is installed, upgraded, refused as a downgrade and removed; the repair of
-an installed release runs through the package installer in this process. Then it is installed
-and removed once more through the administrator approval a window that is not elevated uses.
+an installed release runs through the package installer in this process. Then a second Windows
+account installs 1.0.0, and the first account upgrades it to 1.1.0 and removes it through the
+administrator approval a window that is not elevated uses: that removal keeps the package the
+second account's receipt records under its earlier product code, and the second account's
+removal then uninstalls the installed 1.1.0.
 
-The same MSIs are then installed from offline bundle folders: each holds a local metadata.json,
+Last, the same MSIs are installed from offline bundle folders: each holds a local metadata.json,
 the MSI, a Python package wheel and a wheelhouse with its pinned dependency. Every request
 sent through the proxy variables reaches a local listener, which must record none. Only the
 update check is shown to reach it; a connection that ignores those variables is not seen.
@@ -170,17 +173,21 @@ with mock.patch.object(windows_package, "_is_windows_administrator", return_valu
 APPROVAL_REQUEST = "Requesting Windows administrator approval once for the native packages."
 
 
-def sima_cli(home: Path, *arguments: object, expect: int = 0, approval: bool = False,
+def sima_cli(home: Path | None, *arguments: object, expect: int = 0, approval: bool = False,
              proxy: str | None = None) -> str:
     """Run the installed sima-cli command without input, with its state under home.
 
+    home None keeps this account's own profile, which Windows lists among the machine's
+    profiles; a temporary home stands in for another account that the list does not show.
     With proxy, every proxy variable points to it and the update check is left enabled.
     """
     command = [str(Path(sysconfig.get_path("scripts")) / "sima-cli.exe"), *map(str, arguments)]
     if approval:
         command = [sys.executable, "-I", "-c", APPROVAL_PATH_CLI, *command[1:]]
-    environment = dict(os.environ, USERPROFILE=str(home), SIMA_CLI_CHECK_FOR_UPDATE="0",
+    environment = dict(os.environ, SIMA_CLI_CHECK_FOR_UPDATE="0",
                        PYTHONIOENCODING="utf-8", NO_PROXY="127.0.0.1")
+    if home is not None:
+        environment["USERPROFILE"] = str(home)
     if proxy:
         for name in ("SIMA_CLI_CHECK_FOR_UPDATE", "NO_PROXY", "no_proxy"):
             environment.pop(name, None)
@@ -316,8 +323,8 @@ def installed_version(home: Path, distribution: str) -> str:
         check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout.strip()
 
 
-def receipts(home: Path) -> list[dict]:
-    registry = home / ".sima-cli" / "registry.json"
+def receipts(home: Path | None) -> list[dict]:
+    registry = (home or Path(os.environ["USERPROFILE"])) / ".sima-cli" / "registry.json"
     data = json.loads(registry.read_text(encoding="utf-8")) if registry.is_file() else []
     return [entry for entry in data if entry["package_name"] == PACKAGE]
 
@@ -377,7 +384,7 @@ def main() -> int:
             for version in (old, new)
         }
         metadata = {version: package_metadata(msi, version, install_name) for version, msi in msis.items()}
-        codes = {version: windows_package._msi_product_code(msi) for version, msi in msis.items()}
+        codes = {version: windows_package._msi_codes(msi)[0] for version, msi in msis.items()}
         if codes[old] == codes[new]:
             raise SystemExit(f"both versions have product code {codes[old]}")
         payload = install_root / "share" / "payload.txt"
@@ -389,7 +396,7 @@ def main() -> int:
             if not payload.is_file() or payload.read_text(encoding="utf-8") != f"sima-cli Windows MSI e2e {version}\n":
                 raise SystemExit(f"installed MSI payload is not the {version} one")
 
-        removed = False
+        removed = other_account_installed = False
         try:
             with served(root / "dist") as channel:
                 def install(version: str, expect: int = 0) -> str:
@@ -441,42 +448,72 @@ def main() -> int:
                 # An older release is refused, with the way out, and the newer one stays.
                 output = install(old, expect=1)
                 if ("because a newer version of it is already installed" not in output
-                        or f"sima-cli packages remove {PACKAGE} --version <installed version>" not in output):
+                        or f"sima-cli packages remove {PACKAGE} --version <installed version>" not in output
+                        or f"sima-cli packages remove {PACKAGE} --version {old}," not in output):
                     raise SystemExit("downgrade did not print the refusal")
                 if installed(old) or not installed(new):
                     raise SystemExit("the refused downgrade changed the installed product")
                 check_payload(new)
 
             # Remove through the command, as a customer does: the refused downgrade left a
-            # receipt for 1.0.0, whose package is not installed.
-            sima_cli(home, "packages", "remove", PACKAGE, "--version", new, "--yes")
+            # receipt for 1.0.0, which shares the upgrade code and so keeps 1.1.0 until it
+            # is removed too; its removal then uninstalls the 1.1.0 that replaced it.
+            output = sima_cli(home, "packages", "remove", PACKAGE, "--version", new, "--yes")
+            if (f"Keeping native packages another receipt uses: native (still recorded by "
+                    f"{PACKAGE}@{old})" not in output or not installed(new)):
+                raise SystemExit("removing 1.1.0 did not keep it for the refused downgrade's receipt")
+            output = sima_cli(home, "packages", "remove", PACKAGE, "--version", old, "--yes")
+            if "native native package removed." not in output:
+                raise SystemExit("removing the last receipt did not report the removal")
             if installed(new) or install_root.exists():
                 raise SystemExit("packages remove left the 1.1.0 MSI installed")
-            output = sima_cli(home, "packages", "remove", PACKAGE, "--version", old, "--yes")
-            if "native package is not installed; nothing to remove." not in output:
-                raise SystemExit("removing the receipt of a package that is not installed did not say so")
             if receipts(home):
                 raise SystemExit(f"receipts remain after removal: {receipts(home)}")
 
-            # Install and remove once more through the administrator approval path.
+            # A second account installs the older release for its own receipt, which records
+            # the upgrade code that both releases share.
             with served(root / "dist") as channel:
+                other_account_installed = True
+                sima_cli(None, "install", "-m", f"{channel}/{old}/metadata.json",
+                         "-d", root / "downloads-other-account")
+                if [(entry["version"], entry["state"],
+                     [(package["product_code"], package["upgrade_code"]) for package in entry["native_packages"]])
+                        for entry in receipts(None)] != [(old, "installed", [(codes[old], f"{{{upgrade_guid}}}")])]:
+                    raise SystemExit(f"unexpected receipts of the second account: {receipts(None)}")
+                # This account upgrades it through the administrator approval path.
                 output = sima_cli(home, "install", "-m", f"{channel}/{new}/metadata.json",
                                   "-d", root / "downloads-approval", approval=True)
-            if APPROVAL_REQUEST not in output:
-                raise SystemExit("the install did not request administrator approval")
-            if not installed(new):
-                raise SystemExit("the install through administrator approval left 1.1.0 uninstalled")
-            check_payload(new)
-            if [(entry["version"], entry["state"]) for entry in receipts(home)] != [(new, "installed")]:
-                raise SystemExit(f"unexpected receipts after the approved install: {receipts(home)}")
+                if APPROVAL_REQUEST not in output:
+                    raise SystemExit("the install did not request administrator approval")
+                if installed(old) or not installed(new):
+                    raise SystemExit("the install through administrator approval did not upgrade to 1.1.0")
+                check_payload(new)
+                if [(entry["version"], entry["state"]) for entry in receipts(home)] != [(new, "installed")]:
+                    raise SystemExit(f"unexpected receipts after the approved install: {receipts(home)}")
+            # This account's removal keeps the machine-wide package that the second account's
+            # receipt records under the earlier product code.
             output = sima_cli(home, "packages", "remove", PACKAGE, "--version", new, "--yes",
                               approval=True)
             if APPROVAL_REQUEST not in output:
                 raise SystemExit("packages remove did not request administrator approval")
-            if installed(new) or install_root.exists():
-                raise SystemExit("packages remove through administrator approval left 1.1.0 installed")
+            if ("Keeping native native package" not in output
+                    or os.environ["USERNAME"].lower() not in output.lower()):
+                raise SystemExit("packages remove did not name the account that keeps the package")
+            if not installed(new):
+                raise SystemExit("packages remove uninstalled a package another account records")
+            check_payload(new)
             if receipts(home):
                 raise SystemExit(f"receipts remain after the approved removal: {receipts(home)}")
+            # The last account's removal uninstalls the release that upgraded its own.
+            output = sima_cli(None, "packages", "remove", PACKAGE, "--version", old, "--yes",
+                              approval=True)
+            other_account_installed = False
+            if APPROVAL_REQUEST not in output:
+                raise SystemExit("packages remove did not request administrator approval")
+            if installed(new) or install_root.exists():
+                raise SystemExit("packages remove through administrator approval left 1.1.0 installed")
+            if receipts(None):
+                raise SystemExit(f"receipts remain after the last account's removal: {receipts(None)}")
 
             # Offline: the same releases from bundle folders, with no index or update check.
             offline_home = root / "offline-home"
@@ -547,6 +584,13 @@ def main() -> int:
                         f"the offline install sent requests through the proxy: {connections}")
             removed = True
         finally:
+            registry = Path(os.environ["USERPROFILE"]) / ".sima-cli" / "registry.json"
+            if other_account_installed and registry.is_file():
+                # Leave this account's own registry as it was.
+                entries = json.loads(registry.read_text(encoding="utf-8"))
+                registry.write_text(json.dumps(
+                    [entry for entry in entries if entry["package_name"] != PACKAGE], indent=2),
+                    encoding="utf-8")
             if not removed:
                 for version, code in codes.items():
                     uninstall_log = root / f"msi-uninstall-{version}.log"
@@ -567,7 +611,8 @@ def main() -> int:
             "repeat_install_repairs": "PASS", "repair_restores_registry": "PASS",
             "repair_leaves_file_in_use": "PASS", "setup_ran_interactive": "PASS",
             "upgrade": "PASS", "downgrade_refused": "PASS", "packages_remove": "PASS",
-            "approval_install": "PASS", "approval_remove": "PASS",
+            "approval_install": "PASS", "approval_remove_keeps_other_account": "PASS",
+            "approval_remove": "PASS",
             "offline_changed_file_refused": "PASS", "offline_install": "PASS",
             "offline_pinned_dependency": "PASS", "offline_repair": "PASS",
             "offline_upgrade": "PASS", "offline_downgrade_refused": "PASS",

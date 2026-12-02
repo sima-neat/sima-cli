@@ -7,7 +7,7 @@
 本頁僅說明 `sima-cli` 命令。關於必要條件、卡片註冊、驗證與復原，請依照
 [安裝 PCIe 主機](/getting-started/neat-library/pcie-host)操作。
 
-請先安裝支援的 Platform PCIe 套件、x64 GStreamer MSVC 執行階段，以及（未使用
+請先使用 `sima-cli install drivers/windows` 安裝 Platform PCIe 套件、x64 GStreamer MSVC 執行階段，以及（未使用
 `--native-only` 時）64 位元 Python 3.14，再從 PowerShell 執行命令。
 在未提升權限的 PowerShell 視窗中，對於安裝於整台電腦的 Scheduler 與 Core MSI 套件，
 只需核准一次 Windows 管理員提示：一個提升權限的步驟會先安裝 Scheduler，再安裝 Core；若 Scheduler 失敗，
@@ -94,6 +94,9 @@ sima-cli playbooks remove neat-pcie-application-builder --yes
 
 記錄屬於執行安裝的 Windows 帳戶，而套件是為整台電腦安裝的。其他帳戶執行相同的安裝命令，
 即可取得自己的記錄、Python 環境、技能與卡片 SSH 金鑰；此時套件會被修復，而不會重新安裝。
+`sima-cli packages remove` 在解除安裝套件之前，會於提升權限的步驟中讀取其他帳戶的記錄。
+凡是其他帳戶的記錄包含的套件，或因該記錄無法讀取而可能包含的套件，都會保留，並列出這些帳戶，
+只移除目前帳戶的記錄。最後一個移除記錄的帳戶會解除安裝這些套件。
 
 ## 從離線套件組安裝
 

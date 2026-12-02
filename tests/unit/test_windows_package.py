@@ -26,6 +26,7 @@ from sima_cli.install.windows_package import (
     ELEVATED_INSTALLER_EXIT_CODE_MISSING,
     ELEVATED_INSTALLER_HASH_MISMATCH,
     ELEVATED_INSTALLER_LAUNCH_FAILED,
+    NATIVE_PACKAGE_KEPT_FOR_OTHER_ACCOUNTS,
     WindowsNativeInstallError,
     WindowsPackageRestartRequired,
     WindowsPrerequisiteError,
@@ -38,7 +39,7 @@ from sima_cli.install.windows_package import (
     _inspect_python,
     _install_python_wheel,
     _managed_python_executable,
-    _msi_product_code,
+    _msi_codes,
     _pip_install_from_wheelhouse,
     _python_bootstrap_candidates,
     _python_distribution_archive_sha256,
@@ -59,6 +60,10 @@ POWERSHELL = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
 PRODUCT_CODES = {
     "simaai": "{11111111-1111-1111-1111-111111111111}",
     "sima": "{22222222-2222-2222-2222-222222222222}",
+}
+UPGRADE_CODES = {
+    "simaai": "{AAAAAAAA-1111-1111-1111-111111111111}",
+    "sima": "{BBBBBBBB-2222-2222-2222-222222222222}",
 }
 OPENSSH = {
     "name": "Windows OpenSSH client",
@@ -159,8 +164,10 @@ class WindowsPackageTests(unittest.TestCase):
         windows.start()
         self.addCleanup(windows.stop)
         product_codes = patch(
-            "sima_cli.install.windows_package._msi_product_code",
-            side_effect=lambda msi: PRODUCT_CODES[msi.name.split("-")[0]],
+            "sima_cli.install.windows_package._msi_codes",
+            side_effect=lambda msi: (
+                PRODUCT_CODES[msi.name.split("-")[0]], UPGRADE_CODES[msi.name.split("-")[0]]
+            ),
         )
         product_codes.start()
         self.addCleanup(product_codes.stop)
@@ -731,6 +738,8 @@ class WindowsPackageTests(unittest.TestCase):
         self.assertIn("$startInfo.Verb = 'runas'", command[-1])
         request = requests[0]["request"]
         self.assertEqual(request["continue_codes"], [0])
+        # Only a removal looks for other accounts' receipts.
+        self.assertIsNone(request["own_registry"])
         self.assertEqual(
             [(package["owner"], package["msi"], package["sha256"]) for package in request["packages"]],
             [
@@ -880,9 +889,11 @@ class WindowsPackageTests(unittest.TestCase):
             {
                 "native_packages": [
                     {"owner": "scheduler", "version": "0.6.1",
-                     "product_code": PRODUCT_CODES["simaai"]},
+                     "product_code": PRODUCT_CODES["simaai"],
+                     "upgrade_code": UPGRADE_CODES["simaai"]},
                     {"owner": "core", "version": "0.6.1",
-                     "product_code": PRODUCT_CODES["sima"]},
+                     "product_code": PRODUCT_CODES["sima"],
+                     "upgrade_code": UPGRADE_CODES["sima"]},
                 ],
                 "python_executable": None,
             },
@@ -895,16 +906,25 @@ class WindowsPackageTests(unittest.TestCase):
         ) as run, self.assertRaisesRegex(
             WindowsNativeInstallError, "ProductCode of .*could not be opened.*No MSI was started"
         ):
-            _msi_product_code(self.msi)
+            _msi_codes(self.msi)
         self.assertEqual(run.call_args.kwargs["env"]["SIMA_CLI_MSI_PATH"], str(self.msi))
 
+        code = "{abcdef01-2345-6789-abcd-ef0123456789}"
+        upgrade = "{fedcba98-2345-6789-abcd-ef0123456789}"
+        # An MSI without an UpgradeCode prints an empty second line.
+        for stdout, codes in (
+            (f"{code}\n{upgrade}\n", (code.upper(), upgrade.upper())),
+            (f"{code}\n\n", (code.upper(), "")),
+        ):
+            with self.subTest(stdout=stdout), patch(
+                "sima_cli.install.windows_package._run", return_value=completed(stdout=stdout)
+            ):
+                self.assertEqual(_msi_codes(self.msi), codes)
         with patch(
             "sima_cli.install.windows_package._run",
-            return_value=completed(stdout="{abcdef01-2345-6789-abcd-ef0123456789}"),
-        ):
-            self.assertEqual(
-                _msi_product_code(self.msi), "{ABCDEF01-2345-6789-ABCD-EF0123456789}"
-            )
+            return_value=completed(stdout=f"{code}\n/i other.msi\n"),
+        ), self.assertRaisesRegex(WindowsNativeInstallError, "ProductCode of"):
+            _msi_codes(self.msi)
 
     def windows_receipt(self, registry_path, native_packages):
         self.use_scheduler_and_core()
@@ -954,7 +974,7 @@ class WindowsPackageTests(unittest.TestCase):
         self.assertEqual(exit_code, 0, output)
         self.assertEqual(len(requests), 1)
         request = requests[0]["request"]
-        self.assertEqual(request["continue_codes"], [0, 1605, 3010])
+        self.assertEqual(request["continue_codes"], [0, 1605, 3010, 9004])
         self.assertEqual(
             [(package["owner"], package["arguments"].split()[:2]) for package in request["packages"]],
             [
@@ -962,34 +982,45 @@ class WindowsPackageTests(unittest.TestCase):
                 ("scheduler", ["/x", PRODUCT_CODES["simaai"]]),
             ],
         )
+        # The elevated step skips a package whose code another account's receipt records;
+        # it reads the other profiles, not the caller's own registry.
+        self.assertEqual(request["own_registry"], str(self.root / "registry.json"))
+        self.assertEqual(
+            [package["product_code"] for package in request["packages"]],
+            [PRODUCT_CODES["sima"], PRODUCT_CODES["simaai"]],
+        )
+        script = requests[0]["script"]
+        self.assertIn("CurrentVersion\\ProfileList", script)
+        self.assertIn("$result.exit_code = 9004", script)
+        self.assertIn("$package.upgrade_code", script)
         self.assertEqual([package["msi"] for package in request["packages"]], [None, None])
         self.assertIn("Removing native packages: core, scheduler", output)
         self.assertIn(f"& \"{self.python}\" -m pip uninstall -y pyneatpcie", output)
         self.assertIn("Removed local registry receipt", output)
         self.assertEqual(receipts, [])
 
-    def test_removing_a_failed_upgrade_keeps_the_scheduler_the_installed_release_uses(self):
-        # Approval for 0.6.2 was cancelled after its receipt recorded the shared Scheduler.
+    def test_removing_a_failed_upgrade_keeps_the_packages_the_installed_release_uses(self):
+        # Approval for 0.6.2 was cancelled after its receipt recorded the shared Scheduler
+        # and the next Core, which shares the installed Core's upgrade code.
         registry_path = self.root / "registry.json"
-        registry = self.windows_receipt(registry_path, self.recorded_cohort())
+        registry = self.windows_receipt(registry_path, self.upgraded_cohort())
         new_core = "{33333333-3333-3333-3333-333333333333}"
         registry.create_entry(self.metadata["name"], "0.6.2", self.metadata, "")
         registry.update_fields(self.metadata["name"], "0.6.2", {"native_packages": [
-            {"owner": "scheduler", "version": "0.6.1", "product_code": PRODUCT_CODES["simaai"]},
-            {"owner": "core", "version": "0.6.2", "product_code": new_core},
+            self.upgraded_cohort()[0],
+            {"owner": "core", "version": "0.6.2", "product_code": new_core,
+             "upgrade_code": UPGRADE_CODES["sima"]},
         ]})
         registry.update_state(self.metadata["name"], "0.6.2", "failed")
 
-        run, requests = fake_elevation([1605])
+        run, requests = fake_elevation([])
         exit_code, output, receipts = self.run_packages_remove(registry_path, "0.6.2", run)
 
         self.assertEqual(exit_code, 0, output)
-        self.assertEqual(
-            [package["arguments"].split()[:2] for package in requests[0]["request"]["packages"]],
-            [["/x", new_core]],
-        )
+        self.assertEqual(requests, [])
         self.assertIn(
-            "Keeping native packages another receipt uses: scheduler (still recorded by "
+            f"Keeping native packages another receipt uses: core (still recorded by "
+            f"{self.metadata['name']}@0.6.1), scheduler (still recorded by "
             f"{self.metadata['name']}@0.6.1)",
             output,
         )
@@ -1004,6 +1035,28 @@ class WindowsPackageTests(unittest.TestCase):
             [["/x", PRODUCT_CODES["sima"]], ["/x", PRODUCT_CODES["simaai"]]],
         )
         self.assertNotIn("Keeping native packages", output)
+        self.assertEqual(receipts, [])
+
+    def test_uninstall_keeps_packages_another_windows_account_records(self):
+        # Another account ran the same install for its own receipt. The MSIs are
+        # machine-wide, so removing this account's receipt must not uninstall them.
+        bob = "HOST\\bob"
+        run, requests = fake_elevation(
+            [NATIVE_PACKAGE_KEPT_FOR_OTHER_ACCOUNTS] * 2, errors={0: bob, 1: bob}
+        )
+
+        exit_code, output, receipts = self.remove_windows_receipt(self.recorded_cohort(), run)
+
+        self.assertEqual(exit_code, 0, output)
+        self.assertEqual(len(requests), 1)
+        for owner in ("core", "scheduler"):
+            self.assertIn(
+                f"Keeping {owner} native package, which is installed for the whole machine, "
+                f"for other Windows accounts whose sima-cli receipts may use it: {bob}.",
+                output,
+            )
+        self.assertNotIn("native package removed", output)
+        self.assertNotIn("Restart Windows", output)
         self.assertEqual(receipts, [])
 
     def test_uninstall_treats_an_absent_package_as_removed(self):
@@ -1057,16 +1110,18 @@ class WindowsPackageTests(unittest.TestCase):
         self.assertEqual(receipts, [])
 
     def test_uninstall_refuses_an_invalid_recorded_product_code(self):
-        cohort = self.recorded_cohort()
-        cohort[1]["product_code"] = "/i \\\\server\\share\\other.msi"
-        run, requests = fake_elevation([0, 0])
+        for field in ("product_code", "upgrade_code"):
+            with self.subTest(field=field):
+                cohort = self.upgraded_cohort()
+                cohort[1][field] = "/i \\\\server\\share\\other.msi"
+                run, requests = fake_elevation([0, 0])
 
-        exit_code, output, receipts = self.remove_windows_receipt(cohort, run)
+                exit_code, output, receipts = self.remove_windows_receipt(cohort, run)
 
-        self.assertNotEqual(exit_code, 0)
-        self.assertIn("invalid product code for core", output)
-        self.assertEqual(requests, [])
-        self.assertEqual([receipt["state"] for receipt in receipts], ["remove-failed"])
+                self.assertNotEqual(exit_code, 0)
+                self.assertIn(f"invalid {field.replace('_', ' ')} for core", output)
+                self.assertEqual(requests, [])
+                self.assertEqual([receipt["state"] for receipt in receipts], ["remove-failed"])
 
     def test_uninstall_without_recorded_product_codes_removes_only_the_receipt(self):
         run, requests = fake_elevation([0, 0])
@@ -1078,20 +1133,189 @@ class WindowsPackageTests(unittest.TestCase):
         self.assertEqual(requests, [])
         self.assertEqual(receipts, [])
 
-    def test_administrator_uninstall_runs_msiexec_in_reverse_install_order(self):
+    def administrator_uninstall(self, other_accounts=completed(stdout="{}"), cohort=None):
+        """Remove the recorded cohort from an elevated session; return (restart, output, run)."""
+        output = io.StringIO()
+        registry_path = self.root / "registry.json"
         with patch(
-            "sima_cli.install.windows_package._run", return_value=completed()
-        ) as run:
-            restart = uninstall_windows_package({"native_packages": self.recorded_cohort()})
+            "sima_cli.install.windows_package._run",
+            side_effect=lambda command, **_kwargs: (
+                other_accounts if command[0] == POWERSHELL else completed()
+            ),
+        ) as run, redirect_stdout(output):
+            restart = uninstall_windows_package(
+                {"native_packages": cohort or self.recorded_cohort()}, {}, registry_path
+            )
+        scans = [command for command in run.call_args_list if command.args[0][0] == POWERSHELL]
+        self.assertEqual(len(scans), 1)
+        self.assertEqual(scans[0].kwargs["env"]["SIMA_CLI_OWN_REGISTRY"], str(registry_path))
+        self.assertIn("CurrentVersion\\ProfileList", scans[0].args[0][-1])
+        return restart, output.getvalue(), run
+
+    def test_administrator_uninstall_runs_msiexec_in_reverse_install_order(self):
+        restart, _output, run = self.administrator_uninstall()
 
         self.assertFalse(restart)
         self.assertEqual(
-            [command.args[0][:3] for command in run.call_args_list],
+            [command.args[0][:3] for command in run.call_args_list[1:]],
             [
                 [MSIEXEC, "/x", PRODUCT_CODES["sima"]],
                 [MSIEXEC, "/x", PRODUCT_CODES["simaai"]],
             ],
         )
+
+    def test_administrator_uninstall_keeps_what_other_accounts_may_use(self):
+        unreadable = "HOST\\carol (could not read C:\\Users\\carol\\.sima-cli\\registry.json)"
+        cases = [
+            (
+                completed(stdout=json.dumps({
+                    PRODUCT_CODES["sima"]: ["HOST\\bob"],
+                    PRODUCT_CODES["simaai"].lower(): "HOST\\bob",
+                })),
+                "HOST\\bob",
+            ),
+            (completed(stdout=json.dumps({"*": [unreadable]})), unreadable),
+            (
+                completed(returncode=1, stderr="ProfileList is unavailable"),
+                "other Windows accounts (could not check: ProfileList is unavailable)",
+            ),
+        ]
+        for scan, accounts in cases:
+            with self.subTest(accounts=accounts):
+                restart, output, run = self.administrator_uninstall(scan)
+
+                self.assertFalse(restart)
+                self.assertEqual(len(run.call_args_list), 1, "no msiexec may start")
+                for owner in ("core", "scheduler"):
+                    self.assertIn(
+                        f"Keeping {owner} native package, which is installed for the whole "
+                        f"machine, for other Windows accounts whose sima-cli receipts may use "
+                        f"it: {accounts}.",
+                        output,
+                    )
+
+    def upgraded_cohort(self):
+        """The cohort as this build records it: each package with its upgrade code."""
+        return [
+            {**package, "upgrade_code": UPGRADE_CODES[key]}
+            for package, key in zip(self.recorded_cohort(), ("simaai", "sima"))
+        ]
+
+    def test_uninstall_removes_the_release_that_upgraded_the_recorded_one(self):
+        # Another account's 0.6.2 install upgraded the Core this 0.6.1 receipt recorded.
+        new_core = "{44444444-4444-4444-4444-444444444444}"
+        with patch(
+            "sima_cli.install.windows_package._msi_product_installed",
+            side_effect=lambda code: code != PRODUCT_CODES["sima"],
+        ), patch(
+            "sima_cli.install.windows_package._msi_related_products",
+            side_effect=lambda code: [new_core] if code == UPGRADE_CODES["sima"] else [],
+        ) as related:
+            run, requests = fake_elevation([0, 0])
+            exit_code, output, receipts = self.remove_windows_receipt(self.upgraded_cohort(), run)
+
+            self.assertEqual(exit_code, 0, output)
+            related.assert_called_once_with(UPGRADE_CODES["sima"])
+            packages = requests[0]["request"]["packages"]
+            self.assertEqual(
+                [(package["arguments"].split()[:2], package["product_code"], package["upgrade_code"])
+                 for package in packages],
+                [
+                    (["/x", new_core], new_core, UPGRADE_CODES["sima"]),
+                    (["/x", PRODUCT_CODES["simaai"]], PRODUCT_CODES["simaai"], UPGRADE_CODES["simaai"]),
+                ],
+            )
+            self.assertIn("core native package removed.", output)
+            self.assertEqual(receipts, [])
+
+            # Another receipt of this account that records the installed release keeps it.
+            registry_path = self.root / "registry.json"
+            registry = self.windows_receipt(registry_path, self.upgraded_cohort())
+            registry.create_entry(self.metadata["name"], "0.6.2", self.metadata, "")
+            registry.update_fields(self.metadata["name"], "0.6.2", {"native_packages": [
+                {"owner": "core", "version": "0.6.2", "product_code": new_core,
+                 "upgrade_code": UPGRADE_CODES["sima"]},
+            ]})
+            run, requests = fake_elevation([0])
+            exit_code, output, _receipts = self.run_packages_remove(registry_path, "0.6.1", run)
+
+        self.assertEqual(exit_code, 0, output)
+        self.assertEqual(
+            [package["arguments"].split()[:2] for package in requests[0]["request"]["packages"]],
+            [["/x", PRODUCT_CODES["simaai"]]],
+        )
+        self.assertIn(
+            f"Keeping native packages another receipt uses: core (still recorded by "
+            f"{self.metadata['name']}@0.6.2)",
+            output,
+        )
+
+    def test_any_other_receipt_that_records_the_package_keeps_it(self):
+        # One rule for this account's other receipts and every other account's: a package
+        # is kept while any receipt but the removed one, in any state, records a release
+        # with its upgrade code, or records a package without an upgrade code.
+        new_core = "{44444444-4444-4444-4444-444444444444}"
+        other_line = {"owner": "other", "version": "1.0", "upgrade_code": "{66666666-6666-6666-6666-666666666666}",
+                      "product_code": "{55555555-5555-5555-5555-555555555555}"}
+
+        def core(version="0.6.1", **fields):
+            package = {"owner": "core", "version": version, "product_code": PRODUCT_CODES["sima"],
+                       "upgrade_code": UPGRADE_CODES["sima"], **fields}
+            return {key: value for key, value in package.items() if value is not None}
+
+        cases = [
+            # (other receipt's state and packages, removed package, kept)
+            ("same release", "installed", [core(product_code=new_core)], core("0.6.2", product_code=new_core), True),
+            ("upgraded ProductCode", "installed", [core()], core("0.6.2", product_code=new_core), True),
+            ("failed receipt", "failed", [core()], core("0.6.2", product_code=new_core), True),
+            ("partial receipt", "partial-python-failed", [core()], core("0.6.2", product_code=new_core), True),
+            ("no upgrade code recorded", "installed", [core(upgrade_code=None)],
+             core("0.6.2", product_code=new_core), True),
+            ("removed package has none", "installed", [other_line],
+             core("0.6.2", product_code=new_core, upgrade_code=None), True),
+            ("another package", "installed", [other_line], core("0.6.2", product_code=new_core), False),
+            ("only the removed receipt", None, [], core("0.6.2", product_code=new_core), False),
+        ]
+        name = self.metadata["name"]
+        for account in ("this account", "another account"):
+            for case, state, packages, removed, kept in cases:
+                with self.subTest(account=account, case=case):
+                    registry_path = self.root / "registry.json"
+                    registry_path.unlink(missing_ok=True)
+                    (self.root / "other.json").unlink(missing_ok=True)
+                    registry = PackageRegistry(registry_path)
+                    registry.create_entry(name, "0.6.2", self.metadata, "")
+                    registry.update_fields(name, "0.6.2", {"native_packages": [removed]})
+                    holder = registry if account == "this account" else PackageRegistry(self.root / "other.json")
+                    if state:
+                        holder.create_entry(name, "0.6.1", self.metadata, "")
+                        holder.update_fields(name, "0.6.1", {"native_packages": packages})
+                        holder.update_state(name, "0.6.1", state)
+                    # Stands in for the elevated scan, which reads another account's
+                    # receipts by the same rule (the Windows e2e test runs the real one).
+                    scan = {} if holder is registry else {
+                        code: ["HOST\\bob"] for code in holder.product_codes_of_other_receipts("", "")
+                    }
+                    output = io.StringIO()
+                    with patch(
+                        "sima_cli.install.windows_package._run",
+                        side_effect=lambda command, **_kwargs: (
+                            completed(stdout=json.dumps(scan)) if command[0] == POWERSHELL else completed()
+                        ),
+                    ) as run, patch(
+                        "sima_cli.install.registry.PackageRegistry", lambda: PackageRegistry(registry_path)
+                    ), redirect_stdout(output), self.assertRaises(SystemExit) as raised:
+                        packages_group.main(
+                            ["remove", name, "--version", "0.6.2", "--yes"], prog_name="packages"
+                        )
+
+                    self.assertEqual(raised.exception.code, 0, output.getvalue())
+                    self.assertEqual(
+                        [command.args[0][1:3] for command in run.call_args_list
+                         if command.args[0][0] == MSIEXEC],
+                        [] if kept else [["/x", new_core]],
+                    )
+                    self.assertEqual("Keeping" in output.getvalue(), kept, output.getvalue())
 
     def test_uninstall_starts_no_installer_when_other_receipts_record_every_package(self):
         shared = {code: "other@0.6.0" for code in PRODUCT_CODES.values()}
@@ -1413,6 +1637,11 @@ class WindowsPackageTests(unittest.TestCase):
             self.assertIn("Packages completed earlier in this run: scheduler.", message)
             self.assertIn(
                 f"sima-cli packages remove {self.metadata['name']} --version <installed version>",
+                message,
+            )
+            self.assertIn(
+                "and remove the receipt this attempt left, which keeps the newer release "
+                f"installed, with sima-cli packages remove {self.metadata['name']} --version 0.6.1,",
                 message,
             )
             self.assertTrue(message.endswith(f"then rerun this exact release: {PINNED_RETRY}"))
@@ -3104,7 +3333,7 @@ class WindowsPackageTests(unittest.TestCase):
         )()
         pinned = "sima-cli neat install core/pciehost/windows/amd64@v0.6.1:" + "a" * 12
         cases = [
-            ({"python_executable": str(self.python)}, f'--python-executable "{self.python}"'),
+            ({"python_executable": str(self.python)}, f"--python-executable '{self.python}'"),
             ({"native_only": True}, "--native-only"),
         ]
         for options, option_text in cases:
@@ -3123,6 +3352,37 @@ class WindowsPackageTests(unittest.TestCase):
                 self.assertEqual(
                     forwarded["retry_command"], f"{pinned} --env dev {option_text}"
                 )
+
+    def test_pinned_retry_keeps_the_install_directory_as_an_absolute_powershell_literal(self):
+        # The retry may run in a new window, for example after a restart, whose current
+        # directory is System32; a relative or omitted --install-dir would download there.
+        resolved = type("Result", (), {
+            "environment": "production", "repository": "core",
+            "package_path": "pciehost/windows/amd64", "ref": "v0.6.1",
+            "resolved_spec": "a" * 12, "metadata_url": "https://example.invalid/metadata.json",
+            "base_url": "https://example.invalid", "ref_key": "v0.6.1",
+            "requested_spec": "latest",
+        })()
+        # PowerShell also ends a single-quoted string at a typographic quote.
+        work = self.root / "Neat O'Brien’s downloads"
+        work.mkdir()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        with patch(
+            "sima_cli.vulcan.commands.resolve_install_metadata_url", return_value=resolved
+        ), patch("sima_cli.vulcan.commands.install_from_metadata") as install:
+            install_vulcan_package(
+                target="core/pciehost/windows/amd64@v0.6.1", environment="production",
+                install_dir=work.name, python_executable=str(self.python),
+            )
+
+        quoted = "'" + str(work.resolve()).replace("'", "''").replace("’", "’’") + "'"
+        self.assertEqual(
+            install.call_args.kwargs["retry_command"],
+            "sima-cli neat install core/pciehost/windows/amd64@v0.6.1:" + "a" * 12
+            + f" --install-dir {quoted} --python-executable '{self.python}'",
+        )
+        self.assertEqual(install.call_args.kwargs["install_dir"], work.name)
 
 
 def write_wheel(folder, name, version, requires=()):

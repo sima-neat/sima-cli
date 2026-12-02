@@ -104,7 +104,7 @@ def remove_package_receipt(ctx, name, version, yes):
 
         try:
             restart_required = uninstall_windows_package(
-                entry, reg.product_codes_of_other_receipts(name, version)
+                entry, reg.product_codes_of_other_receipts(name, version), reg.registry_path
             )
         except BaseException:
             reg.update_state(name, version, "remove-failed")
@@ -377,17 +377,24 @@ class PackageRegistry:
         return [pkg["version"] for pkg in replaced]
 
     def product_codes_of_other_receipts(self, name, version):
-        """Map each Windows product code another receipt records to that receipt.
+        """Map each Windows product code and upgrade code another receipt records to it.
 
-        Every state counts: a receipt that is not marked installed may still be the one
-        whose release uses the package, so only removing its last receipt uninstalls it.
+        Every receipt but the removed one counts, in every state, so only removing the last
+        receipt of a package uninstalls it. The upgrade code still matches after a later
+        release replaced the recorded product; '*' stands for a package recorded without
+        one, which may be any package.
         """
         return {
-            package["product_code"]: f"{pkg['package_name']}@{pkg['version']}"
+            code: f"{pkg['package_name']}@{pkg['version']}"
             for pkg in self._data
             if (pkg["package_name"], pkg["version"]) != (name, version)
             for package in pkg.get("native_packages") or []
             if package.get("product_code")
+            for code in (
+                package["product_code"],
+                "*" if package.get("upgrade_code") is None else package["upgrade_code"],
+            )
+            if code
         }
 
     def list_packages(self):

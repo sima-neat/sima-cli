@@ -8,7 +8,7 @@ Windows PCIe ホストのリリースは、1 つの `sima-cli` コマンドで�
 このページでは `sima-cli` コマンドのみを説明します。前提条件、カードの登録、検証、
 復旧については、[PCIe ホストのインストール](/getting-started/neat-library/pcie-host) の手順に従ってください。
 
-対応する Platform PCIe パッケージ、x64 GStreamer MSVC ランタイム、および
+`sima-cli install drivers/windows` でインストールする Platform PCIe パッケージ、x64 GStreamer MSVC ランタイム、および
 `--native-only` を使わない場合は 64 ビット版 Python 3.14 をインストールした後、
 PowerShell から実行してください。
 昇格されていない PowerShell ウィンドウでは、マシン全体にインストールする Scheduler と
@@ -119,7 +119,12 @@ sima-cli playbooks remove neat-pcie-application-builder --yes
 記録はインストールを実行した Windows アカウントに属し、パッケージはコンピューター
 全体にインストールされます。別のアカウントは同じインストールコマンドを実行して、
 自身の記録、Python 環境、スキル、カードの SSH キーを取得します。この場合、パッケージは
-再インストールされず修復されます。
+再インストールされず修復されます。`sima-cli packages remove` は、パッケージを
+アンインストールする前に、昇格したステップで他のアカウントの記録を読み取ります。
+他のアカウントの記録に含まれるパッケージ、またはその記録を読み取れないため含まれて
+いる可能性があるパッケージはすべて残し、該当するアカウントを表示して、現在の
+アカウントの記録だけを削除します。最後に記録を削除したアカウントがパッケージを
+アンインストールします。
 
 ## オフラインバンドルからインストールする
 

@@ -105,6 +105,7 @@ pip install sima-cli
 | [`sima-cli network`](../../../sima-cli/commands/sima-cli-network.md) | Налаштуйте мережеву IP-адресу на DevKit. |
 | [`sima-cli nvme`](../../../sima-cli/commands/sima-cli-nvme.md) | Виконуйте операції NVMe на Modalix SoM і DVT DevKit зі сховищем NVMe. |
 | [`sima-cli packages`](../../../sima-cli/commands/sima-cli-packages.md) | Керуйте реєстром пакетів sima-cli (переглядайте список, здійснюйте перевірку, очищайте тощо). |
+| [`sima-cli palette`](../../../sima-cli/commands/sima-cli-palette.md) | Знайдіть, завантажте та встановіть артефакти збірки Neat. |
 | [`sima-cli peripherals`](../../../sima-cli/commands/sima-cli-peripherals.md) | Показуйте камери та мікрофони, підключені до цього DevKit. |
 | [`sima-cli playbooks`](../../../sima-cli/commands/sima-cli-playbooks.md) | Встановіть і керуйте сценаріями (Codex/Claude). |
 | [`sima-cli sdcard`](../../../sima-cli/commands/sima-cli-sdcard.md) | Підготуйте SD-карту як пристрій для зберігання даних для ранньої версії MLSoc DevKit або Modalix. |
@@ -131,6 +132,7 @@ pip install sima-cli
 - [`sima-cli network`](../../../sima-cli/commands/sima-cli-network.md)
 - [`sima-cli nvme`](../../../sima-cli/commands/sima-cli-nvme.md)
 - [`sima-cli packages`](../../../sima-cli/commands/sima-cli-packages.md)
+- [`sima-cli palette`](../../../sima-cli/commands/sima-cli-palette.md)
 - [`sima-cli peripherals`](../../../sima-cli/commands/sima-cli-peripherals.md)
 - [`sima-cli playbooks`](../../../sima-cli/commands/sima-cli-playbooks.md)
 - [`sima-cli sdcard`](../../../sima-cli/commands/sima-cli-sdcard.md)
@@ -164,6 +166,10 @@ pip install sima-cli
 - [`sima-cli packages build`](../../../sima-cli/commands/sima-cli-packages-build.md)
 - [`sima-cli packages list`](../../../sima-cli/commands/sima-cli-packages-list.md)
 - [`sima-cli packages show`](../../../sima-cli/commands/sima-cli-packages-show.md)
+- [`sima-cli palette artifacts`](../../../sima-cli/commands/sima-cli-palette-artifacts.md)
+- [`sima-cli palette download`](../../../sima-cli/commands/sima-cli-palette-download.md)
+- [`sima-cli palette install`](../../../sima-cli/commands/sima-cli-palette-install.md)
+- [`sima-cli palette sdk`](../../../sima-cli/commands/sima-cli-palette-sdk.md)
 - [`sima-cli peripherals describe`](../../../sima-cli/commands/sima-cli-peripherals-describe.md)
 - [`sima-cli peripherals list`](../../../sima-cli/commands/sima-cli-peripherals-list.md)
 - [`sima-cli playbooks apply`](../../../sima-cli/commands/sima-cli-playbooks-apply.md)

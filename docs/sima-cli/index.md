@@ -105,6 +105,7 @@ pip install sima-cli
 | [`sima-cli network`](commands/sima-cli-network.md) | Setup Network IP address on the DevKit |
 | [`sima-cli nvme`](commands/sima-cli-nvme.md) | Perform NVMe operations on Modalix SoM and DVT DevKits with NVMe storage. |
 | [`sima-cli packages`](commands/sima-cli-packages.md) | Manage sima-cli package registry (list, inspect, clean, etc.) |
+| [`sima-cli palette`](commands/sima-cli-palette.md) | Discover, download, and install Neat build artifacts. |
 | [`sima-cli peripherals`](commands/sima-cli-peripherals.md) | Show the cameras and microphones plugged into this DevKit. |
 | [`sima-cli playbooks`](commands/sima-cli-playbooks.md) | Install and manage playbooks (Codex/Claude). |
 | [`sima-cli sdcard`](commands/sima-cli-sdcard.md) | Prepare the SD Card as a data storage device for MLSoc DevKit or Modalix Early Access Unit |
@@ -131,6 +132,7 @@ pip install sima-cli
 - [`sima-cli network`](commands/sima-cli-network.md)
 - [`sima-cli nvme`](commands/sima-cli-nvme.md)
 - [`sima-cli packages`](commands/sima-cli-packages.md)
+- [`sima-cli palette`](commands/sima-cli-palette.md)
 - [`sima-cli peripherals`](commands/sima-cli-peripherals.md)
 - [`sima-cli playbooks`](commands/sima-cli-playbooks.md)
 - [`sima-cli sdcard`](commands/sima-cli-sdcard.md)
@@ -164,6 +166,10 @@ pip install sima-cli
 - [`sima-cli packages build`](commands/sima-cli-packages-build.md)
 - [`sima-cli packages list`](commands/sima-cli-packages-list.md)
 - [`sima-cli packages show`](commands/sima-cli-packages-show.md)
+- [`sima-cli palette artifacts`](commands/sima-cli-palette-artifacts.md)
+- [`sima-cli palette download`](commands/sima-cli-palette-download.md)
+- [`sima-cli palette install`](commands/sima-cli-palette-install.md)
+- [`sima-cli palette sdk`](commands/sima-cli-palette-sdk.md)
 - [`sima-cli peripherals describe`](commands/sima-cli-peripherals-describe.md)
 - [`sima-cli peripherals list`](commands/sima-cli-peripherals-list.md)
 - [`sima-cli playbooks apply`](commands/sima-cli-playbooks-apply.md)

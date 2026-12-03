@@ -65,6 +65,54 @@ class CloudExError(RuntimeError):
     """A user-actionable CloudEx failure."""
 
 
+class LoginRequired(CloudExError):
+    """The caller must sign in before this request can be authorized.
+
+    Raised by the allocation services -- NeatOps for Vulcan, Arthas for the
+    Developer Portal -- so a command can open browser sign-in and retry, while
+    permission failures and outages stay ordinary errors that do not.
+    """
+
+
+def json_request(method, url, service, *, timeout=20, **kwargs):
+    """Call an allocation service and read a JSON object back, or nothing.
+
+    Redirects are never followed: every one of these is an authorized API call
+    to a configured origin, and a redirect elsewhere must not carry the
+    Authorization header with it. A body that is not a JSON object reads as
+    empty, so a caller branches on the status rather than on a type.
+    """
+    try:
+        response = requests.request(method, url, timeout=timeout, allow_redirects=False, **kwargs)
+    except requests.RequestException:
+        raise CloudExError(
+            "{} is unavailable; check your connection and retry".format(service)) from None
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    return response.status_code, payload
+
+
+def https_origin(value, message):
+    """Return an HTTPS origin with no path, credentials, query or fragment.
+
+    Service addresses come from configuration this process reads rather than
+    from the caller, and a bare origin is all any of them is allowed to be, so
+    anything else is a misconfiguration rather than a request to normalize.
+    """
+    if not isinstance(value, str):
+        raise CloudExError(message)
+    parsed = urlsplit(value)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username
+            or parsed.password or parsed.query or parsed.fragment
+            or parsed.path not in {"", "/"}):
+        raise CloudExError(message)
+    return value.rstrip("/")
+
+
 class APIError(CloudExError):
     def __init__(self, status, detail):
         self.status = status
@@ -778,6 +826,41 @@ def _own_process_group():
     return {"preexec_fn": os.setpgrp}
 
 
+def _forwarder_supports_stable_addresses(forwarder):
+    """Old or operator-pinned binaries keep using the legacy address scheme."""
+    try:
+        result = subprocess.run([str(forwarder), "--capabilities"], check=True,
+                                capture_output=True, text=True, timeout=2)
+        payload = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+        return False
+    schemes = payload.get("address_schemes") if isinstance(payload, dict) else None
+    return isinstance(schemes, list) and "stable-v1" in schemes
+
+
+def _create_ice_session(api, request_id, stable_addresses, deadline):
+    data = {"request_id": request_id}
+    if stable_addresses:
+        data["address_scheme"] = "stable-v1"
+    try:
+        return api.call("POST", "/v1/p2p/ice-sessions", data, deadline=deadline)
+    except APIError as exc:
+        # Older servers reject extra fields before creating a session. Retry
+        # only that exact refusal, using the same idempotency key and deadline.
+        if not (stable_addresses and exc.status == 400):
+            raise
+        detail = exc.detail
+        try:
+            envelope = json.loads(detail)
+        except (TypeError, ValueError):
+            pass  # Retain compatibility with an unwrapped error message.
+        else:
+            detail = envelope.get("error") if isinstance(envelope, dict) else None
+        if detail != "ICE session creation requires request_id only":
+            raise
+        return api.call("POST", "/v1/p2p/ice-sessions", {"request_id": request_id}, deadline=deadline)
+
+
 def connect(profile, store, progress, attempts=None, transport="auto", *, report_diagnostics=None):
     """Create a session and return its durable local record."""
     from .installer import ensure_forwarder
@@ -788,7 +871,10 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
     if existing:
         return existing
     sudo_prefix = _forwarder_sudo_prefix(progress=progress)
-    forwarder = ensure_forwarder(progress=progress)
+    # Pin the installed version before probing, so a later symlink switch
+    # cannot make the session use a different binary than the one negotiated.
+    forwarder = Path(ensure_forwarder(progress=progress)).resolve()
+    stable_addresses = _forwarder_supports_stable_addresses(forwarder)
     plan = _attempt_plan(transport, attempts)
     last_error = None
     budgets = []
@@ -827,10 +913,7 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
             TRANSPORT_LABELS.get(selected_transport, selected_transport), number, len(plan)
         ))
         try:
-            allocated = api.call(
-                "POST", "/v1/p2p/ice-sessions", {"request_id": session_id},
-                deadline=attempt_deadline,
-            )
+            allocated = _create_ice_session(api, session_id, stable_addresses, attempt_deadline)
             if not isinstance(allocated, dict):
                 raise CloudExError("CloudEx API returned an invalid session configuration")
             remote_session_id = allocated.get("session_id")

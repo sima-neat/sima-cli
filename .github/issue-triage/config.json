@@ -10,7 +10,8 @@
   },
   "automation": {
     "apply_labels": true,
-    "post_comment": true
+    "post_comment": true,
+    "apply_priority": true
   },
   "cross_reference_repos": [
     {
@@ -34,5 +35,6 @@
       "path": "core"
     }
   ],
-  "max_comment_chars": 1200
+  "max_comment_chars": 1200,
+  "priority_field_id": 39559438
 }

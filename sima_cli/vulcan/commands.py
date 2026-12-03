@@ -433,6 +433,9 @@ def register_vulcan_commands(main):
     from sima_cli.sdk.commands import neat as sdk_neat
     neat_group.add_command(sdk_neat, name="sdk")
     main.add_command(neat_group)
+    # Share the command object so options, defaults, and future subcommands stay
+    # identical under both names. Click retains the invoked name in the context.
+    main.add_command(neat_group, name="palette")
     vulcan_group.add_command(artifacts, name="download")
     vulcan_group.add_command(install)
     main.add_command(vulcan_group)

@@ -18,6 +18,7 @@ import click
 from typing import Dict, Iterable, Optional, Tuple
 
 from sima_cli.utils.config_loader import load_resource_config
+from sima_cli.auth.token_lock import remove_token_file, token_file_lock
 
 # ─────────────────────────────────────────────
 # Global constants
@@ -77,9 +78,9 @@ def get_auth_config(cfg=None):
 # ─────────────────────────────────────────────
 def save_tokens(tokens: dict):
     """Save tokens to ~/.sima-cli/.tokens.json."""
-    os.makedirs(HOME_DIR, exist_ok=True)
-    with open(TOKEN_FILE, "w") as f:
-        json.dump(tokens, f, indent=2)
+    with token_file_lock(TOKEN_FILE):
+        with open(TOKEN_FILE, "w") as f:
+            json.dump(tokens, f, indent=2)
 
 
 def load_tokens() -> Optional[Dict]:
@@ -99,7 +100,10 @@ def clear_external_login_state():
     for path in (TOKEN_FILE, COOKIE_FILE, CSRF_FILE):
         if os.path.exists(path):
             try:
-                os.remove(path)
+                if path == TOKEN_FILE:
+                    remove_token_file(path)
+                else:
+                    os.remove(path)
             except Exception as e:
                 print(f"⚠️ Failed to delete {path}: {e}")
 

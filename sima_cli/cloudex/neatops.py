@@ -13,9 +13,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-import requests
-
-from .client import CloudExError, DEFAULT_ROOT
+from .client import CloudExError, DEFAULT_ROOT, LoginRequired, https_origin, json_request
 
 DASHBOARDS = {
     "production": "https://ops.neat.sima.ai",
@@ -25,27 +23,11 @@ REDIRECT_URI = "http://127.0.0.1:47182/callback"
 
 
 def _origin(value):
-    if not isinstance(value, str):
-        raise CloudExError("NeatOps configuration requires an HTTPS origin")
-    parsed = urlsplit(value)
-    if (parsed.scheme != "https" or not parsed.hostname or parsed.username
-            or parsed.password or parsed.query or parsed.fragment or parsed.path not in {"", "/"}):
-        raise CloudExError("NeatOps configuration requires an HTTPS origin")
-    return value.rstrip("/")
+    return https_origin(value, "NeatOps configuration requires an HTTPS origin")
 
 
-def _json_request(method, url, *, timeout=20, **kwargs):
-    try:
-        response = requests.request(method, url, timeout=timeout, allow_redirects=False, **kwargs)
-    except requests.RequestException:
-        raise CloudExError("NeatOps is unavailable; check your connection and retry") from None
-    try:
-        payload = response.json()
-    except ValueError:
-        payload = {}
-    if not isinstance(payload, dict):
-        payload = {}
-    return response.status_code, payload
+def _json_request(method, url, **kwargs):
+    return json_request(method, url, "NeatOps", **kwargs)
 
 
 class LoginServer(HTTPServer):
@@ -78,10 +60,6 @@ class LoginCallback(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(b"Return to sima-cli to finish signing in." if valid else b"Invalid sign-in response.")
-
-
-class LoginRequired(CloudExError):
-    """Saved credentials cannot authorize a request without browser sign-in."""
 
 
 class NeatOps:

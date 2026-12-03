@@ -165,11 +165,20 @@ sima-cli install -v 2.1.2 tools/model-compiler/amd64
 sima-cli install -v 2.1.2 tools/model-compiler/arm64
 ```
 
-Download or install Neat artifacts:
+Download or install Palette artifacts:
+
+`sima-cli palette` and `sima-cli neat` are interchangeable names for the same
+command group. Every existing `neat install` command continues to work with the
+same targets, options, environment variables, and behavior; replace `neat` with
+`palette` to use the new name. This also applies to `download`, `artifacts`, and
+`sdk`. The top-level `sima-cli install --palette` flag is an alias for `--neat`.
 
 ```bash
-sima-cli neat download core main
-sima-cli install --neat core main
+sima-cli palette download core@main
+sima-cli palette install core@main
+# Existing commands remain supported:
+sima-cli neat install core@main
+sima-cli install --palette core@main
 ```
 
 Update a DevKit:

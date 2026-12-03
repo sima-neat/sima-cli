@@ -37,6 +37,7 @@ None.
 - [`sima-cli network`](./sima-cli-network.md): Setup Network IP address on the DevKit
 - [`sima-cli nvme`](./sima-cli-nvme.md): Perform NVMe operations on Modalix SoM and DVT DevKits with NVMe storage.
 - [`sima-cli packages`](./sima-cli-packages.md): Manage sima-cli package registry (list, inspect, clean, etc.)
+- [`sima-cli palette`](./sima-cli-palette.md): Discover, download, and install Neat build artifacts.
 - [`sima-cli peripherals`](./sima-cli-peripherals.md): Show the cameras and microphones plugged into this DevKit.
 - [`sima-cli playbooks`](./sima-cli-playbooks.md): Install and manage playbooks (Codex/Claude).
 - [`sima-cli sdcard`](./sima-cli-sdcard.md): Prepare the SD Card as a data storage device for MLSoc DevKit or Modalix Early Access Unit
@@ -76,6 +77,7 @@ Commands:
   network      Setup Network IP address on the DevKit
   nvme         Perform NVMe operations on Modalix SoM and DVT DevKits...
   packages     Manage sima-cli package registry (list, inspect, clean, etc.)
+  palette      Discover, download, and install Neat build artifacts.
   peripherals  Show the cameras and microphones plugged into this DevKit.
   playbooks    Install and manage playbooks (Codex/Claude).
   sdcard       Prepare the SD Card as a data storage device for MLSoc...

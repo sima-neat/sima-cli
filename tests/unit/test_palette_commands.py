@@ -102,6 +102,7 @@ def test_shared_resolver_and_installer(runner, json_output):
             install.assert_called_once_with(
                 metadata_url=resolved.metadata_url, internal=False, install_dir=".", force=False,
                 command_name=f"sima-cli {name} install",
+                retry_command="sima-cli neat install core/runtime@main:abcdef0",
             )
         outputs.append(result.output)
     assert outputs[0] == outputs[1]

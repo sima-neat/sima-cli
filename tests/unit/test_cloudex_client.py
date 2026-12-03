@@ -569,6 +569,38 @@ def test_wait_forwarder_surfaces_devkit_failure_and_diagnostic_paths(tmp_path):
     assert not isinstance(raised.value, client.DirectHandshakeError)
 
 
+def test_plain_connect_fails_fast_when_the_allocated_devkit_is_offline(tmp_path, monkeypatch):
+    store = client.SessionStore(tmp_path / "cloudex")
+    forwarder = tmp_path / "forwarder"
+    forwarder.write_text("binary")
+    forwarder.chmod(0o755)
+    offline = client.APIError(409, json.dumps({
+        "error": "Allocated device is offline, stale, unhealthy, in maintenance or no longer Development"}))
+    api = Mock(url=allocation_profile()["api_url"], requester=allocation_profile()["requester"],
+               secret=allocation_profile()["allocation_secret"],
+               allocation_id=allocation_profile()["allocation_id"])
+    posts = []
+
+    def api_call(method, path, _data=None, **_kwargs):
+        if method == "POST":
+            posts.append(path)
+            raise offline
+        raise client.APIError(404, '{"error":"ICE session not found"}')
+
+    api.call.side_effect = api_call
+    monkeypatch.setattr(installer, "ensure_forwarder", Mock(return_value=forwarder))
+    monkeypatch.setattr(client, "authorize_admin", Mock())
+    monkeypatch.setattr(client.CloudExAPI, "from_profile", Mock(return_value=api))
+    monkeypatch.setattr(client.CloudExAPI, "from_session", Mock(return_value=api))
+    monkeypatch.setattr(client, "_stop_forwarder", Mock())
+
+    with pytest.raises(client.APIError) as raised:
+        client.connect(allocation_profile(), store, Mock())  # auto transport: up to 3 attempts
+
+    assert raised.value is offline  # same error and message as before
+    assert posts == ["/v1/p2p/ice-sessions"]
+
+
 def test_plain_connect_fails_fast_when_the_devkit_side_fails_to_start(tmp_path, monkeypatch):
     store = client.SessionStore(tmp_path / "cloudex")
     forwarder = tmp_path / "forwarder"

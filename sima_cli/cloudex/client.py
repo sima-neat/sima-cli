@@ -847,8 +847,16 @@ def _create_ice_session(api, request_id, stable_addresses, deadline):
     except APIError as exc:
         # Older servers reject extra fields before creating a session. Retry
         # only that exact refusal, using the same idempotency key and deadline.
-        if not (stable_addresses and exc.status == 400
-                and exc.detail == "ICE session creation requires request_id only"):
+        if not (stable_addresses and exc.status == 400):
+            raise
+        detail = exc.detail
+        try:
+            envelope = json.loads(detail)
+        except (TypeError, ValueError):
+            pass  # Retain compatibility with an unwrapped error message.
+        else:
+            detail = envelope.get("error") if isinstance(envelope, dict) else None
+        if detail != "ICE session creation requires request_id only":
             raise
         return api.call("POST", "/v1/p2p/ice-sessions", {"request_id": request_id}, deadline=deadline)
 

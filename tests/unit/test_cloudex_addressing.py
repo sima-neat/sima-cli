@@ -50,6 +50,34 @@ def test_old_server_rejection_retries_same_request_id_and_deadline():
     ]
 
 
+def test_legacy_retry_decodes_real_http_error_envelope(monkeypatch):
+    api = client.CloudExAPI("https://cloudex.example.test", "user", "s" * 48, "a" * 32)
+    request = Mock(side_effect=[
+        SimpleNamespace(ok=False, status_code=400,
+                        text=json.dumps({"error": "ICE session creation requires request_id only"})),
+        SimpleNamespace(ok=True, json=lambda: {"session_id": "legacy-session"}),
+    ])
+    monkeypatch.setattr(client.requests, "request", request)
+    monkeypatch.setattr(client.time, "time", lambda: 1000)
+    assert client._create_ice_session(api, "same-request", True, 1010) == {"session_id": "legacy-session"}
+    assert [json.loads(c.kwargs["data"]) for c in request.call_args_list] == [
+        {"request_id": "same-request", "address_scheme": "stable-v1"}, {"request_id": "same-request"},
+    ]
+    assert [c.kwargs["timeout"] for c in request.call_args_list] == [10, 10]
+
+
+@pytest.mark.parametrize("detail", ['[]', 'null', '{"error":null}', '{"message":"ICE session creation requires request_id only"}',
+                                  '{"error":"unsupported address_scheme"}', 'invalid JSON'])
+def test_other_error_envelopes_never_trigger_legacy_retry(detail):
+    api = Mock()
+    error = client.APIError(400, detail)
+    api.call.side_effect = error
+    with pytest.raises(client.APIError) as raised:
+        client._create_ice_session(api, "same-request", True, 100)
+    assert raised.value is error
+    assert api.call.call_count == 1
+
+
 @pytest.mark.parametrize("status,detail", [(400, "unsupported address_scheme"),
     (409, "an ICE session is already active for this allocation"), (503, "stable DevKit address pool is full")])
 def test_other_errors_never_trigger_legacy_retry(status, detail):

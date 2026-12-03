@@ -715,7 +715,10 @@ def handle_update(requested, ip=None, passwd='edgeai', internal=False, auto_conf
             raise click.ClickException(
                 f'This DevKit is running eLxr {version.strip()}; this firmware version does not support '
                 'the SWUpdate command. SWUpdate requires eLxr 3.0+ with the A/B layout. '
-                'Use recovery/provisioning to install eLxr 3.0+ first.'
+                'To install eLxr 3.0, run from a host on the DevKit\'s subnet: '
+                f'sima-cli bootimg -v 3.0.0 --netboot --devkit-ip {ip or "<devkit-ip>"} --autoflash '
+                '(serves TFTP on UDP port 69; run with sudo if binding fails), or write recovery media '
+                'with sima-cli bootimg -v 3.0.0 --recovery. Both rewrite the eMMC; data on the board is not kept.'
             )
         if reboot or signing_cert is not None:
             raise click.ClickException('--reboot and --signing-cert require the eLxr 3.0+ SWUpdate flow.')

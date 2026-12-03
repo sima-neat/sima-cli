@@ -78,8 +78,11 @@ Usage: sima-cli update [OPTIONS] [VERSION_OR_URL]
   Mirror downloads verify the indexed size and SHA-256 before signed
   installation. A missing build or failed download stops before installation.
   A connection loss after installation starts requires inspecting the board
-  before retrying. Devices running eLxr 2.1.3 retain the APT update flow;
-  upgrading those devices to 3.0 requires recovery/provisioning first.
+  before retrying. Devices running eLxr 2.1.3 retain the APT update flow. To
+  move one to 3.0, flash it from a host on its subnet with ``sima-cli bootimg
+  -v 3.0.0 --netboot --devkit-ip IP --autoflash`` (TFTP needs UDP port 69; use
+  sudo if binding fails), or write recovery media with ``sima-cli bootimg -v
+  3.0.0 --recovery``. Both rewrite the eMMC; data on the board is not kept.
 
   How Version Resolution Works:
 

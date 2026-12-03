@@ -754,7 +754,9 @@ def test_host_rejects_elxr_2_swu_without_legacy_fallback(args):
     assert result.exit_code == 1, result.output
     assert 'eLxr 2.1.3' in result.output
     assert 'does not support the SWUpdate command' in result.output
-    assert 'recovery/provisioning' in result.output
+    assert 'recovery/provisioning' not in result.output
+    assert 'sima-cli bootimg -v 3.0.0 --netboot --devkit-ip 192.0.2.1 --autoflash' in result.output
+    assert 'sima-cli bootimg -v 3.0.0 --recovery' in result.output
     resolve.assert_not_called()
     legacy.assert_not_called()
     install.assert_not_called()

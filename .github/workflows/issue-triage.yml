@@ -1,5 +1,8 @@
 name: Issue Triage
 
+# VAK project membership is handled by the project auto-add workflow.
+# Keep the repository token limited to issue triage and native Priority writes.
+
 on:
   issues:
     types: [opened, edited, reopened]
@@ -26,4 +29,3 @@ jobs:
       issue_number: ${{ github.event.issue.number || inputs.issue_number }}
       dry_run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
       repo_triage_path: .github/issue-triage
-    secrets: inherit

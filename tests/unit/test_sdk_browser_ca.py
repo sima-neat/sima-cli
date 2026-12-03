@@ -117,3 +117,48 @@ def test_certificate_fallback_continues_when_stale_ca_cleanup_is_denied(tmp_path
          patch.object(neat, '_generate_self_signed_cert') as generate:
         cert, key = neat._ensure_certificates(tmp_path, None, True, True)
     generate.assert_called_once_with(cert, key, ['localhost'])
+
+
+def test_keeps_staged_ca_that_still_signs_certificate_after_mkcert_ca_changes(tmp_path):
+    root, ca, _ = certificates(tmp_path)
+    destination = tmp_path / 'sima-sdk-rootCA.pem'
+    destination.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+    elsewhere = tmp_path / 'other'
+    elsewhere.mkdir()
+    other_root, _, _ = certificates(elsewhere)
+    with patch('sima_cli.sdk.browser_ca.subprocess.run', return_value=Mock(stdout=str(other_root))):
+        assert publish_browser_ca(tmp_path, 'mkcert')
+    assert destination.read_bytes() == ca.public_bytes(serialization.Encoding.PEM)
+
+
+def test_keeps_staged_ca_when_mkcert_is_missing(tmp_path):
+    _, ca, _ = certificates(tmp_path)
+    destination = tmp_path / 'sima-sdk-rootCA.pem'
+    destination.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+    with patch('sima_cli.sdk.browser_ca.shutil.which', return_value=None):
+        assert publish_browser_ca(tmp_path)
+    assert destination.read_bytes() == ca.public_bytes(serialization.Encoding.PEM)
+
+
+def test_removes_staged_ca_that_no_longer_signs_certificate(tmp_path, capsys):
+    root, _, _ = certificates(tmp_path)
+    elsewhere = tmp_path / 'other'
+    elsewhere.mkdir()
+    _, other_ca, _ = certificates(elsewhere)
+    destination = tmp_path / 'sima-sdk-rootCA.pem'
+    destination.write_bytes(other_ca.public_bytes(serialization.Encoding.PEM))
+    (root / 'rootCA.pem').write_bytes(other_ca.public_bytes(serialization.Encoding.PEM))
+    with patch('sima_cli.sdk.browser_ca.subprocess.run', return_value=Mock(stdout=str(root))):
+        assert not publish_browser_ca(tmp_path, 'mkcert')
+    assert not destination.exists()
+    assert 'neat-sdk.pem' in capsys.readouterr().out
+
+
+def test_removes_staged_ca_with_appended_private_key(tmp_path):
+    _, ca, key = certificates(tmp_path)
+    destination = tmp_path / 'sima-sdk-rootCA.pem'
+    destination.write_bytes(ca.public_bytes(serialization.Encoding.PEM) + key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    with patch('sima_cli.sdk.browser_ca.shutil.which', return_value=None):
+        assert not publish_browser_ca(tmp_path)
+    assert not destination.exists()

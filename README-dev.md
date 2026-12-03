@@ -344,3 +344,19 @@ retain the SDK container for repair. Installer stdout/stderr is preserved, and
 setup does not print its final success message. Selected Studio installation
 failures also stop setup. Qualification failures are not retried by sima-cli;
 legacy installers retain their existing transient retry behavior.
+
+## CloudEx address negotiation
+
+New connections probe the installed native forwarder's `--capabilities` output
+before requesting `stable-v1` addresses. Older or pinned forwarders retain the
+legacy request. An older server's exact unsupported-field refusal is retried
+once without negotiation, using the same request ID and setup deadline.
+Other failures are preserved. Reusing an active connection returns before
+installation or capability probing, so this negotiation does not replace its
+process, addresses or routes.
+
+Stable assignments remain an opt-in control-plane rollout requiring compatible
+Kerrigan appliance/device components and an explicit target allowlist. The CLI
+continues to use the server-returned addresses. Linux/macOS multi-device and NFS
+qualification is required before rollout; capability support alone does not
+establish that qualification.

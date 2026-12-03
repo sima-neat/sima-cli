@@ -826,6 +826,33 @@ def _own_process_group():
     return {"preexec_fn": os.setpgrp}
 
 
+def _forwarder_supports_stable_addresses(forwarder):
+    """Old or operator-pinned binaries keep using the legacy address scheme."""
+    try:
+        result = subprocess.run([str(forwarder), "--capabilities"], check=True,
+                                capture_output=True, text=True, timeout=2)
+        payload = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+        return False
+    schemes = payload.get("address_schemes") if isinstance(payload, dict) else None
+    return isinstance(schemes, list) and "stable-v1" in schemes
+
+
+def _create_ice_session(api, request_id, stable_addresses, deadline):
+    data = {"request_id": request_id}
+    if stable_addresses:
+        data["address_scheme"] = "stable-v1"
+    try:
+        return api.call("POST", "/v1/p2p/ice-sessions", data, deadline=deadline)
+    except APIError as exc:
+        # Older servers reject extra fields before creating a session. Retry
+        # only that exact refusal, using the same idempotency key and deadline.
+        if not (stable_addresses and exc.status == 400
+                and exc.detail == "ICE session creation requires request_id only"):
+            raise
+        return api.call("POST", "/v1/p2p/ice-sessions", {"request_id": request_id}, deadline=deadline)
+
+
 def connect(profile, store, progress, attempts=None, transport="auto", *, report_diagnostics=None):
     """Create a session and return its durable local record."""
     from .installer import ensure_forwarder
@@ -836,7 +863,10 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
     if existing:
         return existing
     sudo_prefix = _forwarder_sudo_prefix(progress=progress)
-    forwarder = ensure_forwarder(progress=progress)
+    # Pin the installed version before probing, so a later symlink switch
+    # cannot make the session use a different binary than the one negotiated.
+    forwarder = Path(ensure_forwarder(progress=progress)).resolve()
+    stable_addresses = _forwarder_supports_stable_addresses(forwarder)
     plan = _attempt_plan(transport, attempts)
     last_error = None
     budgets = []
@@ -875,10 +905,7 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
             TRANSPORT_LABELS.get(selected_transport, selected_transport), number, len(plan)
         ))
         try:
-            allocated = api.call(
-                "POST", "/v1/p2p/ice-sessions", {"request_id": session_id},
-                deadline=attempt_deadline,
-            )
+            allocated = _create_ice_session(api, session_id, stable_addresses, attempt_deadline)
             if not isinstance(allocated, dict):
                 raise CloudExError("CloudEx API returned an invalid session configuration")
             remote_session_id = allocated.get("session_id")

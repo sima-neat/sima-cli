@@ -696,6 +696,22 @@ if ($matches.Count -lt 1) {
     "No Windows PnP devices named '$env:SIMA_CLI_PREREQ_DEVICE' were found.")
   exit 3
 }
+# Win32_PnPSignedDriver also lists a device whose driver Windows refused to start.
+$problemCodes = @{}
+Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue |
+  ForEach-Object { $problemCodes[[string]$_.DeviceID] = $_.ConfigManagerErrorCode }
+$notWorking = @(foreach ($match in $matches) {
+  $code = $problemCodes[[string]$match.DeviceID]
+  if ($null -eq $code -or [int]$code -ne 0) {
+    "$($match.DeviceID) (problem code $(if ($null -eq $code) { 'unknown' } else { [int]$code }))"
+  }
+})
+if ($notWorking.Count -gt 0) {
+  [Console]::Error.Write(
+    "$($notWorking.Count) of $($matches.Count) Windows PnP devices named " +
+    "'$env:SIMA_CLI_PREREQ_DEVICE' are not working: $($notWorking -join ', ').")
+  exit 3
+}
 $versions = @()
 $missingVersionCount = 0
 foreach ($match in $matches) {

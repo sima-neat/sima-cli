@@ -253,6 +253,10 @@ class WindowsPackageTests(unittest.TestCase):
         self.assertIn("$missingVersionCount -gt 0", powershell)
         self.assertIn("$versions.Count -ne 1", powershell)
         self.assertNotIn("$matches.Count -ne 1", powershell)
+        # Present but not working, for example a driver blocked by Secure Boot.
+        self.assertIn("Get-CimInstance Win32_PnPEntity", powershell)
+        self.assertIn("$_.ConfigManagerErrorCode", powershell)
+        self.assertLess(powershell.index("are not working"), powershell.index("$versions = @()"))
 
     def test_driver_version_query_rejects_missing_mixed_and_versionless_devices(self):
         # The query reports each failure on stderr with exit code 3.
@@ -270,6 +274,11 @@ class WindowsPackageTests(unittest.TestCase):
                 "1 of 2 Windows PnP devices named 'SiMa.ai MLA Device' "
                 "do not report DriverVersion.",
                 "1 of 2 Windows PnP devices.*do not report DriverVersion",
+            ),
+            (
+                "1 of 2 Windows PnP devices named 'SiMa.ai MLA Device' are not working: "
+                "PCI\\VEN_1F06&DEV_2123\\4&00000001&0&0008 (problem code 10).",
+                r"1 of 2 Windows PnP devices.*are not working: .*\(problem code 10\)",
             ),
         ]
         for stderr, message in cases:
@@ -1766,6 +1775,26 @@ class WindowsPackageTests(unittest.TestCase):
             ):
                 install_windows_package(self.metadata, str(self.root))
         run.assert_not_called()
+
+    def test_platform_device_with_a_problem_code_blocks_before_msi(self):
+        self.metadata["installation"]["prerequisites"] = [PLATFORM_DRIVER]
+        stderr = (
+            "1 of 1 Windows PnP devices named 'SiMa.ai MLA Device' are not working: "
+            "PCI\\VEN_1F06&DEV_2123\\4&00000000&0&0008 (problem code 52)."
+        )
+        with patch(
+            "sima_cli.install.windows_package._run",
+            return_value=completed(returncode=3, stderr=stderr),
+        ) as run:
+            with self.assertRaises(WindowsPrerequisiteError) as raised:
+                install_windows_package(self.metadata, str(self.root))
+
+        self.assertIn(
+            f"- {PLATFORM_DRIVER['name']}: {stderr} {PLATFORM_DRIVER['guidance']}",
+            str(raised.exception),
+        )
+        self.assertNotIn("found no version", str(raised.exception))
+        self.assertEqual(run.call_count, 1)
 
     def test_mixed_platform_driver_versions_block_before_msi(self):
         self.metadata["installation"]["prerequisites"] = [PLATFORM_DRIVER]

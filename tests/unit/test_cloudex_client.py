@@ -187,6 +187,7 @@ def test_connect_persists_connected_session_and_removes_ephemeral_config(tmp_pat
         "session_id": "d" * 32,
         "diagnostics": True,
         "diagnostics_version": 2 if path == "direct" else 1,
+        "diagnostics_metadata": path == "direct",
         "expires_at": "9999999999",
         "target_id": "ll2",
         "wireguard": {"remote_address": "10.252.1.2/32"},
@@ -214,6 +215,7 @@ def test_connect_persists_connected_session_and_removes_ephemeral_config(tmp_pat
     assert upload.call_args.args == (api.allocation_id, allocated["session_id"], path, [])
     if path == "direct":
         assert upload.call_args.kwargs["timing"]["setup_ms"] >= 0
+        assert upload.call_args.kwargs["client"]["sima_cli_version"] == client.__version__
     else:
         assert upload.call_args.kwargs == {}
 
@@ -1570,3 +1572,51 @@ def test_local_api_failures_do_not_claim_a_server_response(tmp_path, monkeypatch
     result = client.inspect_session(session_record(), client.SessionStore(tmp_path / "cloudex"))
     assert result["status"] == "disconnected"
     assert result["reason"] == "CloudEx API error"
+
+
+@pytest.mark.parametrize("via_neatops", [False, True])
+def test_diagnostics_client_metadata_requires_capability_and_excludes_private_host_data(tmp_path, monkeypatch, via_neatops):
+    store = client.SessionStore(tmp_path)
+    session = {"session_id": "a" * 32, "remote_session_id": "b" * 32,
+               "diagnostics": True, "diagnostics_version": 2}
+    api = Mock(allocation_id="allocation")
+    upload = Mock() if via_neatops else None
+    monkeypatch.setattr(client.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(client.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(client.platform, "mac_ver", lambda: ("15.4.1", (), "arm64"))
+    monkeypatch.setattr(client.platform, "node", lambda: "private-hostname")
+    client._submit_diagnostics(api, session, store, "failed", upload)
+    payload = upload.call_args.kwargs if upload else api.call.call_args.args[2]
+    assert "client" not in payload
+    session["diagnostics_metadata"] = True
+    client._submit_diagnostics(api, session, store, "failed", upload)
+    payload = upload.call_args.kwargs if upload else api.call.call_args.args[2]
+    assert payload["client"] == {"host_os": "macOS", "host_os_version": "15.4.1", "host_arch": "arm64", "sima_cli_version": client.__version__}
+    assert "private-hostname" not in json.dumps(payload)
+
+
+@pytest.mark.parametrize("system,distribution,expected_type,expected_version", [
+    ("Darwin", {}, "macOS", "15.4.1"),
+    ("Linux", {"NAME": "Ubuntu", "VERSION_ID": "24.04"}, "Linux (Ubuntu)", "24.04"),
+    ("Linux", {"NAME": "Debian GNU/Linux", "VERSION_ID": "12"}, "Linux (Debian GNU Linux)", "12"),
+    ("Linux", {}, "Linux", "kernel 6.8.0"),
+    ("Windows", {}, "Windows", "11 (10.0.26100)"),
+])
+def test_host_diagnostics_uses_os_product_version(system, distribution, expected_type, expected_version, monkeypatch):
+    monkeypatch.setattr(client.platform, "system", lambda: system)
+    monkeypatch.setattr(client.platform, "mac_ver", lambda: ("15.4.1", (), "arm64"))
+    monkeypatch.setattr(client.platform, "win32_ver", lambda: ("11", "10.0.26100", "", ""))
+    monkeypatch.setattr(client.platform, "freedesktop_os_release", lambda: distribution, raising=False)
+    monkeypatch.setattr(client.platform, "release", lambda: "6.8.0")
+    result = client._host_diagnostic_context()
+    assert result["host_os"] == expected_type
+    assert result["host_os_version"] == expected_version
+
+
+def test_host_diagnostics_handles_missing_linux_release_file(monkeypatch):
+    monkeypatch.setattr(client.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(client.platform, "release", lambda: "6.8.0")
+    def missing():
+        raise OSError("no os-release")
+    monkeypatch.setattr(client.platform, "freedesktop_os_release", missing, raising=False)
+    assert client._host_diagnostic_context()["host_os_version"] == "kernel 6.8.0"

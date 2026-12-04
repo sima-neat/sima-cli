@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import os
+import platform
 import re
 import shutil
 import stat
@@ -16,6 +17,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import requests
+
+from sima_cli.__version__ import __version__
 
 
 DEFAULT_ROOT = Path.home() / ".sima-cli" / "cloudex"
@@ -441,6 +444,37 @@ def _forwarder_log_state(log_path):
     return last_stage, selected_path
 
 
+def _host_diagnostic_context():
+    system = platform.system()
+    os_type = system
+    version = ""
+    if system == "Darwin":
+        os_type = "macOS"
+        version = platform.mac_ver()[0]
+        if not version:
+            version = "Darwin " + platform.release()
+    elif system == "Linux":
+        try:
+            distribution = platform.freedesktop_os_release()
+        except (AttributeError, OSError):
+            distribution = {}
+        name = distribution.get("NAME", "").replace("/", " ")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+() -]{0,79}", name):
+            name = distribution.get("ID", "")
+        if name and name != "Linux":
+            os_type = "Linux (" + name + ")"
+        version = distribution.get("VERSION_ID") or distribution.get("VERSION") or "kernel " + platform.release()
+    elif system == "Windows":
+        release, build, _, _ = platform.win32_ver()
+        version = release + " (" + build + ")" if release and build else release or build or platform.release()
+    else:
+        version = platform.release()
+    values = {"host_os": os_type, "host_os_version": version,
+              "host_arch": platform.machine(), "sima_cli_version": __version__}
+    return {key: value for key, value in values.items()
+            if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+() -]{0,95}", value)}
+
+
 def _submit_diagnostics(api, session, store, reason, report_diagnostics=None, *, setup_ms=None):
     sid = session.get("remote_session_id")
     if session.get("diagnostics") is not True or not _valid_session_id(sid):
@@ -476,6 +510,10 @@ def _submit_diagnostics(api, session, store, reason, report_diagnostics=None, *,
     try:
         stages = stages[-32:]
         extra = {"timing": timing} if timing else {}
+        if session.get("diagnostics_metadata") is True:
+            client = _host_diagnostic_context()
+            if client:
+                extra["client"] = client
         if report_diagnostics is not None:
             report_diagnostics(api.allocation_id, sid, reason, stages, **extra)
         else:
@@ -940,6 +978,8 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
                 session["diagnostics"] = True
                 if allocated.get("diagnostics_version") == 2:
                     session["diagnostics_version"] = 2
+                if allocated.get("diagnostics_metadata") is True:
+                    session["diagnostics_metadata"] = True
             store.write_recovery(session)
             try:
                 expires_at = float(allocated["expires_at"])
@@ -951,6 +991,7 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
             config = dict(allocated)
             config.pop("diagnostics", None)
             config.pop("diagnostics_version", None)
+            config.pop("diagnostics_metadata", None)
             config["transport"] = selected_transport
             config_path.write_text(json.dumps(config, separators=(",", ":")), encoding="utf-8")
             config_path.chmod(0o600)

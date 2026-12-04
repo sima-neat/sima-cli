@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -25,6 +26,10 @@ DEFAULT_ROOT = Path.home() / ".sima-cli" / "cloudex"
 FORWARDER_NAME = "kerrigan-p2p-forwarder"
 MACOS_TUNNEL_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
 MACOS_WIREGUARD_INSTALL = "Install WireGuard CLI support with: brew install wireguard-tools"
+# Reports change only on state transitions. Allow scheduling/reporting margin
+# beyond the forwarder's 120-second recovery budget, without trusting a PID forever.
+RECOVERY_REPORT_MAX_AGE_SECONDS = 150
+RECOVERY_STATUS_TIMEOUT_SECONDS = 3
 TRANSIENT_API_STATUSES = {429, 500, 502, 503, 504}
 CONNECTION_SETUP_TIMEOUT_SECONDS = 60
 RELAY_SETUP_WINDOW_SECONDS = 35
@@ -224,13 +229,17 @@ class CloudExAPI:
             session["allocation_id"],
         )
 
-    def call(self, method, path, data=None, deadline=None):
+    def call(self, method, path, data=None, deadline=None, *, preserve_deadline_error=False):
         body = json.dumps(data, separators=(",", ":")).encode() if data is not None else b""
         self.last_uncertain = False
+        last_error = None
+        last_cause = None
         for attempt in range(4):
             remaining = deadline - time.time() if deadline is not None else None
             if remaining is not None and remaining <= 0:
-                raise CloudExError("CloudEx API request timed out during connection setup")
+                if preserve_deadline_error and last_error is not None:
+                    raise last_error from last_cause
+                raise CloudExError("CloudEx API request timed out during connection setup") from last_cause
             timestamp = str(int(time.time()))
             nonce = uuid.uuid4().hex
             headers = {
@@ -252,12 +261,14 @@ class CloudExAPI:
                     timeout=min(15, remaining) if remaining is not None else 15,
                 )
             except requests.RequestException as exc:
-                if attempt == 3:
-                    transport_failure = isinstance(
-                        exc, (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError)
-                    ) and not isinstance(exc, requests.exceptions.SSLError)
-                    error_type = TransportError if transport_failure else CloudExError
-                    raise error_type("CloudEx API is unavailable") from exc
+                transport_failure = isinstance(
+                    exc, (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError)
+                ) and not isinstance(exc, requests.exceptions.SSLError)
+                error_type = TransportError if transport_failure else CloudExError
+                last_error = error_type("CloudEx API is unavailable")
+                last_cause = exc
+                if attempt == 3 or (preserve_deadline_error and deadline is not None and time.time() >= deadline):
+                    raise last_error from exc
                 self.last_uncertain = True
             else:
                 if response.ok:
@@ -266,15 +277,19 @@ class CloudExAPI:
                     except ValueError as exc:
                         raise CloudExError("CloudEx API returned an invalid response") from exc
                 detail = response.text[:4096]
+                last_error = APIError(response.status_code, detail)
+                last_cause = None
                 if attempt == 3 or response.status_code not in TRANSIENT_API_STATUSES | {409}:
-                    raise APIError(response.status_code, detail)
+                    raise last_error
                 if response.status_code >= 500:
                     self.last_uncertain = True
             delay = 0.5 * (attempt + 1)
             if deadline is not None:
                 delay = min(delay, max(0, deadline - time.time()))
                 if delay <= 0:
-                    raise CloudExError("CloudEx API request timed out during connection setup")
+                    if preserve_deadline_error:
+                        raise last_error from last_cause
+                    raise CloudExError("CloudEx API request timed out during connection setup") from last_cause
             time.sleep(delay)
         raise AssertionError("unreachable")
 
@@ -821,6 +836,17 @@ def _reconcile_existing_connection(profile, store, progress):
             "Your DevKit may still be reachable. Try again in a minute, or run "
             "sima-cli cloudex disconnect to end the session before connecting again."
         )
+    if any(status["status"] == "recovery failed" for _, status in inspected):
+        raise CloudExError(
+            "Use sima-cli cloudex disconnect to end the existing session before connecting again. "
+            "Automatic recovery has failed; this connect attempt left the session untouched."
+        )
+    if any(status["status"] == "reconnecting" for _, status in inspected):
+        raise CloudExError(
+            "Use sima-cli cloudex disconnect if you want to end the existing session. "
+            "The tunnel is recovering from a network interruption and was left untouched; "
+            "wait a moment and retry connect."
+        )
     for session, _status in inspected:
         progress.update("Cleaning up a previous CloudEx tunnel")
         disconnect_session(session, store, progress, authorize=False)
@@ -1252,12 +1278,14 @@ def disconnect_session(session, store, progress, authorize=True, preserve_log=Fa
     return "disconnected"
 
 
-def _remote_status(session, store):
+def _remote_status(session, store, deadline=None):
     """Return service state, distinguishing transport loss from definite API errors."""
     try:
         remote_session_id = _remote_session_id(session, store)
+        # Preserve status-probe evidence without changing creation-timeout cleanup.
         remote = CloudExAPI.from_session(session).call(
-            "GET", "/v1/p2p/ice-sessions/" + remote_session_id
+            "GET", "/v1/p2p/ice-sessions/" + remote_session_id,
+            **({"deadline": deadline, "preserve_deadline_error": True} if deadline is not None else {})
         )
     except APIError as exc:
         if exc.status == 404:
@@ -1291,31 +1319,60 @@ def _disconnect_reason(*, expired, running, local_status, remote_status):
     return None
 
 
+def _fresh_recovery_report(report):
+    """Never let a live PID give an old recovery report unlimited authority."""
+    try:
+        # Go emits RFC3339Nano with 0-9 fractional digits. Python 3.8-3.10
+        # fromisoformat accepts only 3 or 6; normalize to microseconds first.
+        match = re.fullmatch(
+            r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"
+            r"(?:\.([0-9]{1,9}))?(Z|[+-][0-9]{2}:[0-9]{2})",
+            report["updated_at"],
+        )
+        if not match:
+            return False
+        seconds, fraction, zone = match.groups()
+        microseconds = (fraction or "").ljust(6, "0")[:6]
+        updated_at = datetime.fromisoformat(seconds + "." + microseconds + zone.replace("Z", "+00:00"))
+        age = time.time() - updated_at.timestamp()
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        return False
+    return 0 <= age <= RECOVERY_REPORT_MAX_AGE_SECONDS
+
+
 def inspect_session(session, store):
     """Return a credential-free connection view; remote errors become status."""
     _runtime, _config, report_path, _log = store.runtime_paths(session["session_id"])
     report = _read_report(report_path)
     running = _forwarder_running(session.get("forwarder_pid"))
-    remote_status = _remote_status(session, store)
     local_status = report.get("status", session.get("status", "unknown"))
+    expired = session_expired(session)
+    if running and not expired and local_status == "reconnecting":
+        # Use a short request/retry budget, not a hard wall-clock limit:
+        # requests does not bound DNS and times connect/read separately.
+        # The report's age independently bounds local recovery evidence.
+        remote_status = _remote_status(session, store, deadline=time.time() + RECOVERY_STATUS_TIMEOUT_SECONDS)
+    else:
+        remote_status = _remote_status(session, store)
+    remote_terminal = remote_status in {"not found", "closed", "expired"}
     connected = running and local_status == "connected" and remote_status.startswith("connected_")
     status = (
-        "connected"
-        if connected
-        else "cleanup pending" if session.get("status") == "cleanup-pending"
-        else "link unverified" if running and not session_expired(session)
+        "connected" if connected
+        else "cleanup pending" if not expired and session.get("status") == "cleanup-pending"
+        else "link unverified" if running and not expired
         and local_status == "connected" and remote_status == "unavailable"
+        else "reconnecting" if running and not expired and local_status == "reconnecting"
+        and _fresh_recovery_report(report) and not remote_terminal
+        else "recovery failed" if running and not expired and not remote_terminal
+        and local_status == "recovery-failed"
         else "disconnected"
     )
     return {
         "connected": connected,
         "status": status,
-        "reason": _disconnect_reason(
-            expired=session_expired(session),
-            running=running,
-            local_status=local_status,
-            remote_status=remote_status,
-        ),
+        "reason": ("Waiting for the existing network path to recover" if status == "reconnecting"
+                   else _disconnect_reason(expired=expired, running=running,
+                                           local_status=local_status, remote_status=remote_status)),
         "path": report.get("path", session.get("ice_path", "unknown")),
         "remote_status": remote_status,
     }

@@ -126,7 +126,10 @@ def test_connect_does_not_accept_allocation_key_in_argv():
     result = invoke_main(["cloudex", "connect", "--key", "encoded"])
 
     assert result.exit_code == 2
-    assert "No such option '--key'" in result.output
+    # Python 3.8 uses Click 8.1, whose option-error punctuation differs.
+    assert any(message in result.output for message in (
+        "No such option '--key'", "No such option: --key",
+    ))
 
 
 def test_connect_reads_protected_key_file(tmp_path, monkeypatch):

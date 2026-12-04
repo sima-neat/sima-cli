@@ -1529,6 +1529,175 @@ def test_unverified_link_requires_a_running_unexpired_forwarder(tmp_path, monkey
     assert status["status"] == "disconnected"
 
 
+@pytest.mark.parametrize("remote", ["not found", "closed", "expired"])
+@pytest.mark.parametrize("running", [False, True])
+def test_terminal_server_session_overrides_a_running_failed_forwarder(tmp_path, monkeypatch, remote, running):
+    session = session_record()
+    status = _inspect(tmp_path, monkeypatch, session, running=running,
+                      report={"status": "recovery-failed"}, remote=remote)
+    assert status["status"] == "disconnected"
+    store = client.SessionStore(tmp_path / "cloudex")
+    store.write(session)
+    disconnect = Mock()
+    monkeypatch.setattr(client, "disconnect_session", disconnect)
+    assert client._reconcile_existing_connection(allocation_profile(), store, Mock()) is None
+    disconnect.assert_called_once()
+
+
+@pytest.mark.parametrize("local_status", ["failed", "recovery-failed"])
+@pytest.mark.parametrize("running", [False, True])
+def test_only_live_explicit_recovery_failure_blocks_replacing_a_remote_session(tmp_path, monkeypatch, local_status, running):
+    store = client.SessionStore(tmp_path / "cloudex")
+    session = session_record()
+    store.write(session)
+    monkeypatch.setattr(client, "_read_report", lambda _: {"status": local_status})
+    monkeypatch.setattr(client, "_forwarder_running", lambda _: running)
+    monkeypatch.setattr(client, "_remote_status", lambda *_: "failed")
+    disconnect = Mock()
+    monkeypatch.setattr(client, "disconnect_session", disconnect)
+    if local_status == "recovery-failed" and running:
+        before = store.path(session["session_id"]).read_bytes()
+        with pytest.raises(client.CloudExError, match="Use sima-cli cloudex disconnect") as exc:
+            client._reconcile_existing_connection(allocation_profile(), store, Mock())
+        assert "Automatic recovery has failed" in str(exc.value)
+        assert "wait" not in str(exc.value).lower()
+        assert "cloudex release" not in str(exc.value)
+        assert store.path(session["session_id"]).read_bytes() == before
+        disconnect.assert_not_called()
+    else:
+        assert client._reconcile_existing_connection(allocation_profile(), store, Mock()) is None
+        disconnect.assert_called_once()
+
+
+@pytest.mark.parametrize("stale_status", ["reconnecting", "recovery failed", "cleanup pending"])
+def test_connected_sibling_precedes_recovery_guards(tmp_path, monkeypatch, stale_status):
+    store = client.SessionStore(tmp_path / "cloudex")
+    stale, live = session_record("b" * 32), session_record("c" * 32)
+    store.write(stale)
+    store.write(live)
+    monkeypatch.setattr(client, "inspect_session", lambda record, _: {
+        "connected": record["session_id"] == live["session_id"],
+        "status": "connected" if record["session_id"] == live["session_id"] else stale_status,
+        "path": "direct",
+    })
+    disconnect = Mock()
+    monkeypatch.setattr(client, "disconnect_session", disconnect)
+    assert client._reconcile_existing_connection(allocation_profile(), store, Mock())["session_id"] == live["session_id"]
+    disconnect.assert_not_called()
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+def test_cleanup_pending_is_retried_and_only_a_failed_retry_blocks_connect(tmp_path, monkeypatch, cleanup_fails):
+    store = client.SessionStore(tmp_path / "cloudex")
+    session = dict(session_record(), status="cleanup-pending")
+    store.write(session)
+    monkeypatch.setattr(client, "_forwarder_running", lambda _: False)
+    monkeypatch.setattr(client, "_remote_status", lambda *_: "closed")
+    disconnect = Mock(side_effect=client.CleanupPendingError("still pending") if cleanup_fails else None)
+    monkeypatch.setattr(client, "disconnect_session", disconnect)
+    if cleanup_fails:
+        with pytest.raises(client.CleanupPendingError):
+            client._reconcile_existing_connection(allocation_profile(), store, Mock())
+        assert store.list() == [session]
+    else:
+        assert client._reconcile_existing_connection(allocation_profile(), store, Mock()) is None
+    disconnect.assert_called_once()
+
+
+def test_expired_cleanup_pending_is_disconnected_and_removed_locally(tmp_path, monkeypatch):
+    store = client.SessionStore(tmp_path / "cloudex")
+    session = dict(session_record(), status="cleanup-pending", expires_at=1)
+    store.write(session)
+    monkeypatch.setattr(client, "_forwarder_running", lambda _: False)
+    monkeypatch.setattr(client, "_remote_status", lambda *_: "not found")
+    api = Mock()
+    monkeypatch.setattr(client.CloudExAPI, "from_session", api)
+    assert client.inspect_session(session, store)["status"] == "disconnected"
+    assert client._reconcile_existing_connection(allocation_profile(), store, Mock()) is None
+    assert store.list() == []
+    api.assert_not_called()
+
+
+@pytest.mark.parametrize("age,remote,expected", [
+    (0, "connected_direct", "reconnecting"),
+    (119, "unavailable", "reconnecting"),
+    (125, "unavailable", "reconnecting"),
+    (150, "unavailable", "reconnecting"),
+    (0, "unavailable", "reconnecting"),
+    (0, "not found", "disconnected"),
+    (0, "closed", "disconnected"),
+    (0, "API error (HTTP 403)", "reconnecting"),
+    (151, "API error (HTTP 403)", "disconnected"),
+    (0, "expired", "disconnected"),
+    (151, "connected_direct", "disconnected"),
+    (151, "unavailable", "disconnected"),
+    (-10, "connected_direct", "disconnected"),
+])
+def test_reconnecting_requires_fresh_evidence_and_a_nonterminal_server(tmp_path, monkeypatch, age, remote, expected):
+    from datetime import datetime, timezone
+    now = 1_900_000_000
+    monkeypatch.setattr(client.time, "time", lambda: now)
+    monkeypatch.setattr(client, "_read_report", lambda _: {
+        "status": "reconnecting", "updated_at": datetime.fromtimestamp(now - age, timezone.utc).isoformat(),
+    })
+    monkeypatch.setattr(client, "_forwarder_running", lambda _: True)
+    probe = Mock(return_value=remote)
+    monkeypatch.setattr(client, "_remote_status", probe)
+    store = client.SessionStore(tmp_path / "cloudex")
+    session = session_record()
+    store.write(session)
+    assert client.inspect_session(session, store)["status"] == expected
+    probe.assert_called_once_with(session, store, deadline=now + client.RECOVERY_STATUS_TIMEOUT_SECONDS)
+    if expected == "reconnecting":
+        disconnect = Mock()
+        monkeypatch.setattr(client, "disconnect_session", disconnect)
+        with pytest.raises(client.CloudExError, match="Use sima-cli cloudex disconnect"):
+            client._reconcile_existing_connection(allocation_profile(), store, Mock())
+        disconnect.assert_not_called()
+
+
+@pytest.mark.parametrize("updated_at", [
+    None, "invalid", "2030-01-01T00:00:00", 123,
+    "2026-12-03T12:34:56.1234567890Z", "2026-12-03T12:34:56.1",
+    "2026-12-03T12:34:56.123456789+25:00", "2026-13-03T12:34:56Z",
+])
+def test_invalid_recovery_timestamp_cannot_preserve_a_session(updated_at):
+    assert client._fresh_recovery_report({"updated_at": updated_at}) is False
+
+
+def test_reconnecting_api_check_stops_at_its_transport_deadline(tmp_path, monkeypatch):
+    now = [1_900_000_000]
+    monkeypatch.setattr(client.time, "time", lambda: now[0])
+    def timeout(*args, **kwargs):
+        assert kwargs["timeout"] == 3
+        now[0] += 3
+        raise client.requests.Timeout("timed out")
+    request = Mock(side_effect=timeout)
+    monkeypatch.setattr(client.requests, "request", request)
+    assert client._remote_status(session_record(), client.SessionStore(tmp_path / "cloudex"), deadline=now[0] + 3) == "unavailable"
+    request.assert_called_once()
+
+
+@pytest.mark.parametrize("environment", [
+    "vulcan-staging", "vulcan-production", "staging", "production", "custom-label",
+])
+@pytest.mark.parametrize("status", ["reconnecting", "recovery failed"])
+def test_recovery_guidance_does_not_infer_internal_access_from_environment(tmp_path, monkeypatch, environment, status):
+    store = client.SessionStore(tmp_path / "cloudex")
+    store.write(session_record())
+    monkeypatch.setattr(client, "inspect_session", lambda *_: {"connected": False, "status": status})
+    with pytest.raises(client.CloudExError) as exc:
+        client._reconcile_existing_connection(allocation_profile(environment), store, Mock())
+    message = str(exc.value)
+    assert message.startswith("Use sima-cli cloudex disconnect")
+    assert "cloudex release" not in message
+    if status == "reconnecting":
+        assert "wait a moment and retry connect" in message
+    else:
+        assert "Automatic recovery has failed" in message
+        assert "wait" not in message.lower()
+
+
 @pytest.mark.parametrize("http_status,preserve", [
     (429, True), (500, True), (502, True), (503, True), (504, True),
     (401, False), (403, False), (404, False), (409, False), (501, False),
@@ -1572,6 +1741,134 @@ def test_local_api_failures_do_not_claim_a_server_response(tmp_path, monkeypatch
     result = client.inspect_session(session_record(), client.SessionStore(tmp_path / "cloudex"))
     assert result["status"] == "disconnected"
     assert result["reason"] == "CloudEx API error"
+
+
+@pytest.mark.parametrize("fraction", ["", ".1", ".12", ".123", ".1234", ".12345", ".123456", ".1234567", ".12345678", ".123456789"])
+@pytest.mark.parametrize("zone", ["Z", "+00:00", "+05:30", "-07:00"])
+def test_forwarder_rfc3339nano_report_preserves_reconnecting_session(tmp_path, monkeypatch, fraction, zone):
+    from datetime import datetime
+    seconds = "2026-12-03T12:34:56"
+    now = datetime.fromisoformat(seconds + ("+00:00" if zone == "Z" else zone)).timestamp() + 2
+    monkeypatch.setattr(client.time, "time", lambda: now)
+    monkeypatch.setattr(client, "_read_report", lambda _: {"status": "reconnecting", "updated_at": seconds + fraction + zone})
+    monkeypatch.setattr(client, "_forwarder_running", lambda _: True)
+    monkeypatch.setattr(client, "_remote_status", lambda *_args, **_kwargs: "unavailable")
+    store = client.SessionStore(tmp_path / "cloudex")
+    session = session_record()
+    store.write(session)
+    before = store.path(session["session_id"]).read_bytes()
+    disconnect = Mock()
+    monkeypatch.setattr(client, "disconnect_session", disconnect)
+    assert client.inspect_session(session, store)["status"] == "reconnecting"
+    with pytest.raises(client.CloudExError):
+        client._reconcile_existing_connection(allocation_profile(), store, Mock())
+    disconnect.assert_not_called()
+    assert store.path(session["session_id"]).read_bytes() == before
+
+
+@pytest.mark.parametrize("failure,preserved", [
+    (client.requests.ConnectionError("DNS or Wi-Fi unavailable"), True),
+    (client.requests.Timeout("immediate timeout"), True),
+    (client.requests.exceptions.ChunkedEncodingError("response dropped"), True),
+    (client.requests.exceptions.SSLError("certificate invalid"), False),
+    (429, True), (500, True), (502, True), (503, True), (504, True), (409, False), (401, False), (403, False),
+])
+def test_immediate_api_failures_keep_their_classification_at_recovery_deadline(tmp_path, monkeypatch, failure, preserved):
+    from datetime import datetime, timezone
+    now = [1_900_000_000.0]
+    monkeypatch.setattr(client.time, "time", lambda: now[0])
+    monkeypatch.setattr(client.time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
+    report = {"status": "reconnecting", "updated_at": datetime.fromtimestamp(now[0], timezone.utc).isoformat()}
+    monkeypatch.setattr(client, "_read_report", lambda _: report)
+    monkeypatch.setattr(client, "_forwarder_running", lambda _: True)
+    request = Mock()
+    if isinstance(failure, Exception):
+        request.side_effect = failure
+    else:
+        request.return_value = Mock(ok=False, status_code=failure, text="service error")
+    monkeypatch.setattr(client.requests, "request", request)
+    store = client.SessionStore(tmp_path / "cloudex")
+    session = session_record()
+    store.write(session)
+    before = store.path(session["session_id"]).read_bytes()
+    result = client.inspect_session(session, store)
+    assert result["status"] == "reconnecting"
+    assert result["remote_status"] == ("unavailable" if preserved else "API error" if isinstance(failure, Exception) else "API error (HTTP {})".format(failure))
+    retried = not isinstance(failure, int) or failure in client.TRANSIENT_API_STATUSES | {409}
+    assert now[0] == (1_900_000_003.0 if retried else 1_900_000_000.0)
+    assert request.call_count == (3 if retried else 1)
+    disconnect = Mock()
+    monkeypatch.setattr(client, "disconnect_session", disconnect)
+    with pytest.raises(client.CloudExError):
+        client._reconcile_existing_connection(allocation_profile(), store, Mock())
+    disconnect.assert_not_called()
+    assert store.path(session["session_id"]).read_bytes() == before
+
+
+@pytest.mark.parametrize("remote", ["API error", "API error (HTTP 401)", "API error (HTTP 403)", "API error (HTTP 409)"])
+def test_fresh_live_recovery_is_preserved_when_api_verification_fails(tmp_path, monkeypatch, remote):
+    from datetime import datetime, timezone
+    now = 1_900_000_000
+    monkeypatch.setattr(client.time, "time", lambda: now)
+    monkeypatch.setattr(client, "_read_report", lambda _: {
+        "status": "reconnecting", "updated_at": datetime.fromtimestamp(now, timezone.utc).isoformat(),
+    })
+    monkeypatch.setattr(client, "_forwarder_running", lambda _: True)
+    monkeypatch.setattr(client, "_remote_status", lambda *_args, **_kwargs: remote)
+    store = client.SessionStore(tmp_path / "cloudex")
+    session = session_record()
+    store.write(session)
+    before = store.path(session["session_id"]).read_bytes()
+    disconnect = Mock()
+    monkeypatch.setattr(client, "disconnect_session", disconnect)
+    assert client.inspect_session(session, store)["status"] == "reconnecting"
+    with pytest.raises(client.CloudExError):
+        client._reconcile_existing_connection(allocation_profile(), store, Mock())
+    disconnect.assert_not_called()
+    assert store.path(session["session_id"]).read_bytes() == before
+
+
+def test_creation_deadline_with_already_active_response_still_runs_cleanup(tmp_path, monkeypatch):
+    now = [1_900_000_000.0]
+    monkeypatch.setattr(client.time, "time", lambda: now[0])
+    monkeypatch.setattr(client.time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
+    monkeypatch.setattr(client, "CONNECTION_SETUP_TIMEOUT_SECONDS", 3)
+    monkeypatch.setattr(client, "_attempt_plan", lambda *_: [("p2p", 3)])
+    monkeypatch.setattr(client, "authorize_admin", Mock())
+    monkeypatch.setattr(client, "_forwarder_sudo_prefix", Mock(return_value=[]))
+    monkeypatch.setattr(installer, "ensure_forwarder", Mock(return_value=tmp_path / "forwarder"))
+    request = Mock(return_value=Mock(ok=False, status_code=409, text=json.dumps({
+        "error": "an ICE session is already active for this allocation",
+    })))
+    monkeypatch.setattr(client.requests, "request", request)
+    store = client.SessionStore(tmp_path / "cloudex")
+    cleanup = Mock(side_effect=lambda session, *_args, **_kwargs: store.delete(session["session_id"]))
+    monkeypatch.setattr(client, "disconnect_session", cleanup)
+    with pytest.raises(client.CloudExError, match="timed out during connection setup") as exc:
+        client.connect(allocation_profile(), store, Mock(), attempts=1, transport="p2p")
+    assert not isinstance(exc.value, client.APIError)
+    assert request.call_count == 3
+    cleanup.assert_called_once()
+    assert store.list_recovery() == []
+
+
+@pytest.mark.parametrize("preserve", [False, True])
+@pytest.mark.parametrize("request_elapsed", [0, 3])
+def test_network_failure_cause_survives_deadline_backoff(monkeypatch, preserve, request_elapsed):
+    now = [100.0]
+    monkeypatch.setattr(client.time, "time", lambda: now[0])
+    monkeypatch.setattr(client.time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
+    failure = client.requests.ConnectionError("DNS lookup failed")
+    def fail(*_args, **_kwargs):
+        now[0] += request_elapsed
+        raise failure
+    monkeypatch.setattr(client.requests, "request", Mock(side_effect=fail))
+    api = client.CloudExAPI.from_profile(allocation_profile())
+    with pytest.raises(client.CloudExError) as exc:
+        api.call("GET", "/v1/p2p/ice-sessions/" + "a" * 32,
+                 deadline=103, preserve_deadline_error=preserve)
+    assert isinstance(exc.value, client.TransportError) == preserve
+    assert exc.value.__cause__ is failure
 
 
 @pytest.mark.parametrize("via_neatops", [False, True])

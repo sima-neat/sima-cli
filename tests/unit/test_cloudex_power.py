@@ -2081,3 +2081,71 @@ def test_submission_time_is_persisted_before_the_post(env):
     assert result.exit_code == 0, result.output
     assert seen["phase"] == power.PREPARED
     assert isinstance(seen["submitted_at"], (int, float)) and not isinstance(seen["submitted_at"], bool)
+
+
+@pytest.mark.parametrize("local_status", ["failed", "recovery-failed"])
+def test_power_cycle_drops_dead_forwarder_report_before_repeated_reconnect(tmp_path, monkeypatch, local_status):
+    from sima_cli.cloudex import client
+
+    store = SessionStore(tmp_path / "cloudex")
+    session = dict(_record(), created_at=900, forwarder_pid=123)
+    store.write(session)
+    report = store.runtime_paths(session["session_id"])[2]
+    report.parent.mkdir(parents=True)
+    report.write_text(json.dumps({"status": local_status}))
+    monkeypatch.setattr(commands, "_authorize_tunnel_cleanup", Mock())
+    monkeypatch.setattr(commands, "stop_local_forwarder", Mock())
+    commands._stop_obsolete_forwarders(store, ALLOCATION, 1000)
+    assert not report.exists()
+    assert store.list()[0]["status"] == "disconnected"
+    assert "forwarder_pid" not in store.list()[0]
+
+    monkeypatch.setattr(client, "_forwarder_running", lambda _: False)
+    monkeypatch.setattr(client, "_remote_status", lambda *_: "failed")
+    monkeypatch.setattr(commands, "_authorize_supported_host", Mock())
+    monkeypatch.setattr(commands.power, "device_not_ready", lambda _: False)
+    monkeypatch.setattr(commands.power, "allocation_ended", lambda _: False)
+    disconnect = Mock(side_effect=lambda old, store, *_args, **_kwargs: store.delete(old["session_id"]))
+    monkeypatch.setattr(client, "disconnect_session", disconnect)
+    profile = dict(environment=session["environment"], api_url=session["api_url"], requester=session["requester"],
+                   allocation_id=ALLOCATION, allocation_secret=SECRET)
+    connected = dict(_record("d" * 32), status="connected")
+    attempts = []
+    def reconnect(profile, store, progress):
+        assert client._reconcile_existing_connection(profile, store, progress) is None
+        attempts.append(True)
+        if len(attempts) == 1:
+            raise CloudExError("transient setup failure")
+        store.write(connected)
+        return connected
+    monkeypatch.setattr(commands, "connect", reconnect)
+    with pytest.raises(power.PowerCyclePending):
+        commands._reconnect_after_cycle(profile, store, session, "devkit")
+    assert store.list()[0]["status"] == "disconnected"
+    assert commands._reconnect_after_cycle(profile, store, session, "devkit") == connected
+    assert len(attempts) == 2
+    assert disconnect.call_count == 2
+
+
+def test_stopping_legacy_forwarder_keeps_remote_id_for_direct_cleanup(tmp_path, monkeypatch):
+    from sima_cli.cloudex import client
+    store = SessionStore(tmp_path / "cloudex")
+    local_id, remote_id = "b" * 32, "e" * 32
+    store.write(dict(_record(local_id), created_at=900, forwarder_pid=123))
+    report = store.runtime_paths(local_id)[2]
+    report.parent.mkdir(parents=True)
+    report.write_text(json.dumps({"session_id": remote_id, "status": "recovery-failed"}))
+    monkeypatch.setattr(commands, "_authorize_tunnel_cleanup", Mock())
+    monkeypatch.setattr(commands, "stop_local_forwarder", Mock())
+    commands._stop_obsolete_forwarders(store, ALLOCATION, 1000)
+    session = store.list()[0]
+    assert session["remote_session_id"] == remote_id
+    assert not report.exists()
+    api = Mock()
+    api.call.side_effect = [{"status": "closing"}, {"status": "closed", "cleanup_confirmed": True}]
+    monkeypatch.setattr(client.CloudExAPI, "from_session", Mock(return_value=api))
+    client.disconnect_session(session, store, Mock(), authorize=False)
+    assert [call.args for call in api.call.call_args_list] == [
+        ("DELETE", "/v1/p2p/ice-sessions/" + remote_id),
+        ("GET", "/v1/p2p/ice-sessions/" + remote_id),
+    ]

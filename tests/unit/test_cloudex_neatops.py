@@ -788,14 +788,17 @@ def test_root_external_login_uses_portal_without_internal_initialization(monkeyp
 
 
 @pytest.mark.parametrize("reason,timing", [("failed", None), ("direct", {"setup_ms": 1420})])
-def test_diagnostics_report_uses_cached_neatops_token_without_reauthentication(api, monkeypatch, reason, timing):
+@pytest.mark.parametrize("client_info", [None, {"host_os": "Linux (Ubuntu)", "host_os_version": "24.04", "host_arch": "x86_64", "sima_cli_version": "2.1.24"}])
+def test_diagnostics_report_uses_cached_neatops_token_without_reauthentication(api, monkeypatch, reason, timing, client_info):
     api._save(tokens())
     request = Mock(return_value=(202, {"status": "accepted"}))
     monkeypatch.setattr(neatops, "_json_request", request)
     allocation, session = "a" * 32, "b" * 32
     stages = ["ICE connection state Failed"] if reason == "failed" else ["WireGuard handshake confirmed"]
-    api.report_cloudex_diagnostics(allocation, session, reason, stages, timing=timing)
+    api.report_cloudex_diagnostics(allocation, session, reason, stages, timing=timing, client=client_info)
     expected = {"session_id": session, "reason": reason, "stages": stages}
+    if client_info:
+        expected["client"] = client_info
     if timing:
         expected["timing"] = timing
     request.assert_called_once_with(

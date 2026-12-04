@@ -476,3 +476,13 @@ def test_list_benchmark_reports_both_directions_and_leaves_failed_tunnel_connect
     assert "Operation failed" not in result.output
     assert "Benchmark unavailable for two" in result.output
     assert "Some benchmarks were unavailable" in result.output
+
+
+def test_session_table_colors_an_unverified_link_amber():
+    from rich.console import Console
+
+    table = commands._session_table([
+        (_session("a" * 32, "one"), _disconnected("CloudEx unreachable", "link unverified"), {}),
+    ])
+    segments = list(Console(no_color=False, width=200).render(table))
+    assert any("unverified" in segment.text and segment.style.color.name == "yellow" for segment in segments)

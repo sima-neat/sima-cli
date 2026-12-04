@@ -22,6 +22,7 @@ DEFAULT_ROOT = Path.home() / ".sima-cli" / "cloudex"
 FORWARDER_NAME = "kerrigan-p2p-forwarder"
 MACOS_TUNNEL_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
 MACOS_WIREGUARD_INSTALL = "Install WireGuard CLI support with: brew install wireguard-tools"
+TRANSIENT_API_STATUSES = {429, 500, 502, 503, 504}
 CONNECTION_SETUP_TIMEOUT_SECONDS = 60
 RELAY_SETUP_WINDOW_SECONDS = 35
 DIRECT_SETUP_WINDOW_SECONDS = 20
@@ -111,6 +112,10 @@ def https_origin(value, message):
             or parsed.path not in {"", "/"}):
         raise CloudExError(message)
     return value.rstrip("/")
+
+
+class TransportError(CloudExError):
+    """The API could not be reached because of a timeout or connection failure."""
 
 
 class APIError(CloudExError):
@@ -245,7 +250,11 @@ class CloudExAPI:
                 )
             except requests.RequestException as exc:
                 if attempt == 3:
-                    raise CloudExError("CloudEx API is unavailable") from exc
+                    transport_failure = isinstance(
+                        exc, (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError)
+                    ) and not isinstance(exc, requests.exceptions.SSLError)
+                    error_type = TransportError if transport_failure else CloudExError
+                    raise error_type("CloudEx API is unavailable") from exc
                 self.last_uncertain = True
             else:
                 if response.ok:
@@ -254,7 +263,7 @@ class CloudExAPI:
                     except ValueError as exc:
                         raise CloudExError("CloudEx API returned an invalid response") from exc
                 detail = response.text[:4096]
-                if attempt == 3 or response.status_code not in {409, 429, 500, 502, 503, 504}:
+                if attempt == 3 or response.status_code not in TRANSIENT_API_STATUSES | {409}:
                     raise APIError(response.status_code, detail)
                 if response.status_code >= 500:
                     self.last_uncertain = True
@@ -762,6 +771,13 @@ def _reconcile_existing_connection(profile, store, progress):
             session["remote_session_id"] = _remote_session_id(session, store)
             store.write(session)
             return session
+    if any(status["status"] == "link unverified" for _, status in inspected):
+        raise CloudExError(
+            "Your existing CloudEx tunnel is still running and was left untouched, "
+            "but its status could not be confirmed with the CloudEx service. "
+            "Your DevKit may still be reachable. Try again in a minute, or run "
+            "sima-cli cloudex disconnect to end the session before connecting again."
+        )
     for session, _status in inspected:
         progress.update("Cleaning up a previous CloudEx tunnel")
         disconnect_session(session, store, progress, authorize=False)
@@ -1191,7 +1207,7 @@ def disconnect_session(session, store, progress, authorize=True, preserve_log=Fa
 
 
 def _remote_status(session, store):
-    """The service's status for a session, or "not found", "closed" or "unavailable"."""
+    """Return service state, distinguishing transport loss from definite API errors."""
     try:
         remote_session_id = _remote_session_id(session, store)
         remote = CloudExAPI.from_session(session).call(
@@ -1200,9 +1216,13 @@ def _remote_status(session, store):
     except APIError as exc:
         if exc.status == 404:
             return "not found"
-        return "closed" if _cleanup_pending(exc) else "unavailable"
-    except CloudExError:
+        if exc.status in TRANSIENT_API_STATUSES:
+            return "unavailable"
+        return "closed" if _cleanup_pending(exc) else "API error (HTTP {})".format(exc.status)
+    except TransportError:
         return "unavailable"
+    except CloudExError:
+        return "API error"
     return str(remote.get("status", "unknown"))
 
 
@@ -1217,7 +1237,9 @@ def _disconnect_reason(*, expired, running, local_status, remote_status):
     if remote_status in {"not found", "closed"}:
         return "closed on server"
     if remote_status == "unavailable":
-        return "CloudEx unreachable"
+        return "CloudEx status unavailable"
+    if remote_status.startswith("API error"):
+        return "CloudEx " + remote_status
     if not remote_status.startswith("connected_"):
         return "server: {}".format(remote_status)
     return None
@@ -1234,7 +1256,10 @@ def inspect_session(session, store):
     status = (
         "connected"
         if connected
-        else "cleanup pending" if session.get("status") == "cleanup-pending" else "disconnected"
+        else "cleanup pending" if session.get("status") == "cleanup-pending"
+        else "link unverified" if running and not session_expired(session)
+        and local_status == "connected" and remote_status == "unavailable"
+        else "disconnected"
     )
     return {
         "connected": connected,

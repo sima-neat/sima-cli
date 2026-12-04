@@ -713,7 +713,7 @@ def test_remote_session_id_migrates_from_forwarder_report(tmp_path):
     (False, True, "failed", "not found", "tunnel failed"),
     (False, True, "connected", "not found", "closed on server"),
     (False, True, "connected", "closed", "closed on server"),
-    (False, True, "connected", "unavailable", "CloudEx unreachable"),
+    (False, True, "connected", "unavailable", "CloudEx status unavailable"),
     (False, True, "connected", "waiting_for_device", "server: waiting_for_device"),
     (False, True, "connected", "connected_relay", None),
 ])
@@ -728,9 +728,12 @@ def test_disconnect_reason_names_the_first_failed_check(expired, running, local_
     ({}, "unknown"),
     (client.APIError(404, "not found"), "not found"),
     (client.APIError(409, '{"error":"session closed or expired"}'), "closed"),
-    (client.APIError(409, '{"error":"conflict"}'), "unavailable"),
+    (client.APIError(409, '{"error":"conflict"}'), "API error (HTTP 409)"),
     (client.APIError(500, "internal error"), "unavailable"),
-    (client.CloudExError("network unreachable"), "unavailable"),
+    (client.TransportError("network unreachable"), "unavailable"),
+    (client.CloudExError("invalid configuration"), "API error"),
+    (client.APIError(401, "unauthorized"), "API error (HTTP 401)"),
+    (client.APIError(403, "forbidden"), "API error (HTTP 403)"),
 ])
 def test_remote_status_separates_closed_sessions_from_unreachable_service(tmp_path, monkeypatch, response, expected):
     api = Mock()
@@ -778,11 +781,11 @@ def test_inspect_session_flags_an_expired_lease_whose_tunnel_still_works(tmp_pat
     assert (status["connected"], status["status"], status["reason"]) == (True, "connected", client.LEASE_EXPIRED)
 
 
-def test_inspect_session_keeps_an_unverified_tunnel_disconnected_with_a_reason(tmp_path, monkeypatch):
+def test_inspect_session_marks_an_unverified_tunnel_without_claiming_disconnection(tmp_path, monkeypatch):
     status = _inspect(tmp_path, monkeypatch, session_record(), report={"status": "connected"}, remote="unavailable")
 
     assert status["connected"] is False
-    assert (status["status"], status["reason"]) == ("disconnected", "CloudEx unreachable")
+    assert (status["status"], status["reason"]) == ("link unverified", "CloudEx status unavailable")
 
 
 def test_inspect_session_explains_a_cleanup_pending_record(tmp_path, monkeypatch):
@@ -1443,3 +1446,127 @@ def test_an_extended_direct_attempt_reports_the_window_it_may_use(tmp_path, monk
     assert client._paths_attempted(plan, [client.RELAY_SETUP_WINDOW_SECONDS, 25.0]) == (
         "direct (35s budget), direct (25s budget)"
     )
+
+
+@pytest.mark.parametrize("failure,unverified", [
+    (client.requests.Timeout("timeout"), True),
+    (client.requests.ConnectionError("offline"), True),
+    (client.requests.exceptions.ChunkedEncodingError("response dropped"), True),
+    (client.requests.exceptions.SSLError("certificate rejected"), False),
+    (client.requests.RequestException("invalid request"), False),
+    (client.APIError(401, "unauthorized"), False),
+    (client.APIError(403, "forbidden"), False),
+    (client.APIError(503, "unavailable"), True),
+    (client.CloudExError("invalid origin"), False),
+])
+def test_transient_failures_preserve_an_unverified_link(tmp_path, monkeypatch, failure, unverified):
+    store = client.SessionStore(tmp_path / "cloudex")
+    session = session_record()
+    store.write(session)
+    report = store.runtime_paths(session["session_id"])[2]
+    report.parent.mkdir(parents=True)
+    report.write_text(json.dumps({"status": "connected"}))
+    monkeypatch.setattr(client, "_forwarder_running", lambda _: True)
+    monkeypatch.setattr(client.time, "sleep", lambda _: None)
+    if isinstance(failure, client.requests.RequestException):
+        monkeypatch.setattr(client.requests, "request", Mock(side_effect=failure))
+    else:
+        monkeypatch.setattr(client.CloudExAPI, "from_session", Mock(side_effect=failure))
+    disconnect = Mock()
+    monkeypatch.setattr(client, "disconnect_session", disconnect)
+
+    assert client.inspect_session(session, store)["status"] == ("link unverified" if unverified else "disconnected")
+    if unverified:
+        before = store.path(session["session_id"]).read_bytes()
+        with pytest.raises(client.CloudExError, match="left untouched.*Try again in a minute.*sima-cli cloudex disconnect"):
+            client._reconcile_existing_connection(allocation_profile(), store, Mock())
+        disconnect.assert_not_called()
+        assert store.path(session["session_id"]).read_bytes() == before
+    else:
+        assert client._reconcile_existing_connection(allocation_profile(), store, Mock()) is None
+        disconnect.assert_called_once()
+
+
+def test_unverified_sibling_does_not_block_a_connected_tunnel(tmp_path, monkeypatch):
+    store = client.SessionStore(tmp_path / "cloudex")
+    stale, live = session_record("b" * 32), session_record("c" * 32)
+    store.write(stale)
+    store.write(live)
+    monkeypatch.setattr(client, "inspect_session", lambda record, _: {
+        "connected": record["session_id"] == live["session_id"],
+        "status": "connected" if record["session_id"] == live["session_id"] else "link unverified",
+        "path": "direct",
+    })
+    disconnect = Mock()
+    monkeypatch.setattr(client, "disconnect_session", disconnect)
+
+    assert client._reconcile_existing_connection(allocation_profile(), store, Mock())["session_id"] == live["session_id"]
+    disconnect.assert_not_called()
+
+
+@pytest.mark.parametrize("local_status", ["failed", "recovery-failed", "reconnecting", "cleanup-pending"])
+def test_connect_still_retries_cleanup_for_non_connected_records(tmp_path, monkeypatch, local_status):
+    store = client.SessionStore(tmp_path / "cloudex")
+    session = dict(session_record(), status=local_status)
+    store.write(session)
+    monkeypatch.setattr(client, "_forwarder_running", lambda _: False)
+    monkeypatch.setattr(client, "_remote_status", lambda *_: "closed")
+    disconnect = Mock()
+    monkeypatch.setattr(client, "disconnect_session", disconnect)
+
+    assert client._reconcile_existing_connection(allocation_profile(), store, Mock()) is None
+    disconnect.assert_called_once()
+    assert disconnect.call_args.args[:2] == (session, store)
+    assert disconnect.call_args.kwargs == {"authorize": False}
+
+
+@pytest.mark.parametrize("running,expired", [(False, False), (True, True)])
+def test_unverified_link_requires_a_running_unexpired_forwarder(tmp_path, monkeypatch, running, expired):
+    session = dict(session_record(), expires_at=1) if expired else session_record()
+    status = _inspect(tmp_path, monkeypatch, session, running=running, report={"status": "connected"}, remote="unavailable")
+    assert status["status"] == "disconnected"
+
+
+@pytest.mark.parametrize("http_status,preserve", [
+    (429, True), (500, True), (502, True), (503, True), (504, True),
+    (401, False), (403, False), (404, False), (409, False), (501, False),
+])
+def test_http_status_failure_preserves_only_transient_control_plane_errors(tmp_path, monkeypatch, http_status, preserve):
+    store = client.SessionStore(tmp_path / "cloudex")
+    session = session_record()
+    store.write(session)
+    before = store.path(session["session_id"]).read_bytes()
+    monkeypatch.setattr(client, "_read_report", lambda _: {"status": "connected"})
+    monkeypatch.setattr(client, "_forwarder_running", lambda _: True)
+    monkeypatch.setattr(client.time, "sleep", lambda _: None)
+    request = Mock(return_value=Mock(ok=False, status_code=http_status, text="service error"))
+    monkeypatch.setattr(client.requests, "request", request)
+    disconnect = Mock()
+    monkeypatch.setattr(client, "disconnect_session", disconnect)
+
+    if preserve:
+        with pytest.raises(client.CloudExError, match="sima-cli cloudex disconnect"):
+            client._reconcile_existing_connection(allocation_profile(), store, Mock())
+        disconnect.assert_not_called()
+        assert store.path(session["session_id"]).read_bytes() == before
+    else:
+        assert client._reconcile_existing_connection(allocation_profile(), store, Mock()) is None
+        disconnect.assert_called_once()
+    assert request.call_count == (4 if http_status in {409, 429, 500, 502, 503, 504} else 1)
+
+
+@pytest.mark.parametrize("failure", [
+    client.requests.exceptions.SSLError("certificate failure"),
+    client.CloudExError("invalid origin"),
+])
+def test_local_api_failures_do_not_claim_a_server_response(tmp_path, monkeypatch, failure):
+    monkeypatch.setattr(client, "_read_report", lambda _: {"status": "connected"})
+    monkeypatch.setattr(client, "_forwarder_running", lambda _: True)
+    monkeypatch.setattr(client.time, "sleep", lambda _: None)
+    if isinstance(failure, client.requests.RequestException):
+        monkeypatch.setattr(client.requests, "request", Mock(side_effect=failure))
+    else:
+        monkeypatch.setattr(client.CloudExAPI, "from_session", Mock(side_effect=failure))
+    result = client.inspect_session(session_record(), client.SessionStore(tmp_path / "cloudex"))
+    assert result["status"] == "disconnected"
+    assert result["reason"] == "CloudEx API error"

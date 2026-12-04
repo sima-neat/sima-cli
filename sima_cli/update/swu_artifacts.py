@@ -151,8 +151,16 @@ def fallback_for_bundle(source, board, error):
     return None
 
 
-def release_tuple(version):
-    match = re.match(r'^(\d+)\.(\d+)(?:\.(\d+))?(?=$|[_-])', (version or '').strip().strip('\"\''))
+def release_tuple(version, *, image_revision=False):
+    """Read platform compatibility, optionally allowing a PIB image revision.
+
+    PIB images may append a fourth numeric component to the platform release.
+    Accept it only for running-image detection; artifact release selection keeps
+    its existing version grammar.
+    """
+    revision = r'(?:\.\d+)?' if image_revision else ''
+    match = re.match(r'^(\d+)\.(\d+)(?:\.(\d+))?' + revision + r'(?=$|[_-])',
+                     (version or '').strip().strip('\"\''))
     return tuple(int(part or 0) for part in match.groups()) if match else None
 
 

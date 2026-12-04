@@ -1527,6 +1527,153 @@ def test_unverified_link_requires_a_running_unexpired_forwarder(tmp_path, monkey
     assert status["status"] == "disconnected"
 
 
+@pytest.mark.parametrize("remote", ["not found", "closed"])
+@pytest.mark.parametrize("running", [False, True])
+def test_recovery_failure_requires_an_existing_remote_or_running_forwarder(tmp_path, monkeypatch, remote, running):
+    status = _inspect(tmp_path, monkeypatch, session_record(), running=running,
+                      report={"status": "recovery-failed"}, remote=remote)
+    assert status["status"] == ("recovery failed" if running else "disconnected")
+
+
+@pytest.mark.parametrize("local_status", ["failed", "recovery-failed"])
+def test_only_explicit_recovery_failure_blocks_replacing_a_remote_session(tmp_path, monkeypatch, local_status):
+    store = client.SessionStore(tmp_path / "cloudex")
+    session = session_record()
+    store.write(session)
+    monkeypatch.setattr(client, "_read_report", lambda _: {"status": local_status})
+    monkeypatch.setattr(client, "_forwarder_running", lambda _: False)
+    monkeypatch.setattr(client, "_remote_status", lambda *_: "failed")
+    disconnect = Mock()
+    monkeypatch.setattr(client, "disconnect_session", disconnect)
+    if local_status == "recovery-failed":
+        before = store.path(session["session_id"]).read_bytes()
+        with pytest.raises(client.CloudExError, match="Use sima-cli cloudex disconnect") as exc:
+            client._reconcile_existing_connection(allocation_profile(), store, Mock())
+        assert "sima-cli -i cloudex release " + session["allocation_id"] in str(exc.value)
+        assert store.path(session["session_id"]).read_bytes() == before
+        disconnect.assert_not_called()
+    else:
+        assert client._reconcile_existing_connection(allocation_profile(), store, Mock()) is None
+        disconnect.assert_called_once()
+
+
+@pytest.mark.parametrize("stale_status", ["reconnecting", "recovery failed", "cleanup pending"])
+def test_connected_sibling_precedes_recovery_guards(tmp_path, monkeypatch, stale_status):
+    store = client.SessionStore(tmp_path / "cloudex")
+    stale, live = session_record("b" * 32), session_record("c" * 32)
+    store.write(stale)
+    store.write(live)
+    monkeypatch.setattr(client, "inspect_session", lambda record, _: {
+        "connected": record["session_id"] == live["session_id"],
+        "status": "connected" if record["session_id"] == live["session_id"] else stale_status,
+        "path": "direct",
+    })
+    disconnect = Mock()
+    monkeypatch.setattr(client, "disconnect_session", disconnect)
+    assert client._reconcile_existing_connection(allocation_profile(), store, Mock())["session_id"] == live["session_id"]
+    disconnect.assert_not_called()
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+def test_cleanup_pending_is_retried_and_only_a_failed_retry_blocks_connect(tmp_path, monkeypatch, cleanup_fails):
+    store = client.SessionStore(tmp_path / "cloudex")
+    session = dict(session_record(), status="cleanup-pending")
+    store.write(session)
+    monkeypatch.setattr(client, "_forwarder_running", lambda _: False)
+    monkeypatch.setattr(client, "_remote_status", lambda *_: "closed")
+    disconnect = Mock(side_effect=client.CleanupPendingError("still pending") if cleanup_fails else None)
+    monkeypatch.setattr(client, "disconnect_session", disconnect)
+    if cleanup_fails:
+        with pytest.raises(client.CleanupPendingError):
+            client._reconcile_existing_connection(allocation_profile(), store, Mock())
+        assert store.list() == [session]
+    else:
+        assert client._reconcile_existing_connection(allocation_profile(), store, Mock()) is None
+    disconnect.assert_called_once()
+
+
+def test_expired_cleanup_pending_is_disconnected_and_removed_locally(tmp_path, monkeypatch):
+    store = client.SessionStore(tmp_path / "cloudex")
+    session = dict(session_record(), status="cleanup-pending", expires_at=1)
+    store.write(session)
+    monkeypatch.setattr(client, "_forwarder_running", lambda _: False)
+    monkeypatch.setattr(client, "_remote_status", lambda *_: "not found")
+    api = Mock()
+    monkeypatch.setattr(client.CloudExAPI, "from_session", api)
+    assert client.inspect_session(session, store)["status"] == "disconnected"
+    assert client._reconcile_existing_connection(allocation_profile(), store, Mock()) is None
+    assert store.list() == []
+    api.assert_not_called()
+
+
+@pytest.mark.parametrize("age,remote,expected", [
+    (0, "connected_direct", "reconnecting"),
+    (0, "unavailable", "reconnecting"),
+    (0, "not found", "disconnected"),
+    (0, "closed", "disconnected"),
+    (0, "API error (HTTP 403)", "disconnected"),
+    (121, "connected_direct", "disconnected"),
+    (121, "unavailable", "disconnected"),
+    (-10, "connected_direct", "disconnected"),
+])
+def test_reconnecting_requires_fresh_evidence_and_a_nonterminal_server(tmp_path, monkeypatch, age, remote, expected):
+    from datetime import datetime, timezone
+    now = 1_900_000_000
+    monkeypatch.setattr(client.time, "time", lambda: now)
+    monkeypatch.setattr(client, "_read_report", lambda _: {
+        "status": "reconnecting", "updated_at": datetime.fromtimestamp(now - age, timezone.utc).isoformat(),
+    })
+    monkeypatch.setattr(client, "_forwarder_running", lambda _: True)
+    probe = Mock(return_value=remote)
+    monkeypatch.setattr(client, "_remote_status", probe)
+    store = client.SessionStore(tmp_path / "cloudex")
+    session = session_record()
+    store.write(session)
+    assert client.inspect_session(session, store)["status"] == expected
+    probe.assert_called_once_with(session, store, deadline=now + client.RECOVERY_STATUS_TIMEOUT_SECONDS)
+    if expected == "reconnecting":
+        disconnect = Mock()
+        monkeypatch.setattr(client, "disconnect_session", disconnect)
+        with pytest.raises(client.CloudExError, match="Use sima-cli cloudex disconnect"):
+            client._reconcile_existing_connection(allocation_profile(), store, Mock())
+        disconnect.assert_not_called()
+
+
+@pytest.mark.parametrize("updated_at", [None, "invalid", "2030-01-01T00:00:00", 123])
+def test_invalid_recovery_timestamp_cannot_preserve_a_session(updated_at):
+    assert client._fresh_recovery_report({"updated_at": updated_at}) is False
+
+
+def test_reconnecting_api_check_stops_at_its_transport_deadline(tmp_path, monkeypatch):
+    now = [1_900_000_000]
+    monkeypatch.setattr(client.time, "time", lambda: now[0])
+    def timeout(*args, **kwargs):
+        assert kwargs["timeout"] == 3
+        now[0] += 3
+        raise client.requests.Timeout("timed out")
+    request = Mock(side_effect=timeout)
+    monkeypatch.setattr(client.requests, "request", request)
+    assert client._remote_status(session_record(), client.SessionStore(tmp_path / "cloudex"), deadline=now[0] + 3) == "unavailable"
+    request.assert_called_once()
+
+
+@pytest.mark.parametrize("environment,release_environment", [
+    ("vulcan-staging", "staging"), ("vulcan-production", "production"),
+    ("staging", "staging"), ("production", "production"), ("custom-label", None),
+])
+def test_recovery_release_fallback_uses_a_supported_internal_environment(tmp_path, monkeypatch, environment, release_environment):
+    store = client.SessionStore(tmp_path / "cloudex")
+    store.write(session_record())
+    monkeypatch.setattr(client, "inspect_session", lambda *_: {"connected": False, "status": "recovery failed"})
+    with pytest.raises(client.CloudExError) as exc:
+        client._reconcile_existing_connection(allocation_profile(environment), store, Mock())
+    assert str(exc.value).startswith("Use sima-cli cloudex disconnect")
+    if release_environment:
+        assert "sima-cli -i cloudex release {} --environment {}".format(allocation_profile()["allocation_id"], release_environment) in str(exc.value)
+    else:
+        assert "cloudex release" not in str(exc.value)
+
+
 @pytest.mark.parametrize("http_status,preserve", [
     (429, True), (500, True), (502, True), (503, True), (504, True),
     (401, False), (403, False), (404, False), (409, False), (501, False),

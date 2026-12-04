@@ -422,7 +422,7 @@ def _session_table(rows, show_benchmark=False):
         table.add_column("H→D", justify="right")
         table.add_column("D→H", justify="right")
     for session, status, _measurement in rows:
-        color = "yellow" if status["status"] == "link unverified" else "red"
+        color = "yellow" if status["status"] in {"link unverified", "reconnecting"} else "red"
         display_status = "running (status unknown)" if status["status"] == "link unverified" else status["status"]
         state = "[green]● connected[/green]" if status["connected"] else "[{0}]● {1}[/{0}]".format(color, display_status)
         reason = status.get("reason")
@@ -841,6 +841,8 @@ def _stop_obsolete_forwarders(store, allocation_id, cycle_completed_at, by_attem
         session.pop("forwarder_pid", None)
         session["status"] = "disconnected"
         store.write(session)
+        # A dead pre-cycle forwarder may have left a terminal recovery report.
+        store.runtime_paths(session["session_id"])[2].unlink(missing_ok=True)
 
 
 def _created_before(session, moment, by_attempt=False):

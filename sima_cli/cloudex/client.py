@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -22,6 +23,8 @@ DEFAULT_ROOT = Path.home() / ".sima-cli" / "cloudex"
 FORWARDER_NAME = "kerrigan-p2p-forwarder"
 MACOS_TUNNEL_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
 MACOS_WIREGUARD_INSTALL = "Install WireGuard CLI support with: brew install wireguard-tools"
+RECOVERY_REPORT_MAX_AGE_SECONDS = 120
+RECOVERY_STATUS_TIMEOUT_SECONDS = 3
 TRANSIENT_API_STATUSES = {429, 500, 502, 503, 504}
 CONNECTION_SETUP_TIMEOUT_SECONDS = 60
 RELAY_SETUP_WINDOW_SECONDS = 35
@@ -249,7 +252,7 @@ class CloudExAPI:
                     timeout=min(15, remaining) if remaining is not None else 15,
                 )
             except requests.RequestException as exc:
-                if attempt == 3:
+                if attempt == 3 or (deadline is not None and time.time() >= deadline):
                     transport_failure = isinstance(
                         exc, (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError)
                     ) and not isinstance(exc, requests.exceptions.SSLError)
@@ -778,6 +781,21 @@ def _reconcile_existing_connection(profile, store, progress):
             "Your DevKit may still be reachable. Try again in a minute, or run "
             "sima-cli cloudex disconnect to end the session before connecting again."
         )
+    if any(status["status"] in {"reconnecting", "recovery failed"} for _, status in inspected):
+        message = (
+            "Use sima-cli cloudex disconnect to end the existing session, or check "
+            "sima-cli cloudex list and wait for recovery before retrying."
+        )
+        release_environment = {
+            "production": "production", "staging": "staging",
+            "vulcan-production": "production", "vulcan-staging": "staging",
+        }.get(profile["environment"])
+        if release_environment:
+            message += (
+                " If disconnect cannot finish and you need to end the allocation, use "
+                "sima-cli -i cloudex release {} --environment {}. This releases the device."
+            ).format(profile["allocation_id"], release_environment)
+        raise CloudExError(message)
     for session, _status in inspected:
         progress.update("Cleaning up a previous CloudEx tunnel")
         disconnect_session(session, store, progress, authorize=False)
@@ -1206,12 +1224,13 @@ def disconnect_session(session, store, progress, authorize=True, preserve_log=Fa
     return "disconnected"
 
 
-def _remote_status(session, store):
+def _remote_status(session, store, deadline=None):
     """Return service state, distinguishing transport loss from definite API errors."""
     try:
         remote_session_id = _remote_session_id(session, store)
         remote = CloudExAPI.from_session(session).call(
-            "GET", "/v1/p2p/ice-sessions/" + remote_session_id
+            "GET", "/v1/p2p/ice-sessions/" + remote_session_id,
+            **({"deadline": deadline} if deadline is not None else {})
         )
     except APIError as exc:
         if exc.status == 404:
@@ -1245,31 +1264,49 @@ def _disconnect_reason(*, expired, running, local_status, remote_status):
     return None
 
 
+def _fresh_recovery_report(report):
+    """Never let a live PID give an old recovery report unlimited authority."""
+    try:
+        updated_at = datetime.fromisoformat(report["updated_at"].replace("Z", "+00:00"))
+        if updated_at.tzinfo is None:
+            return False
+        age = time.time() - updated_at.timestamp()
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        return False
+    return 0 <= age <= RECOVERY_REPORT_MAX_AGE_SECONDS
+
+
 def inspect_session(session, store):
     """Return a credential-free connection view; remote errors become status."""
     _runtime, _config, report_path, _log = store.runtime_paths(session["session_id"])
     report = _read_report(report_path)
     running = _forwarder_running(session.get("forwarder_pid"))
-    remote_status = _remote_status(session, store)
     local_status = report.get("status", session.get("status", "unknown"))
+    expired = session_expired(session)
+    if running and not expired and local_status == "reconnecting":
+        # Bound both the API check and the lifetime of local recovery evidence.
+        remote_status = _remote_status(session, store, deadline=time.time() + RECOVERY_STATUS_TIMEOUT_SECONDS)
+    else:
+        remote_status = _remote_status(session, store)
+    remote_exists = (remote_status not in {"not found", "closed", "expired", "unavailable", "unknown"}
+                     and not remote_status.startswith("API error"))
     connected = running and local_status == "connected" and remote_status.startswith("connected_")
     status = (
-        "connected"
-        if connected
-        else "cleanup pending" if session.get("status") == "cleanup-pending"
-        else "link unverified" if running and not session_expired(session)
+        "connected" if connected
+        else "cleanup pending" if not expired and session.get("status") == "cleanup-pending"
+        else "link unverified" if running and not expired
         and local_status == "connected" and remote_status == "unavailable"
+        else "reconnecting" if running and not expired and local_status == "reconnecting"
+        and _fresh_recovery_report(report) and (remote_exists or remote_status == "unavailable")
+        else "recovery failed" if not expired and local_status == "recovery-failed" and (remote_exists or running)
         else "disconnected"
     )
     return {
         "connected": connected,
         "status": status,
-        "reason": _disconnect_reason(
-            expired=session_expired(session),
-            running=running,
-            local_status=local_status,
-            remote_status=remote_status,
-        ),
+        "reason": ("Waiting for the existing network path to recover" if status == "reconnecting"
+                   else _disconnect_reason(expired=expired, running=running,
+                                           local_status=local_status, remote_status=remote_status)),
         "path": report.get("path", session.get("ice_path", "unknown")),
         "remote_status": remote_status,
     }

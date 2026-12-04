@@ -115,9 +115,11 @@ def test_resolver_failures_match(runner):
 
 
 def test_palette_sdk_keeps_existing_container_identity(runner):
-    with patch("sima_cli.sdk.commands.launch_sdk_tool") as launch:
+    with patch("sima_cli.sdk.commands.check_and_start_docker") as preflight, \
+            patch("sima_cli.sdk.commands.launch_sdk_tool") as launch:
         result = runner.invoke(main, ["palette", "sdk", "python", "--version"])
     assert result.exit_code == 0, result.output
+    preflight.assert_called_once_with()
     assert launch.call_args.args[:2] == ("neat", ("python", "--version"))
 
 

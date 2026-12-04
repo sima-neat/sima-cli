@@ -121,6 +121,62 @@ def test_remote_dispatch_uses_running_board_version(version, modern):
         assert install.called is modern
 
 
+@pytest.mark.parametrize('version,expected', [
+    ('3.0.1.9_pib_B0', (3, 0, 1)),
+    ('"3.0.1.9_pib_B0"', (3, 0, 1)),
+    ('3.0.1.9', (3, 0, 1)),
+    ('3.0.0_daily_B1', (3, 0, 0)),
+    ('2.1.3.9_pib_B0', (2, 1, 3)),
+    ('3.0.1.9.2_pib_B0', None),
+    ('3.0.1.bad_pib_B0', None),
+])
+def test_running_image_release_allows_one_numeric_pib_revision(version, expected):
+    assert swu_artifacts.release_tuple(version, image_revision=True) == expected
+
+
+def test_pib_revision_does_not_change_artifact_release_selection():
+    assert swu_artifacts.release_tuple('3.0.1.9_pib_B0') is None
+
+
+@pytest.mark.parametrize('ip', [None, '192.0.2.1'])
+def test_pib_image_update_reaches_full_system_updater(ip):
+    info_source = ('sima_cli.update.remote.get_remote_board_info' if ip
+                   else 'sima_cli.update.local.get_local_board_info')
+    with patch(info_source, return_value=('modalix', '3.0.1.9_pib_B0', '', False, 'elxr')), \
+            patch.object(swu, 'update_system') as install:
+        assert swu.handle_update(None, ip=ip, local_elxr=not ip) is True
+    install.assert_called_once_with(
+        None, 'modalix', ip=ip, passwd='edgeai', internal=False,
+        auto_confirm=False, dryrun=False, reboot=False, signing_cert=None,
+        allow_external_fallback=False, verbose=False)
+
+
+@pytest.mark.parametrize('ip', [None, '192.0.2.1'])
+def test_pib_image_inspection_reaches_ab_tools(ip):
+    info_source = ('sima_cli.update.remote.get_remote_board_info' if ip
+                   else 'sima_cli.update.local.get_local_board_info')
+    state = parse_state(STATE)
+    with patch(info_source, return_value=('modalix', '3.0.1.9_pib_B0', '', False, 'elxr')), \
+            patch.object(swu, 'Target') as target, \
+            patch.object(swu, 'inspect_target', return_value=state) as inspect, \
+            patch.object(swu, 'inspect_overlay') as overlay, \
+            patch.object(swu, 'update_system') as install:
+        assert swu.handle_update(None, ip=ip, inspect=True) is True
+    inspect.assert_called_once_with(target.return_value)
+    overlay.assert_called_once_with(target.return_value, state=state, details=False)
+    target.return_value.close.assert_called_once_with()
+    install.assert_not_called()
+
+
+def test_legacy_pib_image_still_rejects_ab_inspection():
+    with patch('sima_cli.update.local.get_local_board_info',
+               return_value=('modalix', '2.1.3.9_pib_B0', '', False, 'elxr')), \
+            patch.object(swu, 'Target') as target:
+        with pytest.raises(click.ClickException, match='eLxr 3.0'):
+            swu.handle_update(None, inspect=True)
+    target.assert_not_called()
+
+
 @pytest.mark.parametrize('option', ['troot_only'])
 def test_partial_or_unsigned_option_rejected(option):
     with patch('sima_cli.update.remote.get_remote_board_info', return_value=('modalix', '3.0.0', '', False, 'elxr')), \

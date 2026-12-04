@@ -23,7 +23,9 @@ DEFAULT_ROOT = Path.home() / ".sima-cli" / "cloudex"
 FORWARDER_NAME = "kerrigan-p2p-forwarder"
 MACOS_TUNNEL_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
 MACOS_WIREGUARD_INSTALL = "Install WireGuard CLI support with: brew install wireguard-tools"
-RECOVERY_REPORT_MAX_AGE_SECONDS = 120
+# Reports change only on state transitions. Allow scheduling/reporting margin
+# beyond the forwarder's 120-second recovery budget, without trusting a PID forever.
+RECOVERY_REPORT_MAX_AGE_SECONDS = 150
 RECOVERY_STATUS_TIMEOUT_SECONDS = 3
 TRANSIENT_API_STATUSES = {429, 500, 502, 503, 504}
 CONNECTION_SETUP_TIMEOUT_SECONDS = 60
@@ -227,9 +229,12 @@ class CloudExAPI:
     def call(self, method, path, data=None, deadline=None):
         body = json.dumps(data, separators=(",", ":")).encode() if data is not None else b""
         self.last_uncertain = False
+        last_error = None
         for attempt in range(4):
             remaining = deadline - time.time() if deadline is not None else None
             if remaining is not None and remaining <= 0:
+                if last_error is not None:
+                    raise last_error
                 raise CloudExError("CloudEx API request timed out during connection setup")
             timestamp = str(int(time.time()))
             nonce = uuid.uuid4().hex
@@ -252,12 +257,13 @@ class CloudExAPI:
                     timeout=min(15, remaining) if remaining is not None else 15,
                 )
             except requests.RequestException as exc:
+                transport_failure = isinstance(
+                    exc, (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError)
+                ) and not isinstance(exc, requests.exceptions.SSLError)
+                error_type = TransportError if transport_failure else CloudExError
+                last_error = error_type("CloudEx API is unavailable")
                 if attempt == 3 or (deadline is not None and time.time() >= deadline):
-                    transport_failure = isinstance(
-                        exc, (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError)
-                    ) and not isinstance(exc, requests.exceptions.SSLError)
-                    error_type = TransportError if transport_failure else CloudExError
-                    raise error_type("CloudEx API is unavailable") from exc
+                    raise last_error from exc
                 self.last_uncertain = True
             else:
                 if response.ok:
@@ -266,15 +272,16 @@ class CloudExAPI:
                     except ValueError as exc:
                         raise CloudExError("CloudEx API returned an invalid response") from exc
                 detail = response.text[:4096]
+                last_error = APIError(response.status_code, detail)
                 if attempt == 3 or response.status_code not in TRANSIENT_API_STATUSES | {409}:
-                    raise APIError(response.status_code, detail)
+                    raise last_error
                 if response.status_code >= 500:
                     self.last_uncertain = True
             delay = 0.5 * (attempt + 1)
             if deadline is not None:
                 delay = min(delay, max(0, deadline - time.time()))
                 if delay <= 0:
-                    raise CloudExError("CloudEx API request timed out during connection setup")
+                    raise last_error
             time.sleep(delay)
         raise AssertionError("unreachable")
 
@@ -781,21 +788,17 @@ def _reconcile_existing_connection(profile, store, progress):
             "Your DevKit may still be reachable. Try again in a minute, or run "
             "sima-cli cloudex disconnect to end the session before connecting again."
         )
-    if any(status["status"] in {"reconnecting", "recovery failed"} for _, status in inspected):
-        message = (
-            "Use sima-cli cloudex disconnect to end the existing session, or check "
-            "sima-cli cloudex list and wait for recovery before retrying."
+    if any(status["status"] == "recovery failed" for _, status in inspected):
+        raise CloudExError(
+            "Use sima-cli cloudex disconnect to end the existing session before connecting again. "
+            "Automatic recovery has failed; this connect attempt left the session untouched."
         )
-        release_environment = {
-            "production": "production", "staging": "staging",
-            "vulcan-production": "production", "vulcan-staging": "staging",
-        }.get(profile["environment"])
-        if release_environment:
-            message += (
-                " If disconnect cannot finish and you need to end the allocation, use "
-                "sima-cli -i cloudex release {} --environment {}. This releases the device."
-            ).format(profile["allocation_id"], release_environment)
-        raise CloudExError(message)
+    if any(status["status"] == "reconnecting" for _, status in inspected):
+        raise CloudExError(
+            "Use sima-cli cloudex disconnect if you want to end the existing session. "
+            "The tunnel is recovering from a network interruption and was left untouched; "
+            "wait a moment and retry connect."
+        )
     for session, _status in inspected:
         progress.update("Cleaning up a previous CloudEx tunnel")
         disconnect_session(session, store, progress, authorize=False)
@@ -1267,9 +1270,18 @@ def _disconnect_reason(*, expired, running, local_status, remote_status):
 def _fresh_recovery_report(report):
     """Never let a live PID give an old recovery report unlimited authority."""
     try:
-        updated_at = datetime.fromisoformat(report["updated_at"].replace("Z", "+00:00"))
-        if updated_at.tzinfo is None:
+        # Go emits RFC3339Nano with 0-9 fractional digits. Python 3.8-3.10
+        # fromisoformat accepts only 3 or 6; normalize to microseconds first.
+        match = re.fullmatch(
+            r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"
+            r"(?:\.([0-9]{1,9}))?(Z|[+-][0-9]{2}:[0-9]{2})",
+            report["updated_at"],
+        )
+        if not match:
             return False
+        seconds, fraction, zone = match.groups()
+        microseconds = (fraction or "").ljust(6, "0")[:6]
+        updated_at = datetime.fromisoformat(seconds + "." + microseconds + zone.replace("Z", "+00:00"))
         age = time.time() - updated_at.timestamp()
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
         return False
@@ -1290,6 +1302,7 @@ def inspect_session(session, store):
         remote_status = _remote_status(session, store)
     remote_exists = (remote_status not in {"not found", "closed", "expired", "unavailable", "unknown"}
                      and not remote_status.startswith("API error"))
+    remote_terminal = remote_status in {"not found", "closed", "expired"}
     connected = running and local_status == "connected" and remote_status.startswith("connected_")
     status = (
         "connected" if connected
@@ -1298,7 +1311,8 @@ def inspect_session(session, store):
         and local_status == "connected" and remote_status == "unavailable"
         else "reconnecting" if running and not expired and local_status == "reconnecting"
         and _fresh_recovery_report(report) and (remote_exists or remote_status == "unavailable")
-        else "recovery failed" if not expired and local_status == "recovery-failed" and (remote_exists or running)
+        else "recovery failed" if not expired and not remote_terminal
+        and local_status == "recovery-failed" and (remote_exists or running)
         else "disconnected"
     )
     return {

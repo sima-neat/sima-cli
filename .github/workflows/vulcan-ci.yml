@@ -316,6 +316,19 @@ jobs:
           python scripts/check_py_compatibility.py sima_cli --targets "${{ matrix.python-version }}"
           scripts/run-tests.sh compat --versions "${{ matrix.python-version }}" --strict --wheel "$wheel"
 
+      - name: Test CloudEx recovery on the installed wheel
+        run: |
+          set -euo pipefail
+          wheel="$(find "$GITHUB_WORKSPACE/dist" -maxdepth 1 -type f -name 'sima_cli-*.whl' -print -quit)"
+          test -n "$wheel"
+          recovery_venv="$RUNNER_TEMP/cloudex-recovery-compat"
+          python -m venv "$recovery_venv"
+          "$recovery_venv/bin/python" -m pip install "$wheel" pytest
+          cd "$RUNNER_TEMP"
+          "$recovery_venv/bin/python" -m pytest \
+            "$GITHUB_WORKSPACE/tests/unit/test_cloudex_client.py" -q --import-mode=importlib \
+            -k 'forwarder_rfc3339nano_report or immediate_api_failures_keep_their_classification'
+
   docs-translations:
     name: Check documentation translations
     runs-on: ubuntu-latest

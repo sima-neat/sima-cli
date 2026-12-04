@@ -2125,3 +2125,27 @@ def test_power_cycle_drops_dead_forwarder_report_before_repeated_reconnect(tmp_p
     assert commands._reconnect_after_cycle(profile, store, session, "devkit") == connected
     assert len(attempts) == 2
     assert disconnect.call_count == 2
+
+
+def test_stopping_legacy_forwarder_keeps_remote_id_for_direct_cleanup(tmp_path, monkeypatch):
+    from sima_cli.cloudex import client
+    store = SessionStore(tmp_path / "cloudex")
+    local_id, remote_id = "b" * 32, "e" * 32
+    store.write(dict(_record(local_id), created_at=900, forwarder_pid=123))
+    report = store.runtime_paths(local_id)[2]
+    report.parent.mkdir(parents=True)
+    report.write_text(json.dumps({"session_id": remote_id, "status": "recovery-failed"}))
+    monkeypatch.setattr(commands, "_authorize_tunnel_cleanup", Mock())
+    monkeypatch.setattr(commands, "stop_local_forwarder", Mock())
+    commands._stop_obsolete_forwarders(store, ALLOCATION, 1000)
+    session = store.list()[0]
+    assert session["remote_session_id"] == remote_id
+    assert not report.exists()
+    api = Mock()
+    api.call.side_effect = [{"status": "closing"}, {"status": "closed", "cleanup_confirmed": True}]
+    monkeypatch.setattr(client.CloudExAPI, "from_session", Mock(return_value=api))
+    client.disconnect_session(session, store, Mock(), authorize=False)
+    assert [call.args for call in api.call.call_args_list] == [
+        ("DELETE", "/v1/p2p/ice-sessions/" + remote_id),
+        ("GET", "/v1/p2p/ice-sessions/" + remote_id),
+    ]

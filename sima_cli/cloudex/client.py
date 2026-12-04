@@ -226,16 +226,17 @@ class CloudExAPI:
             session["allocation_id"],
         )
 
-    def call(self, method, path, data=None, deadline=None):
+    def call(self, method, path, data=None, deadline=None, *, preserve_deadline_error=False):
         body = json.dumps(data, separators=(",", ":")).encode() if data is not None else b""
         self.last_uncertain = False
         last_error = None
+        last_cause = None
         for attempt in range(4):
             remaining = deadline - time.time() if deadline is not None else None
             if remaining is not None and remaining <= 0:
-                if last_error is not None:
-                    raise last_error
-                raise CloudExError("CloudEx API request timed out during connection setup")
+                if preserve_deadline_error and last_error is not None:
+                    raise last_error from last_cause
+                raise CloudExError("CloudEx API request timed out during connection setup") from last_cause
             timestamp = str(int(time.time()))
             nonce = uuid.uuid4().hex
             headers = {
@@ -262,7 +263,8 @@ class CloudExAPI:
                 ) and not isinstance(exc, requests.exceptions.SSLError)
                 error_type = TransportError if transport_failure else CloudExError
                 last_error = error_type("CloudEx API is unavailable")
-                if attempt == 3 or (deadline is not None and time.time() >= deadline):
+                last_cause = exc
+                if attempt == 3 or (preserve_deadline_error and deadline is not None and time.time() >= deadline):
                     raise last_error from exc
                 self.last_uncertain = True
             else:
@@ -273,6 +275,7 @@ class CloudExAPI:
                         raise CloudExError("CloudEx API returned an invalid response") from exc
                 detail = response.text[:4096]
                 last_error = APIError(response.status_code, detail)
+                last_cause = None
                 if attempt == 3 or response.status_code not in TRANSIENT_API_STATUSES | {409}:
                     raise last_error
                 if response.status_code >= 500:
@@ -281,7 +284,9 @@ class CloudExAPI:
             if deadline is not None:
                 delay = min(delay, max(0, deadline - time.time()))
                 if delay <= 0:
-                    raise last_error
+                    if preserve_deadline_error:
+                        raise last_error from last_cause
+                    raise CloudExError("CloudEx API request timed out during connection setup") from last_cause
             time.sleep(delay)
         raise AssertionError("unreachable")
 
@@ -1231,9 +1236,10 @@ def _remote_status(session, store, deadline=None):
     """Return service state, distinguishing transport loss from definite API errors."""
     try:
         remote_session_id = _remote_session_id(session, store)
+        # Preserve status-probe evidence without changing creation-timeout cleanup.
         remote = CloudExAPI.from_session(session).call(
             "GET", "/v1/p2p/ice-sessions/" + remote_session_id,
-            **({"deadline": deadline} if deadline is not None else {})
+            **({"deadline": deadline, "preserve_deadline_error": True} if deadline is not None else {})
         )
     except APIError as exc:
         if exc.status == 404:
@@ -1296,12 +1302,12 @@ def inspect_session(session, store):
     local_status = report.get("status", session.get("status", "unknown"))
     expired = session_expired(session)
     if running and not expired and local_status == "reconnecting":
-        # Bound both the API check and the lifetime of local recovery evidence.
+        # Use a short request/retry budget, not a hard wall-clock limit:
+        # requests does not bound DNS and times connect/read separately.
+        # The report's age independently bounds local recovery evidence.
         remote_status = _remote_status(session, store, deadline=time.time() + RECOVERY_STATUS_TIMEOUT_SECONDS)
     else:
         remote_status = _remote_status(session, store)
-    remote_exists = (remote_status not in {"not found", "closed", "expired", "unavailable", "unknown"}
-                     and not remote_status.startswith("API error"))
     remote_terminal = remote_status in {"not found", "closed", "expired"}
     connected = running and local_status == "connected" and remote_status.startswith("connected_")
     status = (
@@ -1310,9 +1316,9 @@ def inspect_session(session, store):
         else "link unverified" if running and not expired
         and local_status == "connected" and remote_status == "unavailable"
         else "reconnecting" if running and not expired and local_status == "reconnecting"
-        and _fresh_recovery_report(report) and (remote_exists or remote_status == "unavailable")
-        else "recovery failed" if not expired and not remote_terminal
-        and local_status == "recovery-failed" and (remote_exists or running)
+        and _fresh_recovery_report(report) and not remote_terminal
+        else "recovery failed" if running and not expired and not remote_terminal
+        and local_status == "recovery-failed"
         else "disconnected"
     )
     return {

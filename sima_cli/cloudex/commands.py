@@ -31,6 +31,7 @@ from .client import (
     CloudExError,
     LEASE_EXPIRED,
     SessionStore,
+    _remote_session_id,
     authorize_admin,
     connect,
     decode_key,
@@ -837,7 +838,10 @@ def _stop_obsolete_forwarders(store, allocation_id, cycle_completed_at, by_attem
     ]
     for session in obsolete:
         _authorize_tunnel_cleanup(session)
+        remote_session_id = _remote_session_id(session, store)
         stop_local_forwarder(session)
+        # Older records kept the server ID only in the report we are retiring.
+        session["remote_session_id"] = remote_session_id
         session.pop("forwarder_pid", None)
         session["status"] = "disconnected"
         store.write(session)

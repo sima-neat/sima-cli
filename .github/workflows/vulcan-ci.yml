@@ -326,8 +326,9 @@ jobs:
           "$recovery_venv/bin/python" -m pip install "$wheel" pytest
           cd "$RUNNER_TEMP"
           "$recovery_venv/bin/python" -m pytest \
-            "$GITHUB_WORKSPACE/tests/unit/test_cloudex_client.py" -q --import-mode=importlib \
-            -k 'forwarder_rfc3339nano_report or immediate_api_failures_keep_their_classification'
+            "$GITHUB_WORKSPACE/tests/unit/test_cloudex_client.py" \
+            "$GITHUB_WORKSPACE/tests/unit/test_cloudex_power.py" -q --import-mode=importlib \
+            -k 'forwarder_rfc3339nano_report or immediate_api_failures_keep_their_classification or fresh_live_recovery or only_live_explicit_recovery_failure or creation_deadline_with_already_active or network_failure_cause or stopping_legacy_forwarder'
 
   docs-translations:
     name: Check documentation translations

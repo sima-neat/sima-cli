@@ -1600,12 +1600,10 @@ def test_diagnostics_client_metadata_requires_capability_and_excludes_private_ho
     ("Linux", {"NAME": "Ubuntu", "VERSION_ID": "24.04"}, "Linux (Ubuntu)", "24.04"),
     ("Linux", {"NAME": "Debian GNU/Linux", "VERSION_ID": "12"}, "Linux (Debian GNU Linux)", "12"),
     ("Linux", {}, "Linux", "kernel 6.8.0"),
-    ("Windows", {}, "Windows", "11 (10.0.26100)"),
 ])
 def test_host_diagnostics_uses_os_product_version(system, distribution, expected_type, expected_version, monkeypatch):
     monkeypatch.setattr(client.platform, "system", lambda: system)
     monkeypatch.setattr(client.platform, "mac_ver", lambda: ("15.4.1", (), "arm64"))
-    monkeypatch.setattr(client.platform, "win32_ver", lambda: ("11", "10.0.26100", "", ""))
     monkeypatch.setattr(client.platform, "freedesktop_os_release", lambda: distribution, raising=False)
     monkeypatch.setattr(client.platform, "release", lambda: "6.8.0")
     result = client._host_diagnostic_context()
@@ -1620,3 +1618,41 @@ def test_host_diagnostics_handles_missing_linux_release_file(monkeypatch):
         raise OSError("no os-release")
     monkeypatch.setattr(client.platform, "freedesktop_os_release", missing, raising=False)
     assert client._host_diagnostic_context()["host_os_version"] == "kernel 6.8.0"
+
+
+@pytest.mark.parametrize("via_neatops", [False, True])
+@pytest.mark.parametrize("reason", ["direct", "failed"])
+def test_diagnostics_metadata_failure_does_not_prevent_report(tmp_path, monkeypatch, via_neatops, reason):
+    session = {"session_id": "a" * 32, "remote_session_id": "b" * 32,
+               "diagnostics": True, "diagnostics_version": 2, "diagnostics_metadata": True}
+    api = Mock(allocation_id="allocation")
+    upload = Mock() if via_neatops else None
+    collect = Mock(side_effect=ValueError("invalid OS metadata"))
+    monkeypatch.setattr(client, "_host_diagnostic_context", collect)
+
+    client._submit_diagnostics(api, session, client.SessionStore(tmp_path), reason, upload)
+
+    collect.assert_called_once_with()
+    if via_neatops:
+        upload.assert_called_once_with("allocation", "b" * 32, reason, [])
+        api.call.assert_not_called()
+    else:
+        api.call.assert_called_once()
+        assert api.call.call_args.args == ("PUT", "/v1/p2p/ice-sessions/" + "b" * 32 + "/diagnostics",
+                                          {"reason": reason, "stages": []})
+
+
+@pytest.mark.parametrize("distribution,kernel,expected_type,expected_version", [
+    ({"NAME": "Ubuntu", "VERSION_ID": "24.04"}, "6.6.87.2-microsoft-standard-WSL2", "Linux (Ubuntu WSL2)", "24.04"),
+    ({}, "6.6.87.2-MICROSOFT-standard-WSL2", "Linux (WSL2)", "kernel 6.6.87.2-MICROSOFT-standard-WSL2"),
+    ({"NAME": "Ubuntu", "VERSION_ID": "24.04"}, "6.8.0-generic", "Linux (Ubuntu)", "24.04"),
+    ({}, "6.8.0-generic", "Linux", "kernel 6.8.0-generic"),
+])
+def test_host_diagnostics_identifies_wsl2_without_changing_linux(distribution, kernel, expected_type, expected_version, monkeypatch):
+    monkeypatch.setattr(client.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(client.platform, "freedesktop_os_release", lambda: distribution, raising=False)
+    monkeypatch.setattr(client.platform, "release", lambda: kernel)
+    result = client._host_diagnostic_context()
+    assert result["host_os"] == expected_type
+    assert result["host_os_version"] == expected_version
+    assert client.re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+() -]{0,95}", result["host_os"])

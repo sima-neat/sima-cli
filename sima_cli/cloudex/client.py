@@ -461,12 +461,13 @@ def _host_diagnostic_context():
         name = distribution.get("NAME", "").replace("/", " ")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+() -]{0,79}", name):
             name = distribution.get("ID", "")
-        if name and name != "Linux":
-            os_type = "Linux (" + name + ")"
-        version = distribution.get("VERSION_ID") or distribution.get("VERSION") or "kernel " + platform.release()
-    elif system == "Windows":
-        release, build, _, _ = platform.win32_ver()
-        version = release + " (" + build + ")" if release and build else release or build or platform.release()
+        kernel_release = platform.release()
+        labels = [name] if name and name != "Linux" else []
+        if "microsoft" in kernel_release.casefold():
+            labels.append("WSL2")
+        if labels:
+            os_type = "Linux (" + " ".join(labels) + ")"
+        version = distribution.get("VERSION_ID") or distribution.get("VERSION") or "kernel " + kernel_release
     else:
         version = platform.release()
     values = {"host_os": os_type, "host_os_version": version,
@@ -511,7 +512,11 @@ def _submit_diagnostics(api, session, store, reason, report_diagnostics=None, *,
         stages = stages[-32:]
         extra = {"timing": timing} if timing else {}
         if session.get("diagnostics_metadata") is True:
-            client = _host_diagnostic_context()
+            try:
+                client = _host_diagnostic_context()
+            except Exception:
+                # Host metadata is optional and must not disrupt a connection.
+                client = None
             if client:
                 extra["client"] = client
         if report_diagnostics is not None:

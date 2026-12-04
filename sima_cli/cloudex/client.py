@@ -773,9 +773,10 @@ def _reconcile_existing_connection(profile, store, progress):
             return session
     if any(status["status"] == "link unverified" for _, status in inspected):
         raise CloudExError(
-            "Existing CloudEx tunnel is running but its link cannot be verified. "
-            "Check sima-cli cloudex list before retrying. "
-            "Use sima-cli cloudex disconnect to end the session."
+            "Your existing CloudEx tunnel is still running and was left untouched, "
+            "but its status could not be confirmed with the CloudEx service. "
+            "Your DevKit may still be reachable. Try again in a minute, or run "
+            "sima-cli cloudex disconnect to end the session before connecting again."
         )
     for session, _status in inspected:
         progress.update("Cleaning up a previous CloudEx tunnel")

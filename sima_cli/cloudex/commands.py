@@ -423,9 +423,13 @@ def _session_table(rows, show_benchmark=False):
         table.add_column("D→H", justify="right")
     for session, status, _measurement in rows:
         color = "yellow" if status["status"] == "link unverified" else "red"
-        state = "[green]● connected[/green]" if status["connected"] else "[{0}]● {1}[/{0}]".format(color, status["status"])
-        if status.get("reason"):
-            state += "\n[dim]{}[/dim]".format(escape(status["reason"]))
+        display_status = "running (status unknown)" if status["status"] == "link unverified" else status["status"]
+        state = "[green]● connected[/green]" if status["connected"] else "[{0}]● {1}[/{0}]".format(color, display_status)
+        reason = status.get("reason")
+        if status["status"] == "link unverified":
+            reason = "Tunnel process is running; CloudEx service status check failed. Try again in a minute."
+        if reason:
+            state += "\n[dim]{}[/dim]".format(escape(reason))
         path = status["path"]
         if path == "direct":
             path = "[green]direct[/green]"

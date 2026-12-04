@@ -1478,7 +1478,7 @@ def test_transient_failures_preserve_an_unverified_link(tmp_path, monkeypatch, f
     assert client.inspect_session(session, store)["status"] == ("link unverified" if unverified else "disconnected")
     if unverified:
         before = store.path(session["session_id"]).read_bytes()
-        with pytest.raises(client.CloudExError, match="sima-cli cloudex list.*sima-cli cloudex disconnect"):
+        with pytest.raises(client.CloudExError, match="left untouched.*Try again in a minute.*sima-cli cloudex disconnect"):
             client._reconcile_existing_connection(allocation_profile(), store, Mock())
         disconnect.assert_not_called()
         assert store.path(session["session_id"]).read_bytes() == before

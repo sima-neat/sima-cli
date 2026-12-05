@@ -92,6 +92,7 @@ pip install sima-cli
 | --- | --- |
 | [`sima-cli appzoo`](../../../sima-cli/commands/sima-cli-appzoo.md) | 從 App Zoo 取得範例應用程式。 |
 | [`sima-cli bootimg`](../../../sima-cli/commands/sima-cli-bootimg.md) | 為 SiMa DevKit 準備一個可開機的映像檔。 |
+| [`sima-cli cloudex`](../../../sima-cli/commands/sima-cli-cloudex.md) | 透過加密通道連線到指派給您的 DevKit。 |
 | [`sima-cli device`](../../../sima-cli/commands/sima-cli-device.md) | 在區域網路中搜尋附近的 SiMa.ai 裝置。 |
 | [`sima-cli download`](../../../sima-cli/commands/sima-cli-download.md) | 從指定的網址下載檔案或整個資料夾。 |
 | [`sima-cli install`](../../../sima-cli/commands/sima-cli-install.md) | 安裝 SiMa 套件。 |
@@ -102,8 +103,9 @@ pip install sima-cli
 | [`sima-cli modelzoo`](../../../sima-cli/commands/sima-cli-modelzoo.md) | 從 Model Zoo 存取模型。 |
 | [`sima-cli neat`](../../../sima-cli/commands/sima-cli-neat.md) | 尋找、下載並安裝 Neat 建置產生的成品。 |
 | [`sima-cli network`](../../../sima-cli/commands/sima-cli-network.md) | 在 DevKit 上設定網路 IP 位址。 |
-| [`sima-cli nvme`](../../../sima-cli/commands/sima-cli-nvme.md) | 在 Modalix DevKit 上執行 NVMe 作業。 |
+| [`sima-cli nvme`](../../../sima-cli/commands/sima-cli-nvme.md) | 在搭載 NVMe 儲存裝置的 Modalix SoM 與 DVT DevKit 上執行 NVMe 作業。 |
 | [`sima-cli packages`](../../../sima-cli/commands/sima-cli-packages.md) | 管理 sima-cli 套件登錄檔（列出、檢查、清理等）。 |
+| [`sima-cli palette`](../../../sima-cli/commands/sima-cli-palette.md) | 尋找、下載並安裝 Neat 建置產生的成品。 |
 | [`sima-cli peripherals`](../../../sima-cli/commands/sima-cli-peripherals.md) | 顯示連接到此 DevKit 的攝影機與麥克風。 |
 | [`sima-cli playbooks`](../../../sima-cli/commands/sima-cli-playbooks.md) | 安裝並管理劇本（Codex/Claude）。 |
 | [`sima-cli sdcard`](../../../sima-cli/commands/sima-cli-sdcard.md) | 為 MLSoc DevKit 或 Modalix 的早期測試版本，準備好 SD 卡作為資料儲存裝置。 |
@@ -117,6 +119,7 @@ pip install sima-cli
 - [`sima-cli`](../../../sima-cli/commands/sima-cli.md)
 - [`sima-cli appzoo`](../../../sima-cli/commands/sima-cli-appzoo.md)
 - [`sima-cli bootimg`](../../../sima-cli/commands/sima-cli-bootimg.md)
+- [`sima-cli cloudex`](../../../sima-cli/commands/sima-cli-cloudex.md)
 - [`sima-cli device`](../../../sima-cli/commands/sima-cli-device.md)
 - [`sima-cli download`](../../../sima-cli/commands/sima-cli-download.md)
 - [`sima-cli install`](../../../sima-cli/commands/sima-cli-install.md)
@@ -129,6 +132,7 @@ pip install sima-cli
 - [`sima-cli network`](../../../sima-cli/commands/sima-cli-network.md)
 - [`sima-cli nvme`](../../../sima-cli/commands/sima-cli-nvme.md)
 - [`sima-cli packages`](../../../sima-cli/commands/sima-cli-packages.md)
+- [`sima-cli palette`](../../../sima-cli/commands/sima-cli-palette.md)
 - [`sima-cli peripherals`](../../../sima-cli/commands/sima-cli-peripherals.md)
 - [`sima-cli playbooks`](../../../sima-cli/commands/sima-cli-playbooks.md)
 - [`sima-cli sdcard`](../../../sima-cli/commands/sima-cli-sdcard.md)
@@ -140,6 +144,13 @@ pip install sima-cli
 - [`sima-cli appzoo describe`](../../../sima-cli/commands/sima-cli-appzoo-describe.md)
 - [`sima-cli appzoo get`](../../../sima-cli/commands/sima-cli-appzoo-get.md)
 - [`sima-cli appzoo list`](../../../sima-cli/commands/sima-cli-appzoo-list.md)
+- [`sima-cli cloudex connect`](../../../sima-cli/commands/sima-cli-cloudex-connect.md)
+- [`sima-cli cloudex disconnect`](../../../sima-cli/commands/sima-cli-cloudex-disconnect.md)
+- [`sima-cli cloudex list`](../../../sima-cli/commands/sima-cli-cloudex-list.md)
+- [`sima-cli cloudex login`](../../../sima-cli/commands/sima-cli-cloudex-login.md)
+- [`sima-cli cloudex logout`](../../../sima-cli/commands/sima-cli-cloudex-logout.md)
+- [`sima-cli cloudex power-cycle`](../../../sima-cli/commands/sima-cli-cloudex-power-cycle.md)
+- [`sima-cli cloudex update`](../../../sima-cli/commands/sima-cli-cloudex-update.md)
 - [`sima-cli device discover`](../../../sima-cli/commands/sima-cli-device-discover.md)
 - [`sima-cli mla meminfo`](../../../sima-cli/commands/sima-cli-mla-meminfo.md)
 - [`sima-cli models branches`](../../../sima-cli/commands/sima-cli-models-branches.md)
@@ -155,6 +166,10 @@ pip install sima-cli
 - [`sima-cli packages build`](../../../sima-cli/commands/sima-cli-packages-build.md)
 - [`sima-cli packages list`](../../../sima-cli/commands/sima-cli-packages-list.md)
 - [`sima-cli packages show`](../../../sima-cli/commands/sima-cli-packages-show.md)
+- [`sima-cli palette artifacts`](../../../sima-cli/commands/sima-cli-palette-artifacts.md)
+- [`sima-cli palette download`](../../../sima-cli/commands/sima-cli-palette-download.md)
+- [`sima-cli palette install`](../../../sima-cli/commands/sima-cli-palette-install.md)
+- [`sima-cli palette sdk`](../../../sima-cli/commands/sima-cli-palette-sdk.md)
 - [`sima-cli peripherals describe`](../../../sima-cli/commands/sima-cli-peripherals-describe.md)
 - [`sima-cli peripherals list`](../../../sima-cli/commands/sima-cli-peripherals-list.md)
 - [`sima-cli playbooks apply`](../../../sima-cli/commands/sima-cli-playbooks-apply.md)

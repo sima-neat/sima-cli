@@ -181,8 +181,79 @@ atomic publication continue to protect downloaded artifacts.
 
 CloudEx separates external Arthas access from internal Vulcan access. Without
 `-i`, `cloudex login` uses the Developer Portal, and `cloudex logout` clears only
-Developer Portal credentials. External CloudEx device operations report that
-Arthas support is not available yet; they never use Vulcan credentials or sessions.
+Developer Portal credentials. The key-based commands work without `-i` and never
+use Vulcan credentials or sessions: `connect` with a key file, a key on standard
+input or the hidden prompt of `--key-prompt`, plus `list`, `disconnect`, `update`
+and `power-cycle`.
+The NeatOps lease commands (`devices`, `request`, `release`) refuse without
+`-i` and are hidden from help and from the generated public command reference,
+which `sima-cli -i cloudex --help` lists again under "Internal NeatOps
+commands". `connect --allocation`, a non-production `--environment` and `update
+--branch` refuse without `-i` too; the reference marks each of them as internal
+rather than hiding it, because the generator lists a command's options whether
+or not they are hidden.
+
+#### Connecting with no key at all
+
+`sima-cli cloudex connect`, with no options, signs you in to the Developer
+Portal if you are signed out, lists the DevKits already allocated to you, asks
+which one to connect to, and connects. The connection key is fetched for the
+chosen DevKit, decoded in memory and handed to the tunnel; it is never written
+to disk. Reconnecting after a dropped session is the same command again, because
+a grant's key is reusable for its whole term.
+
+```bash
+sima-cli cloudex connect          # choose among your own DevKits
+sima-cli -i cloudex connect       # the same choice over your Vulcan allocations
+```
+
+On Arthas you do not pick a board and cannot bring one into being: you ask the
+Developer Portal for a profile and a number of days, an operator approves it and
+names the board. So the list is a choice among what you already hold, never a
+search for a free board — `request` is Vulcan's, and stays behind `-i`. Each row
+shows the profile, the granted board's hardware type and DevKit software release
+where the service reports them, the grant's state and when its term ends. Only
+`ready` and `connected` grants are listed; with none, the command says so and
+exits without error, naming any request still waiting for an operator. With
+exactly one, it connects without asking.
+
+Arthas is read through `GET /v1/developer/devkit-requests` and its single-grant
+read. **That surface answers only on the activation host**, which is what
+`arthas-prod` and `arthas-dev` in `sima_cli/data/resources_public.yaml` name:
+Arthas's balancer puts `/v1/*` behind staff sign-in and denies the
+unauthenticated, and the paths carried past it are the appliance's and the
+tunnel's, not the developer's. The activation host is matched ahead of that rule
+and its nginx passes `/v1/developer/` to the service and nothing else. A DevKit's
+connection key carries the console origin instead, for the `/v1/p2p/` routes the
+tunnel uses. Two origins, two jobs; do not collapse them.
+
+`USE_STAGING_DEV_PORTAL` selects both halves at once, because an access token
+minted by one Auth0 tenant is refused by the other deployment. The token must
+carry that deployment's own API audience, which is not the Developer Portal's
+documentation audience. **The audience is not compiled in**: one deployment's
+differs from another's, so it is read at run time from `GET /config.json` on the
+activation host, which the container writes from the very issuer and audience the
+service checks tokens against. A 404 there is a deployment nobody finished, and
+the command says so; a document naming a different sign-in domain than this CLI
+uses is reported as that mismatch rather than as an unexplained 401.
+
+The refresh token stored by portal sign-in is exchanged for an Arthas-audience
+access token at each invocation and kept only in memory, so this path adds no
+credential file of its own. The token it gets back is checked for the audience it
+asked for, because a tenant that has not been told about this API can answer with
+a token for the original audience instead, which every developer route would then
+refuse. Until the tenant offers Arthas as an API audience for this CLI's public
+client (sima-neat/arthas#595), either the exchange is refused or the token comes
+back for the wrong audience, and both say which audience is missing;
+`--key-file` is unaffected. Where a tenant rotates refresh tokens, the
+replacement is written back into the portal's own token file, because the one it
+replaces is dead and the next command would otherwise demand a fresh sign-in;
+where nothing is rotated, nothing is written.
+
+Keep `--key-file`, `--key-stdin` or `--key-prompt` for a key you already hold —
+a connection shared with someone else, among other cases. Supplying a key skips
+sign-in and the listing entirely, and only one of the three may be used at a
+time.
 
 Use `sima-cli -i cloudex ...` (or `sima-cli cloudex -i ...`) for internal Vulcan
 production. `SIMA_CLI_INTERNAL=1` also selects internal access. Internal commands
@@ -216,6 +287,24 @@ ID is printed for inspection, reconnection, or release. A failed or ambiguous
 request is never automatically retried with a new allocation ID. Disconnecting
 a tunnel and logging out retain the device lease; `release` ends it and starts
 server-side cleanup. Existing allocation-key connection commands still work.
+
+The tunnel keeps running after `request` or `connect` returns, until
+`cloudex disconnect` or the end of the lease. It does not depend on the shell
+that started it, so it also works when `request` or `connect` is the only
+command of a terminal session, as in the PowerShell example below.
+
+On Windows, run CloudEx in WSL; the forwarder is packaged for Linux and macOS
+only. The tunnel's interface and route are created inside WSL, not in Windows,
+so run SSH in WSL as well. From PowerShell, for example:
+
+```powershell
+wsl -e bash -lc 'sima-cli -i cloudex request'
+wsl ssh sima@DEVKIT_ADDRESS
+```
+
+While the tunnel is up, it keeps the WSL distribution running even with no WSL
+window open (checked on WSL 2.7.10). Once the tunnel ends, WSL can stop the
+distribution as usual.
 
 The paired Vulcan change publishes `/cli-config.json` and registers the exact
 loopback callback on both dashboard OAuth clients. Deploy that change before
@@ -255,3 +344,19 @@ retain the SDK container for repair. Installer stdout/stderr is preserved, and
 setup does not print its final success message. Selected Studio installation
 failures also stop setup. Qualification failures are not retried by sima-cli;
 legacy installers retain their existing transient retry behavior.
+
+## CloudEx address negotiation
+
+New connections probe the installed native forwarder's `--capabilities` output
+before requesting `stable-v1` addresses. Older or pinned forwarders retain the
+legacy request. An older server's exact unsupported-field refusal is retried
+once without negotiation, using the same request ID and setup deadline.
+Other failures are preserved. Reusing an active connection returns before
+installation or capability probing, so this negotiation does not replace its
+process, addresses or routes.
+
+Stable assignments remain an opt-in control-plane rollout requiring compatible
+Kerrigan appliance/device components and an explicit target allowlist. The CLI
+continues to use the server-returned addresses. Linux/macOS multi-device and NFS
+qualification is required before rollout; capability support alone does not
+establish that qualification.

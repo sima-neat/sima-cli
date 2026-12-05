@@ -103,10 +103,25 @@ parameter is needed. Insight builds viewer URLs from the browser request host
 and the published `videoUI` port instead of treating a local launch hint as a
 shared proxy origin.
 
-SDK setup does not change `launch-url` or `browser-ice-address`. CloudEx DevKit
-pairing remains separate from browser URL routing. `--no-insight` and `--minimal`
-do not write a routing declaration. Reusing an existing container does not run
-this creation-time initialization.
+SDK setup does not change `launch-url`. It leaves `browser-ice-address`
+unchanged except on WSL2, described below. CloudEx DevKit pairing remains
+separate from browser URL routing. `--no-insight` and `--minimal` do not write a
+routing declaration. Reusing an existing container does not run this
+creation-time initialization.
+
+On WSL2 in NAT mode, the default, with Docker Engine installed in the distro,
+sima-cli writes the address of the distro's `eth0` adapter to
+`browser-ice-address` when it creates the SDK container and before every start
+of an existing one, because that address can change when WSL restarts. Insight
+offers it to the browser for WebRTC (the Video Viewer and webcam publishing). A
+browser on Windows cannot use `localhost` for this, because Windows forwards
+only TCP into WSL, and it cannot reach a CloudEx or VPN tunnel address.
+`CONTAINER_HOST_IP` stays the DevKit-facing address. A value written by hand is
+replaced at the next start. In other networking modes, such as mirrored, and
+with Docker Desktop, sima-cli does not write the file. It removes an address it
+wrote earlier, so Insight goes back to `CONTAINER_HOST_IP`, but keeps a value
+changed by hand. Insight reads the file when it starts: after changing it in a
+running container, run `insight-admin restart` inside that container.
 
 Hosted ALB/shared-ingress provisioning must apply its routing override **after
 SDK setup**: write the public URL to `launch-url` and `proxy` to `url-routing`, then

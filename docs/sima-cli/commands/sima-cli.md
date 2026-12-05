@@ -24,6 +24,7 @@ None.
 
 - [`sima-cli appzoo`](./sima-cli-appzoo.md): Access sample apps from the App Zoo.
 - [`sima-cli bootimg`](./sima-cli-bootimg.md): Prepare a bootable image for the SiMa DevKit.
+- [`sima-cli cloudex`](./sima-cli-cloudex.md): Connect to a DevKit allocated to you over an encrypted tunnel.
 - [`sima-cli device`](./sima-cli-device.md): Discover nearby SiMa.ai devices on the local network.
 - [`sima-cli download`](./sima-cli-download.md): Download a file or a whole folder from a given URL.
 - [`sima-cli install`](./sima-cli-install.md): Install SiMa packages.
@@ -34,8 +35,9 @@ None.
 - [`sima-cli modelzoo`](./sima-cli-modelzoo.md): Access models from the Model Zoo.
 - [`sima-cli neat`](./sima-cli-neat.md): Discover, download, and install Neat build artifacts.
 - [`sima-cli network`](./sima-cli-network.md): Setup Network IP address on the DevKit
-- [`sima-cli nvme`](./sima-cli-nvme.md): Perform NVMe operations on the Modalix DevKit.
+- [`sima-cli nvme`](./sima-cli-nvme.md): Perform NVMe operations on Modalix SoM and DVT DevKits with NVMe storage.
 - [`sima-cli packages`](./sima-cli-packages.md): Manage sima-cli package registry (list, inspect, clean, etc.)
+- [`sima-cli palette`](./sima-cli-palette.md): Discover, download, and install Neat build artifacts.
 - [`sima-cli peripherals`](./sima-cli-peripherals.md): Show the cameras and microphones plugged into this DevKit.
 - [`sima-cli playbooks`](./sima-cli-playbooks.md): Install and manage playbooks (Codex/Claude).
 - [`sima-cli sdcard`](./sima-cli-sdcard.md): Prepare the SD Card as a data storage device for MLSoc DevKit or Modalix Early Access Unit
@@ -63,6 +65,7 @@ Options:
 Commands:
   appzoo       Access sample apps from the App Zoo.
   bootimg      Prepare a bootable image for the SiMa DevKit.
+  cloudex      Connect to a DevKit allocated to you over an encrypted...
   device       Discover nearby SiMa.ai devices on the local network.
   download     Download a file or a whole folder from a given URL.
   install      Install SiMa packages.
@@ -72,8 +75,9 @@ Commands:
   modelzoo     Access models from the Model Zoo.
   neat         Discover, download, and install Neat build artifacts.
   network      Setup Network IP address on the DevKit
-  nvme         Perform NVMe operations on the Modalix DevKit.
+  nvme         Perform NVMe operations on Modalix SoM and DVT DevKits...
   packages     Manage sima-cli package registry (list, inspect, clean, etc.)
+  palette      Discover, download, and install Neat build artifacts.
   peripherals  Show the cameras and microphones plugged into this DevKit.
   playbooks    Install and manage playbooks (Codex/Claude).
   sdcard       Prepare the SD Card as a data storage device for MLSoc...

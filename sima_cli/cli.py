@@ -1,6 +1,7 @@
 import os
 import shutil
 import sys
+from sima_cli.auth.token_lock import remove_token_file
 from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 import click
@@ -273,7 +274,10 @@ def logout_cmd(ctx):
         full_path = os.path.join(sima_cli_dir, filename)
         if os.path.exists(full_path):
             try:
-                os.remove(full_path)
+                if filename == ".tokens.json":
+                    remove_token_file(full_path)
+                else:
+                    os.remove(full_path)
             except Exception as e:
                 click.echo(f"⚠️ Failed to delete {full_path}: {e}", err=True)
 
@@ -902,7 +906,7 @@ def _show_neat_install_fallback(component: str) -> None:
 @click.option("-v", "--version", help="SDK version (required for SDK-dependent components unless --metadata is provided)")
 @click.option("-m", "--mirror", help="URL to a metadata.json file for generic installation")
 @click.option("-t", "--tag", help="Tag of the package. With --neat, metadata variant type such as minimum.")
-@click.option("--neat", "use_neat", is_flag=True, help="Install from Neat artifacts using the Neat package resolver.")
+@click.option("--neat", "--palette", "use_neat", is_flag=True, help="Install from Palette (Neat) artifacts using the shared package resolver.")
 @click.option(
     "--vulcan",
     "use_vulcan",
@@ -916,14 +920,14 @@ def _show_neat_install_fallback(component: str) -> None:
     metavar=ENV_METAVAR,
     callback=_normalize_environment_option,
     default=None,
-    help="Neat artifact environment. Used with --neat or --vulcan. Defaults to production.",
+    help="Artifact environment. Used with --palette, --neat, or --vulcan. Defaults to production.",
 )
 @click.option(
     "--base-url",
     "vulcan_base_url",
     default=None,
     envvar="SIMA_NEAT_BASE_URL",
-    help="Override the Neat artifact base URL. Used with --neat or --vulcan.",
+    help="Override the artifact base URL. Used with --palette, --neat, or --vulcan.",
 )
 @click.option(
     "-d",
@@ -933,7 +937,7 @@ def _show_neat_install_fallback(component: str) -> None:
     type=click.Path(file_okay=False, dir_okay=True, path_type=str),
     help="Directory where package resources are downloaded and installed.",
 )
-@click.option("--json", "json_output", is_flag=True, help="With --neat or --vulcan, print resolved metadata URL and exit.")
+@click.option("--json", "json_output", is_flag=True, help="With --palette, --neat, or --vulcan, print resolved metadata URL and exit.")
 @click.option(
     "-f",
     "--force",
@@ -1168,7 +1172,7 @@ NVME_OPERATIONS = ("format", "remount")
 @click.pass_context
 def nvme_cmd(ctx, operation):
     """
-    Perform NVMe operations on the Modalix DevKit.
+    Perform NVMe operations on Modalix SoM and DVT DevKits with NVMe storage.
 
     Available operations:
 

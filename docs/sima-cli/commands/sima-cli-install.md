@@ -17,15 +17,15 @@ sima-cli install [OPTIONS] [COMPONENT]
 | `-v, --version` | SDK version (required for SDK-dependent components unless --metadata is provided) |
 | `-m, --mirror` | URL to a metadata.json file for generic installation |
 | `-t, --tag` | Tag of the package. With --neat, metadata variant type such as minimum. |
-| `--neat` | Install from Neat artifacts using the Neat package resolver. |
+| `--neat, --palette` | Install from Palette (Neat) artifacts using the shared package resolver. |
 | `--vulcan` | Install from Neat/Vulcan artifacts. Compatibility alias for --neat. |
 | `--dev` | Use dev artifacts. |
 | `--stg, --staging` | Use staging artifacts. |
 | `--prd, --prod` | Use production artifacts. |
-| `--env` | Neat artifact environment. Used with --neat or --vulcan. Defaults to production. |
-| `--base-url` | Override the Neat artifact base URL. Used with --neat or --vulcan. |
+| `--env` | Artifact environment. Used with --palette, --neat, or --vulcan. Defaults to production. |
+| `--base-url` | Override the artifact base URL. Used with --palette, --neat, or --vulcan. |
 | `-d, --install-dir` | Directory where package resources are downloaded and installed. (default: .) |
-| `--json` | With --neat or --vulcan, print resolved metadata URL and exit. |
+| `--json` | With --palette, --neat, or --vulcan, print resolved metadata URL and exit. |
 | `-f, --force` | Force installation even if compatibility checks fail. |
 
 ## Arguments
@@ -82,22 +82,22 @@ Options:
                                   installation
   -t, --tag TEXT                  Tag of the package. With --neat, metadata
                                   variant type such as minimum.
-  --neat                          Install from Neat artifacts using the Neat
-                                  package resolver.
+  --neat, --palette               Install from Palette (Neat) artifacts using
+                                  the shared package resolver.
   --vulcan                        Install from Neat/Vulcan artifacts.
                                   Compatibility alias for --neat.
   --dev                           Use dev artifacts.
   --stg, --staging                Use staging artifacts.
   --prd, --prod                   Use production artifacts.
   --env [dev|stg|staging|prd|prod|production]
-                                  Neat artifact environment. Used with --neat
-                                  or --vulcan. Defaults to production.
-  --base-url TEXT                 Override the Neat artifact base URL. Used
-                                  with --neat or --vulcan.
+                                  Artifact environment. Used with --palette,
+                                  --neat, or --vulcan. Defaults to production.
+  --base-url TEXT                 Override the artifact base URL. Used with
+                                  --palette, --neat, or --vulcan.
   -d, --install-dir DIRECTORY     Directory where package resources are
                                   downloaded and installed.  [default: .]
-  --json                          With --neat or --vulcan, print resolved
-                                  metadata URL and exit.
+  --json                          With --palette, --neat, or --vulcan, print
+                                  resolved metadata URL and exit.
   -f, --force                     Force installation even if compatibility
                                   checks fail.
   --help                          Show this message and exit.

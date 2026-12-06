@@ -806,3 +806,47 @@ def test_diagnostics_report_uses_cached_neatops_token_without_reauthentication(a
         timeout=3, headers={"Authorization": "Bearer private-access"},
         json=expected,
     )
+
+
+
+def test_allocation_profile_carries_device_id_and_location(monkeypatch):
+    api = Mock()
+    api.call.side_effect = [
+        {"allocations": [{"session_id": AID, "status": "ready", "cluster_id": "lab",
+                          "target_id": "modalix-actual-123"}],
+         "devices": [{"cluster_id": "lab", "id": "modalix-actual-123", "geo": "Toronto"}]},
+        dict(PROFILE),
+    ]
+    profile = commands._allocation_profile(api, AID)
+    assert profile["device_id"] == "modalix-actual-123"
+    assert profile["location"] == "Toronto"
+
+
+
+def test_existing_internal_sessions_get_inventory_location_without_reconnect(monkeypatch):
+    sessions = [{"environment": "vulcan-production", "allocation_id": AID,
+                 "device_id": "board-123"},
+                {"environment": "vulcan-production", "allocation_id": AID}]
+    api = Mock()
+    api.call.return_value = {
+        "allocations": [{"session_id": AID, "cluster_id": "lab", "target_id": "board-123"}],
+        "devices": [{"id": "board-123", "cluster_id": "lab", "geo": "Toronto"},
+                    {"id": "board-123", "cluster_id": "other-lab", "geo": "Wrong location"}],
+    }
+    factory = Mock(return_value=api)
+    monkeypatch.setattr(commands, "NeatOps", factory)
+    monkeypatch.setattr(commands, "_internal_cloudex", lambda: True)
+    result = commands._with_inventory_metadata(sessions)
+    assert all(s["location"] == "Toronto" and s["device_id"] == "board-123" for s in result)
+    assert "location" not in sessions[0]
+    factory.assert_called_once_with("production")
+    api.call.assert_called_once_with("GET", "/devkits")
+
+
+def test_missing_inventory_credentials_keep_cached_metadata(monkeypatch):
+    session = {"environment": "vulcan-staging", "allocation_id": AID, "device_id": "board-123"}
+    api = Mock()
+    api.call.side_effect = CloudExError("sign-in required")
+    monkeypatch.setattr(commands, "NeatOps", Mock(return_value=api))
+    monkeypatch.setattr(commands, "_internal_cloudex", lambda: True)
+    assert commands._with_inventory_metadata([session]) == [session]

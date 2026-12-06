@@ -190,6 +190,8 @@ def test_connect_persists_connected_session_and_removes_ephemeral_config(tmp_pat
         "diagnostics_metadata": path == "direct",
         "expires_at": "9999999999",
         "target_id": "ll2",
+        "device_id": "modalix-actual-id",
+        "location": "Toronto lab",
         "wireguard": {"remote_address": "10.252.1.2/32"},
     }
     api = Mock()
@@ -224,6 +226,8 @@ def test_connect_persists_connected_session_and_removes_ephemeral_config(tmp_pat
     else:
         brew.assert_not_called()
     assert result["device"] == "ll2"
+    assert result["device_id"] == "modalix-actual-id"
+    assert result["location"] == "Toronto lab"
     assert result["target"] == "10.252.1.2"
     assert result["ice_path"] == path
     assert result["expires_at"] == 9999999999.0
@@ -1953,3 +1957,12 @@ def test_host_diagnostics_identifies_wsl2_without_changing_linux(distribution, k
     assert result["host_os"] == expected_type
     assert result["host_os_version"] == expected_version
     assert client.re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+() -]{0,95}", result["host_os"])
+
+
+@pytest.mark.parametrize("payload,expected", [
+    ({"session_id": "s", "allocation_id": "a"}, {}),
+    ({"device": {"id": "actual-id", "location": "Lab"}}, {"device_id": "actual-id", "location": "Lab"}),
+    ({"target_id": "board-1"}, {"device_id": "board-1"}),
+])
+def test_device_metadata_never_substitutes_session_or_allocation_ids(payload, expected):
+    assert client.device_metadata(payload) == expected

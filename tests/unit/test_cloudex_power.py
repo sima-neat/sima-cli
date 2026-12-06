@@ -102,6 +102,7 @@ class FakeAPI:
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
+    monkeypatch.setattr(commands, "_with_inventory_metadata", lambda sessions: sessions)
     store = SessionStore(tmp_path)
     api = FakeAPI()
     monkeypatch.setattr(commands, "_store", lambda: store)
@@ -2149,3 +2150,50 @@ def test_stopping_legacy_forwarder_keeps_remote_id_for_direct_cleanup(tmp_path, 
         ("DELETE", "/v1/p2p/ice-sessions/" + remote_id),
         ("GET", "/v1/p2p/ice-sessions/" + remote_id),
     ]
+
+
+
+def test_power_cycle_ignores_expired_records_when_selecting(env):
+    env.store.write(dict(_record("e" * 32, OTHER_ALLOCATION, "expired-board"), expires_at=1))
+    env.store.write(_record())
+    result = invoke(["--yes", "--no-reconnect"])
+    assert result.exit_code == 0, result.output
+    assert "expired-board" not in result.output
+    assert env.api.profiles[0]["allocation_id"] == ALLOCATION
+    assert len(env.api.posts()) == 1
+
+
+def test_power_cycle_only_expired_records_sends_nothing(env):
+    env.store.write(dict(_record(), expires_at=1))
+    result = invoke(["--yes"])
+    assert result.exit_code == 0, result.output
+    assert "No unexpired CloudEx connections" in result.output
+    assert env.api.calls == []
+
+
+def test_power_cycle_picker_receives_only_unexpired_records(env, monkeypatch):
+    env.store.write(dict(_record("c" * 32, "c" * 32, "expired-board"), expires_at=1))
+    env.store.write(_record())
+    env.store.write(_record("e" * 32, OTHER_ALLOCATION, "second-board"))
+    monkeypatch.setattr(commands, "_interactive_session_selection_available", lambda: True)
+    chooser = Mock(side_effect=lambda sessions: sessions[:1])
+    monkeypatch.setattr(commands, "_choose_session", chooser)
+    result = invoke(["--yes", "--no-reconnect"])
+    assert result.exit_code == 0, result.output
+    assert len(chooser.call_args.args[0]) == 2
+    assert all(s["device"] != "expired-board" for s in chooser.call_args.args[0])
+
+
+
+def test_power_cycle_reconnect_profile_retains_board_metadata():
+    record = dict(_record(), device_id="actual-board-123", location="Toronto")
+    profile = commands._session_profile(record)
+    assert profile["device_id"] == "actual-board-123"
+    assert profile["location"] == "Toronto"
+
+
+def test_expired_session_cannot_start_a_power_cycle(env):
+    env.store.write(dict(_record(), expires_at=1))
+    result = invoke(["--session", "bbb", "--yes"])
+    assert result.exit_code == 1
+    assert env.api.calls == []

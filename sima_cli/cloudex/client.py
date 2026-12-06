@@ -771,6 +771,22 @@ def _wait_forwarder(session_id, process, report_path, log_path, deadline, progre
     )
 
 
+def device_metadata(source):
+    """Read board identity separately from allocation and ICE session IDs."""
+    nested = source.get("device")
+    nested = nested if isinstance(nested, dict) else {}
+    result = {}
+    for field, keys in (("device_id", ("device_id", "target_id", "devkit_id")),
+                        ("location", ("location", "device_location", "geo"))):
+        for values, candidates in ((source, keys), (nested, keys + (("id",) if field == "device_id" else ()))):
+            value = next((values[k] for k in candidates
+                          if isinstance(values.get(k), str) and values[k].strip()), None)
+            if value:
+                result[field] = value
+                break
+    return result
+
+
 def _device_label(allocated, allocation_id):
     for key in ("target_id", "device_id", "devkit_id", "device_name", "name"):
         value = allocated.get(key)
@@ -1081,7 +1097,8 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
                 expires_at=expires_at,
                 ice_path=report.get("path", "unknown"),
                 target=target,
-                device=_device_label(allocated, api.allocation_id),
+                device=_device_label(dict(profile, **allocated), api.allocation_id),
+                **dict(device_metadata(profile), **device_metadata(allocated)),
             )
             store.write(session)
             store.clear_recovery(session_id)

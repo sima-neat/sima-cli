@@ -35,6 +35,7 @@ from .client import (
     authorize_admin,
     connect,
     decode_key,
+    device_metadata,
     disconnect_requires_admin,
     disconnect_session,
     find_forwarder,
@@ -258,16 +259,18 @@ def _devkit_table(rows):
     `hardware_type` and `firmware_version` tell two grants of one profile
     apart, and both are omitted -- not null -- wherever no board has been named
     or a board has reported nothing, including on a service that predates them.
-    The short request ID is always shown, so two rows are never identical even
-    with neither field present.
+    The short request ID distinguishes grants; the board ID and location are
+    shown separately when the service supplies them.
     """
-    table = Table("#", "DevKit", "Hardware", "Software", "State", "Expires", "ID",
+    table = Table("#", "DevKit", "Device ID", "Location", "Hardware", "Software", "State", "Expires", "Request",
                   title="DevKits allocated to you", header_style="bold cyan",
                   border_style="bright_black")
     for index, row in enumerate(rows, 1):
         table.add_row(
             str(index),
             _cell(row.get("profile_name"), "Unknown"),
+            _cell(device_metadata(row).get("device_id")),
+            _cell(device_metadata(row).get("location")),
             _cell(row.get("hardware_type")),
             _cell(reported_value(row.get("firmware_version"))),
             _cell(row.get("state"), "unknown"),
@@ -278,11 +281,11 @@ def _devkit_table(rows):
 
 
 def _vulcan_table(rows):
-    table = Table("#", "DevKit", "Allocation", "State", title="DevKits allocated to you",
+    table = Table("#", "DevKit", "Device ID", "Allocation", "State", title="DevKits allocated to you",
                   header_style="bold cyan", border_style="bright_black")
     for index, (allocation, name) in enumerate(rows, 1):
         table.add_row(str(index), _cell(name or allocation.get("target_id"), "Unknown"),
-                      _short(allocation.get("session_id")),
+                      _cell(allocation.get("target_id")), _short(allocation.get("session_id")),
                       _cell(allocation.get("status"), "unknown"))
     return table
 
@@ -368,7 +371,8 @@ def _connect_allocated_devkit(verbose=False, attempts=None, transport="auto"):
         return
     chosen = _select_devkit(rows, _devkit_table(rows))
     # The key is decoded straight into a connection profile and never stored.
-    profile = decode_key(api.key(chosen.get("id")))
+    profile = dict(decode_key(api.key(chosen.get("id"))))
+    profile.update(device_metadata(chosen))
     _connect_profile(profile, verbose=verbose, attempts=attempts, transport=transport)
 
 
@@ -401,6 +405,36 @@ def _connect_allocated_vulcan_devkit(environment, verbose=False, attempts=None, 
                      diagnostics_api=api)
 
 
+def _with_inventory_metadata(sessions):
+    """Fill older internal records from inventory without opening a sign-in flow."""
+    if not _internal_cloudex():
+        return sessions
+    inventories = {}
+    enriched = []
+    for session in sessions:
+        environment = session.get("environment")
+        if (environment not in {"vulcan-production", "vulcan-staging"}
+                or (session.get("device_id") and session.get("location"))):
+            enriched.append(session)
+            continue
+        if environment not in inventories:
+            try:
+                inventories[environment] = NeatOps(environment[len("vulcan-"):]).call("GET", "/devkits")
+            except CloudExError:
+                inventories[environment] = {}
+        inventory = inventories[environment]
+        allocation = next((a for a in inventory.get("allocations", [])
+                           if a.get("session_id") == session.get("allocation_id")), {})
+        board = next((d for d in inventory.get("devices", [])
+                      if allocation.get("target_id") and
+                      (d.get("cluster_id"), d.get("id")) ==
+                      (allocation.get("cluster_id"), allocation.get("target_id"))), {})
+        metadata = device_metadata(allocation)
+        metadata.update({k: v for k, v in device_metadata(board).items() if k == "location"})
+        enriched.append(dict(session, **{k: v for k, v in metadata.items() if not session.get(k)}))
+    return enriched
+
+
 def _session_table(rows, show_benchmark=False):
     stream_counts = {
         measurement.get("parallel_streams") for _session, _status, measurement in rows
@@ -411,7 +445,8 @@ def _session_table(rows, show_benchmark=False):
         title += " · {} parallel streams/direction".format(next(iter(stream_counts)))
     table = Table(title=title, header_style="bold cyan", border_style="bright_black")
     table.add_column("State")
-    table.add_column("Device", style="bold")
+    table.add_column("Device ID", style="bold", overflow="fold")
+    table.add_column("Location")
     if not show_benchmark:
         table.add_column("Session")
     table.add_column("Path")
@@ -440,7 +475,8 @@ def _session_table(rows, show_benchmark=False):
             path = "[dim]{}[/dim]".format(path)
         values = [
             state,
-            session.get("device", "DevKit " + _short(session.get("allocation_id"))),
+            _cell(device_metadata(session).get("device_id")),
+            _cell(device_metadata(session).get("location")),
         ]
         if not show_benchmark:
             values.append(_short(session.get("session_id")))
@@ -686,10 +722,11 @@ def _choose_sessions(sessions):
 
 
 def _session_choice_label(session):
-    device = session.get("device", "DevKit " + _short(session.get("allocation_id")))
     expiry = _expiry_text(session.get("expires_at")).replace("\n", " · ")
-    return "{} · {} · {} · {}".format(
-        device, _short(session.get("session_id")), session.get("target", "unknown endpoint"), expiry
+    metadata = device_metadata(session)
+    return "Device ID: {} · Location: {} · Session: {} · {} · {}".format(
+        metadata.get("device_id", "—"), metadata.get("location", "—"),
+        _short(session.get("session_id")), session.get("target", "unknown endpoint"), expiry
     )
 
 
@@ -770,6 +807,7 @@ def _session_profile(session):
         "requester": session["requester"],
         "allocation_id": session["allocation_id"],
         "allocation_secret": session["api_secret"],
+        **device_metadata(session),
     }
 
 
@@ -1042,8 +1080,12 @@ def _run_power_cycle(session_id, key_file, key_stdin, yes, no_reconnect, abandon
                 profile = key_profile
                 session = _allocation_session(sessions, profile["allocation_id"])
             elif sessions or session_id:
+                eligible = _with_inventory_metadata([s for s in sessions if not session_expired(s)])
+                if not eligible and not session_id:
+                    console.print("[dim]No unexpired CloudEx connections are recorded.[/dim]")
+                    return
                 session = _select_recorded_sessions(
-                    sessions, session_id, _choose_session,
+                    eligible, session_id, _choose_session,
                     "Multiple sessions are recorded; use --session ID.",
                 )
                 if not session:
@@ -1207,7 +1249,7 @@ def power_cycle_command(session_id, key_file, key_stdin, yes, no_reconnect, aban
 def list_command(benchmark, duration):
     """List locally recorded CloudEx connections."""
     store = _store()
-    sessions = store.list()
+    sessions = _with_inventory_metadata([s for s in store.list() if not session_expired(s)])
     if not sessions:
         console.print("[dim]No CloudEx connections are recorded.[/dim]")
         return
@@ -1228,6 +1270,8 @@ def list_command(benchmark, duration):
     rows = []
     for session in sessions:
         status = inspect_session(session, store)
+        if status.get("reason") == LEASE_EXPIRED:
+            continue
         measurement = {}
         if benchmark and status["connected"]:
             device = session.get("device", _short(session["session_id"]))
@@ -1239,12 +1283,13 @@ def list_command(benchmark, duration):
                     measurement = {"error": str(exc)}
                     progress.warning("Benchmark unavailable for {}".format(device))
         rows.append((session, status, measurement))
+    if not rows:
+        console.print("[dim]No CloudEx connections are recorded.[/dim]")
+        return
     console.print(_session_table(rows, show_benchmark=benchmark))
-    if any(status.get("reason") == LEASE_EXPIRED for _session, status, _measurement in rows):
-        console.print("Run sima-cli cloudex disconnect to remove expired records.", markup=False, soft_wrap=True)
     if benchmark:
         console.print("[bold cyan]Allocation expiry[/bold cyan]")
-        for session in sessions:
+        for session, _status, _measurement in rows:
             label = session.get("device", "DevKit " + _short(session.get("allocation_id")))
             console.print("  {}: {}".format(label, _expiry_text(session.get("expires_at")).replace("\n", " · ")))
     if benchmark and any(row[2].get("error") for row in rows):
@@ -1293,6 +1338,11 @@ def _allocation_profile(api, allocation_id, timeout=180):
                 profile = api.call("POST", "/devkits/allocations/" + allocation_id + "/profile", {})
                 # Reuse the same strict profile validation as manually supplied keys.
                 profile = decode_key(base64.b64encode(json.dumps(profile).encode()).decode())
+                profile.update(device_metadata(allocation))
+                board = next((d for d in inventory.get("devices", [])
+                              if (d.get("cluster_id"), d.get("id")) ==
+                              (allocation.get("cluster_id"), allocation.get("target_id"))), {})
+                profile.update({k: v for k, v in device_metadata(board).items() if k == "location"})
                 progress.success("Device is ready")
                 return profile
             if time.monotonic() >= deadline:

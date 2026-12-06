@@ -11,6 +11,7 @@ from sima_cli.cloudex import commands
 
 @pytest.fixture(autouse=True)
 def _authorize_cloudex(monkeypatch):
+    monkeypatch.setattr(commands, "_with_inventory_metadata", lambda sessions: sessions)
     authorize = Mock()
     monkeypatch.setattr(commands, "authorize_admin", authorize)
     return authorize
@@ -21,6 +22,7 @@ def _session(session_id, device):
         "session_id": session_id,
         "allocation_id": "a" * 32,
         "device": device,
+        "device_id": device,
         "target": "10.252.1.2",
         "ice_path": "direct",
         "expires_at": 2_000_000_000,
@@ -379,6 +381,7 @@ def test_disconnect_expired_record_does_not_request_admin_authorization(monkeypa
 
 
 def test_list_shows_relative_and_absolute_allocation_expiry(monkeypatch):
+    monkeypatch.setenv("COLUMNS", "240")
     store = Mock()
     store.list.return_value = [_session("a" * 32, "one")]
     monkeypatch.setattr(commands, "_store", Mock(return_value=store))
@@ -424,7 +427,7 @@ def test_list_shows_why_a_session_is_not_connected(monkeypatch):
     assert "cloudex disconnect" not in result.output
 
 
-def test_list_tells_how_to_remove_expired_records(monkeypatch):
+def test_list_hides_records_reported_as_expired(monkeypatch):
     result = _list(monkeypatch, [
         _disconnected(commands.LEASE_EXPIRED),
         {"connected": True, "status": "connected", "reason": commands.LEASE_EXPIRED, "path": "direct"},
@@ -432,9 +435,10 @@ def test_list_tells_how_to_remove_expired_records(monkeypatch):
     ])
 
     assert result.exit_code == 0, result.output
-    assert "● connected" in result.output
-    assert result.output.count("lease expired") == 2
-    assert result.output.count("Run sima-cli cloudex disconnect to remove expired records.") == 1
+    assert "devkit-0" not in result.output
+    assert "devkit-1" not in result.output
+    assert "devkit-2" in result.output
+    assert "lease expired" not in result.output
 
 
 def test_expiry_text_marks_expired_sessions():
@@ -444,6 +448,7 @@ def test_expiry_text_marks_expired_sessions():
 
 
 def test_list_benchmark_reports_both_directions_and_leaves_failed_tunnel_connected(monkeypatch):
+    monkeypatch.setenv("COLUMNS", "240")
     store = Mock()
     sessions = [_session("a" * 32, "one"), _session("b" * 32, "two")]
     store.list.return_value = sessions
@@ -502,3 +507,46 @@ def test_session_table_explains_running_tunnels_with_unknown_service_status():
         "Tunnel process is running; CloudEx service status check failed. Try again in a minute."
     )
     assert status["status"] == "link unverified"
+
+
+@pytest.mark.parametrize("benchmark", [False, True])
+def test_list_skips_expired_records_before_inspection(monkeypatch, benchmark):
+    expired = dict(_session("a" * 32, "expired-board"), expires_at=1)
+    active = dict(_session("b" * 32, "active-board"), device_id="device-123456789",
+                  location="San Jose [lab]")
+    store = Mock()
+    store.list.return_value = [expired, active]
+    monkeypatch.setattr(commands, "_store", lambda: store)
+    inspect = Mock(return_value={"connected": False, "status": "disconnected", "path": "direct"})
+    monkeypatch.setattr(commands, "inspect_session", inspect)
+    monkeypatch.setattr(commands, "find_forwarder", lambda: "/unused")
+    monkeypatch.setenv("COLUMNS", "260")
+    result = invoke_main(["cloudex", "list"] + (["--benchmark"] if benchmark else []))
+    assert result.exit_code == 0, result.output
+    inspect.assert_called_once_with(active, store)
+    assert "expired-board" not in result.output
+    assert "device-123456789" in result.output
+    assert "San Jose [lab]" in result.output
+    assert "Device ID" in result.output
+    store.delete.assert_not_called()
+
+
+def test_choice_label_distinguishes_device_and_session_ids():
+    record = dict(_session("b" * 32, "Modalix"), device_id="actual-device-123", location="Toronto")
+    label = commands._session_choice_label(record)
+    assert label.startswith("Device ID: actual-device-123 ·")
+    assert "Modalix" not in label
+    assert "Session: bbbbbbbb" in label
+    assert "Location: Toronto" in label
+
+
+def test_list_only_expired_records_does_not_probe(monkeypatch):
+    store = Mock()
+    store.list.return_value = [dict(_session("a" * 32, "old-board"), expires_at=1)]
+    monkeypatch.setattr(commands, "_store", lambda: store)
+    inspect = Mock()
+    monkeypatch.setattr(commands, "inspect_session", inspect)
+    result = invoke_main(["cloudex", "list"])
+    assert result.exit_code == 0, result.output
+    assert "No CloudEx connections" in result.output
+    inspect.assert_not_called()

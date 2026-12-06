@@ -1091,22 +1091,16 @@ def resolve_edgematic_studio_choice(
     skip_requested: bool = False,
     auto_install: bool = False,
 ) -> Tuple[bool, bool]:
-    """
-    Decide whether setup installs Edgematic Studio and publishes its port.
+    """Return (install, publish_port) only for explicit Studio requests.
 
-    Setup reserves the HTTP port before container creation, then asks about
-    installation after Model Compiler and the browser editor extensions.
-
-    Returns (install, publish_port).
+    interactive and auto_install are retained for compatibility; neither opts in.
     """
-    if skip_requested:
-        print("ℹ️  Skipping Edgematic Studio (--no-edgematic-studio).")
+    if skip_requested or not (install_requested or port_only):
         return False, False
 
     extension_install_args = _edgematic_studio_install_args()
     if not extension_install_args:
-        if install_requested or port_only:
-            print("ℹ️  Edgematic Studio is not available on this host platform; skipping.")
+        print("ℹ️  Edgematic Studio is not available on this host platform; skipping.")
         return False, False
 
     if port_only and not install_requested:
@@ -1117,40 +1111,7 @@ def resolve_edgematic_studio_choice(
         )
         return False, True
 
-    if not (interactive or auto_install or install_requested):
-        print(
-            "ℹ️  Edgematic Studio is opt-in and will not be installed. Pass "
-            "--edgematic-studio to install it, or --edgematic-studio-port to publish "
-            "its port for a manual install."
-        )
-        return False, False
-
-    console.print(
-        Panel(
-            "Edgematic Studio is a browser-based development environment for AI "
-            "applications, with an editor, AI coding agent, and DevKit tools.\n\n"
-            "It installs in your host's SDK extensions directory, mounted in the "
-            "container at /sdk-extensions.\n\n"
-            "Studio is in preview. Documentation and support are still in progress.\n\n"
-            "Choose Yes to install or No to skip. -y accepts automatically.\n\n"
-            "Its HTTP port stays mapped if you skip installation. To install later, "
-            "run this in the SDK container terminal:\n"
-            f"sima-cli {shlex.join(extension_install_args)}",
-            title="Edgematic Studio Extension (optional)",
-            width=88,
-            border_style="green",
-            style="green",
-            expand=False,
-        )
-    )
-    if auto_install or install_requested:
-        print("ℹ️  Auto-installing Edgematic Studio extension.")
-        return True, True
-    if yes_no_prompt("Install the Edgematic Studio extension now?", default_yes=False):
-        return True, True
-    print("ℹ️  Skipping Edgematic Studio installation; its HTTP port remains reserved.")
-    print(f"   Install later from the SDK container shell: sima-cli {shlex.join(extension_install_args)}")
-    return False, False
+    return True, True
 
 
 def ensure_edgematic_studio_installed(

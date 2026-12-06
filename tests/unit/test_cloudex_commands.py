@@ -32,29 +32,50 @@ def invoke_main(arguments, **kwargs):
         return CliRunner().invoke(main, ["-i"] + arguments, **kwargs)
 
 
-def test_cloudex_is_hidden_from_root_help_but_directly_available():
+def test_cloudex_is_listed_in_root_help_without_its_internal_commands():
     root = invoke_main(["--help"])
-    direct = invoke_main(["cloudex", "--help"])
+    direct = CliRunner().invoke(commands.cloudex_group, ["--help"], env={"SIMA_CLI_INTERNAL": "0"})
 
     assert root.exit_code == 0
-    assert "cloudex" not in root.output
+    assert "cloudex" in root.output
     assert direct.exit_code == 0
     assert "connect" in direct.output
     assert "disconnect" in direct.output
     assert "list" in direct.output
     assert "update" in direct.output
+    # The NeatOps lease commands stay internal; -i keeps them usable.
+    for internal in ("devices", "request", "release"):
+        assert internal not in direct.output
+    assert invoke_main(["cloudex", "devices", "--help"]).exit_code == 0
+
+
+@pytest.mark.parametrize("arguments,environment", [
+    (["-i", "cloudex", "--help"], {"SIMA_CLI_INTERNAL": "0"}),
+    (["cloudex", "-i", "--help"], {"SIMA_CLI_INTERNAL": "0"}),
+    (["cloudex", "--help"], {"SIMA_CLI_INTERNAL": "1"}),
+])
+def test_internal_help_still_lists_the_neatops_lease_commands(arguments, environment):
+    with patch("sima_cli.cli._initialize_main_context"):
+        internal = CliRunner().invoke(main, arguments, env=environment)
+
+    assert internal.exit_code == 0, internal.output
+    assert "Internal NeatOps commands" in internal.output
+    for command in ("devices", "request", "release"):
+        assert command in internal.output
 
 
 def test_connect_prompts_for_backend_key_without_putting_it_in_argv(monkeypatch):
+    """--key-prompt keeps the hidden prompt; bare connect now lists DevKits (#444)."""
     session = _session("b" * 32, "ll2")
     monkeypatch.setattr(commands, "decode_key", Mock(return_value={"profile": True}))
     connect = Mock(return_value=session)
     monkeypatch.setattr(commands, "connect", connect)
 
-    result = invoke_main(["cloudex", "connect"], input="encoded\n")
+    result = invoke_main(["cloudex", "connect", "--key-prompt"], input="encoded\n")
 
     assert result.exit_code == 0, result.output
     assert "encoded" not in result.output
+    assert "Authorizing encrypted tunnel access" in result.output
     assert "Connected to ll2" in result.output
     assert "ssh sima@10.252.1.2" in result.output
     assert connect.call_args.kwargs == {"attempts": None, "transport": "auto"}
@@ -73,7 +94,7 @@ def test_connect_decodes_supported_key_from_prompt(monkeypatch, environment):
     connect = Mock(return_value=_session("b" * 32, "ll2"))
     monkeypatch.setattr(commands, "connect", connect)
 
-    result = invoke_main(["cloudex", "connect"], input=encoded + "\n")
+    result = invoke_main(["cloudex", "connect", "--key-prompt"], input=encoded + "\n")
 
     assert result.exit_code == 0, result.output
     assert connect.call_args.args[0] == profile
@@ -93,7 +114,7 @@ def test_connect_verbose_prints_sanitized_connection_stages(monkeypatch):
 
     monkeypatch.setattr(commands, "connect", staged_connect)
 
-    result = invoke_main(["cloudex", "connect", "--verbose"], input="encoded\n")
+    result = invoke_main(["cloudex", "connect", "--key-prompt", "--verbose"], input="encoded\n")
 
     assert result.exit_code == 0, result.output
     assert "joined authenticated signaling session" in result.output
@@ -105,7 +126,10 @@ def test_connect_does_not_accept_allocation_key_in_argv():
     result = invoke_main(["cloudex", "connect", "--key", "encoded"])
 
     assert result.exit_code == 2
-    assert "No such option '--key'" in result.output
+    # Python 3.8 uses Click 8.1, whose option-error punctuation differs.
+    assert any(message in result.output for message in (
+        "No such option '--key'", "No such option: --key",
+    ))
 
 
 def test_connect_reads_protected_key_file(tmp_path, monkeypatch):
@@ -178,6 +202,29 @@ def test_update_accepts_explicit_branch(monkeypatch):
 
     assert result.exit_code == 0, result.output
     assert update.call_args.args[0] == "release/test"
+
+
+def test_external_update_installs_the_released_branch_and_refuses_another(monkeypatch):
+    """--branch chooses which build runs as root, so it stays internal (#443)."""
+    update = Mock(return_value={
+        "branch": "develop",
+        "version": "0.1.0+abc1234",
+        "artifact": "abc1234",
+        "path": "/usr/local/bin/kerrigan-p2p-forwarder",
+    })
+    monkeypatch.setattr(commands, "install_forwarder", update)
+    runner = CliRunner()
+
+    allowed = runner.invoke(commands.cloudex_group, ["update"], env={"SIMA_CLI_INTERNAL": "0"})
+    refused = runner.invoke(
+        commands.cloudex_group, ["update", "--branch", "feature/x"], env={"SIMA_CLI_INTERNAL": "0"}
+    )
+
+    assert allowed.exit_code == 0, allowed.output
+    assert update.call_args.args[0] == "develop"
+    assert refused.exit_code != 0
+    assert "requires -i" in refused.output
+    assert update.call_count == 1
 
 
 def test_update_on_native_windows_skips_sudo_and_reports_unsupported_package(
@@ -350,6 +397,46 @@ def test_list_shows_relative_and_absolute_allocation_expiry(monkeypatch):
     assert "2033-05-18 03:33 UTC" in result.output
 
 
+def _disconnected(reason, status="disconnected"):
+    return {"connected": False, "status": status, "reason": reason, "path": "direct"}
+
+
+def _list(monkeypatch, statuses):
+    store = Mock()
+    store.list.return_value = [_session(str(index) * 32, "devkit-{}".format(index)) for index in range(len(statuses))]
+    monkeypatch.setattr(commands, "_store", Mock(return_value=store))
+    monkeypatch.setattr(commands, "inspect_session", Mock(side_effect=statuses))
+    # Wide enough that no table cell wraps.
+    monkeypatch.setenv("COLUMNS", "200")
+    return invoke_main(["cloudex", "list"])
+
+
+def test_list_shows_why_a_session_is_not_connected(monkeypatch):
+    result = _list(monkeypatch, [
+        _disconnected("server: [bold]closing[/bold]"),
+        _disconnected("tunnel stopped", status="cleanup pending"),
+    ])
+
+    assert result.exit_code == 0, result.output
+    assert "server: [bold]closing[/bold]" in result.output
+    assert "cleanup pending" in result.output
+    assert "tunnel stopped" in result.output
+    assert "cloudex disconnect" not in result.output
+
+
+def test_list_tells_how_to_remove_expired_records(monkeypatch):
+    result = _list(monkeypatch, [
+        _disconnected(commands.LEASE_EXPIRED),
+        {"connected": True, "status": "connected", "reason": commands.LEASE_EXPIRED, "path": "direct"},
+        _disconnected("tunnel stopped"),
+    ])
+
+    assert result.exit_code == 0, result.output
+    assert "● connected" in result.output
+    assert result.output.count("lease expired") == 2
+    assert result.output.count("Run sima-cli cloudex disconnect to remove expired records.") == 1
+
+
 def test_expiry_text_marks_expired_sessions():
     assert commands._expiry_text(2_000_000_000, now=2_000_000_125) == (
         "expired 2m ago\n2033-05-18 03:33 UTC"
@@ -392,3 +479,26 @@ def test_list_benchmark_reports_both_directions_and_leaves_failed_tunnel_connect
     assert "Operation failed" not in result.output
     assert "Benchmark unavailable for two" in result.output
     assert "Some benchmarks were unavailable" in result.output
+
+
+def test_session_table_colors_an_unverified_link_amber():
+    from rich.console import Console
+
+    table = commands._session_table([
+        (_session("a" * 32, "one"), _disconnected("CloudEx unreachable", "link unverified"), {}),
+    ])
+    segments = list(Console(no_color=False, width=200).render(table))
+    assert any("unknown" in segment.text and segment.style.color.name == "yellow" for segment in segments)
+
+
+def test_session_table_explains_running_tunnels_with_unknown_service_status():
+    from rich.text import Text
+
+    status = _disconnected("CloudEx status unavailable", "link unverified")
+    table = commands._session_table([(_session("a" * 32, "one"), status, {})])
+    state = Text.from_markup(table.columns[0]._cells[0]).plain
+    assert state == (
+        "● running (status unknown)\n"
+        "Tunnel process is running; CloudEx service status check failed. Try again in a minute."
+    )
+    assert status["status"] == "link unverified"

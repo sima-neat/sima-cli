@@ -1,0 +1,53 @@
+# `sima-cli cloudex`
+
+Connect to a DevKit allocated to you over an encrypted tunnel.
+
+Parent command: [`sima-cli`](./sima-cli.md)
+
+## Usage
+
+```bash
+sima-cli cloudex [OPTIONS] COMMAND [ARGS]...
+```
+
+## Options
+
+| Name | Description |
+| --- | --- |
+| `-i, --internal` | Use the internal SiMa CloudEx service, authorized SiMa employees only. |
+
+## Arguments
+
+None.
+
+## Subcommands
+
+- [`sima-cli cloudex connect`](./sima-cli-cloudex-connect.md): Connect to a DevKit allocated to you; with no options, choose from your own.
+- [`sima-cli cloudex disconnect`](./sima-cli-cloudex-disconnect.md): Disconnect one or all CloudEx sessions.
+- [`sima-cli cloudex list`](./sima-cli-cloudex-list.md): List locally recorded CloudEx connections.
+- [`sima-cli cloudex login`](./sima-cli-cloudex-login.md): Sign in to the Developer Portal, or the internal service with -i.
+- [`sima-cli cloudex logout`](./sima-cli-cloudex-logout.md): Sign out of the Developer Portal, or the internal service with -i; keep leases.
+- [`sima-cli cloudex power-cycle`](./sima-cli-cloudex-power-cycle.md): Power-cycle your allocated DevKit and reconnect CloudEx.
+- [`sima-cli cloudex update`](./sima-cli-cloudex-update.md): Install or update the native CloudEx forwarder.
+
+## Full Help
+
+```text
+Usage: sima-cli cloudex [OPTIONS] COMMAND [ARGS]...
+
+  Connect to a DevKit allocated to you over an encrypted tunnel.
+
+Options:
+  -i, --internal  Use the internal SiMa CloudEx service, authorized SiMa
+                  employees only.
+  --help          Show this message and exit.
+
+Commands:
+  connect      Connect to a DevKit allocated to you; with no options,...
+  disconnect   Disconnect one or all CloudEx sessions.
+  list         List locally recorded CloudEx connections.
+  login        Sign in to the Developer Portal, or the internal service...
+  logout       Sign out of the Developer Portal, or the internal service...
+  power-cycle  Power-cycle your allocated DevKit and reconnect CloudEx.
+  update       Install or update the native CloudEx forwarder.
+```

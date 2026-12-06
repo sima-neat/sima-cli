@@ -1,8 +1,14 @@
-"""Hidden, experimental CloudEx command group."""
+"""CloudEx command group: connect to DevKits allocated to the signed-in developer.
+
+The key-based connection commands work against the public service; the NeatOps
+lease operations are internal and stay behind -i.
+"""
 
 import base64
+import contextlib
 import json
 import os
+import re
 import uuid
 import stat
 import sys
@@ -13,13 +19,19 @@ from pathlib import Path
 
 import click
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.table import Table
 from rich.text import Text
 
+from . import power
 from .client import (
+    APIError,
+    CloudExAPI,
     CloudExError,
+    LEASE_EXPIRED,
     SessionStore,
+    _remote_session_id,
     authorize_admin,
     connect,
     decode_key,
@@ -28,7 +40,10 @@ from .client import (
     find_forwarder,
     inspect_session,
     run_benchmark,
+    session_expired,
+    stop_local_forwarder,
 )
+from .arthas import Arthas, reported_value
 from .installer import DEFAULT_BRANCH, install_forwarder
 from .neatops import NeatOps
 
@@ -164,6 +179,228 @@ def _read_key_file(path):
             os.close(descriptor)
 
 
+def _read_allocation_profile(key_file=None, key_stdin=False):
+    """Decode a key from a protected file, stdin, or a hidden prompt; never argv."""
+    if key_file:
+        key = _read_key_file(key_file)
+    elif key_stdin:
+        key = sys.stdin.readline().strip()
+        if not key:
+            raise CloudExError("standard input did not contain a CloudEx allocation key")
+    else:
+        key = click.prompt("CloudEx allocation key", hide_input=True).strip()
+    return decode_key(key)
+
+
+# The DevKits a developer already holds, with no key to copy out of a browser.
+#
+# On Arthas these are grants an operator approved and named a board for: the
+# developer asked for a profile and a number of days, so this is a choice among
+# what they hold, never a search for a free board and never a request for one.
+# On Vulcan the equivalent is their own live allocations. Either way the key is
+# fetched into memory, decoded, and handed to the connection; nothing about this
+# path writes to disk.
+NO_DEVKITS_ALLOCATED = "You have no DevKits allocated."
+ASK_IN_PORTAL = (
+    "Ask for one in the SiMa Developer Portal: an operator approves it and names the board, "
+    "and then sima-cli cloudex connect connects to it."
+)
+NO_VULCAN_DEVKITS = NO_DEVKITS_ALLOCATED + " Request one with sima-cli -i cloudex request."
+CHOOSE_WITHOUT_TERMINAL = (
+    "Several DevKits are allocated to you and there is no terminal to choose in. "
+    "Run this in a terminal, or pass a key with sima-cli cloudex connect --key-file FILE."
+)
+# A Vulcan allocation in one of these is over: it is left out of the choice, and
+# waiting for one to become ready would never end.
+TERMINAL_ALLOCATION_STATES = {"released", "releasing", "expired", "failed"}
+
+
+def _instant(value):
+    """Parse a service timestamp into epoch seconds, or None where it is unreadable.
+
+    Arthas renders instants as ISO 8601, UTC with a Z suffix, which
+    datetime.fromisoformat does not accept before Python 3.11. An unreadable
+    instant renders as an unknown expiry rather than failing a connection.
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    text = value.strip()
+    if text[-1:] in ("Z", "z"):
+        text = text[:-1] + "+00:00"
+    for candidate in (text, re.sub(r"\.\d+", "", text, count=1)):
+        try:
+            parsed = datetime.fromisoformat(candidate)
+        except ValueError:
+            continue
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.timestamp()
+    return None
+
+
+def _cell(value, missing="—"):
+    """Render a value a service chose as text, never as Rich markup.
+
+    A profile or a board type is named by an operator, so a name holding square
+    brackets is ordinary rather than hostile -- and an unescaped one either
+    disappears into a style or raises MarkupError out of the command. Anything
+    that is not a string is rendered as its text for the same reason: the row
+    says what the service sent, or says nothing, and never crashes the listing.
+    """
+    if value is None or value == "":
+        return missing
+    return escape(value if isinstance(value, str) else str(value))
+
+
+def _devkit_table(rows):
+    """One row per granted DevKit.
+
+    `hardware_type` and `firmware_version` tell two grants of one profile
+    apart, and both are omitted -- not null -- wherever no board has been named
+    or a board has reported nothing, including on a service that predates them.
+    The short request ID is always shown, so two rows are never identical even
+    with neither field present.
+    """
+    table = Table("#", "DevKit", "Hardware", "Software", "State", "Expires", "ID",
+                  title="DevKits allocated to you", header_style="bold cyan",
+                  border_style="bright_black")
+    for index, row in enumerate(rows, 1):
+        table.add_row(
+            str(index),
+            _cell(row.get("profile_name"), "Unknown"),
+            _cell(row.get("hardware_type")),
+            _cell(reported_value(row.get("firmware_version"))),
+            _cell(row.get("state"), "unknown"),
+            _expiry_text(_instant(row.get("ends_at"))),
+            _short(row.get("id")),
+        )
+    return table
+
+
+def _vulcan_table(rows):
+    table = Table("#", "DevKit", "Allocation", "State", title="DevKits allocated to you",
+                  header_style="bold cyan", border_style="bright_black")
+    for index, (allocation, name) in enumerate(rows, 1):
+        table.add_row(str(index), _cell(name or allocation.get("target_id"), "Unknown"),
+                      _short(allocation.get("session_id")),
+                      _cell(allocation.get("status"), "unknown"))
+    return table
+
+
+def _select_devkit(rows, table):
+    """Choose one of the allocated DevKits, or take the only one there is."""
+    console.print(table)
+    if len(rows) == 1:
+        return rows[0]
+    if not _interactive_session_selection_available():
+        raise CloudExError(CHOOSE_WITHOUT_TERMINAL)
+    return rows[click.prompt("Choose a DevKit", type=click.IntRange(1, len(rows))) - 1]
+
+
+def _report_no_devkits(waiting):
+    """Say plainly that there is nothing to connect to. Not an error."""
+    if waiting:
+        console.print(
+            "No DevKit of yours is ready to connect to yet. {} request{} waiting for an "
+            "operator to approve it; you will be emailed when one is ready.".format(
+                waiting, " is" if waiting == 1 else "s are"),
+            markup=False, soft_wrap=True)
+        return
+    console.print(NO_DEVKITS_ALLOCATED + " " + ASK_IN_PORTAL, markup=False, soft_wrap=True)
+
+
+def _developer_portal_login(force=False):
+    """Sign in to the Developer Portal: the one flow every external path uses.
+
+    `force` skips the two short-circuits that exist for a caller who only wants
+    to be signed in *somehow*: `login_external` returns early when the cached
+    session still validates, and `get_or_refresh_tokens` returns the stored
+    tokens while the access token is inside its lifetime. Neither looks at the
+    refresh token, so neither replaces a dead one.
+    """
+    from sima_cli.auth.devportal import login_external
+
+    if not login_external(force=force, loginDocker=False):
+        raise CloudExError("Developer Portal sign-in was not completed.")
+
+
+def _arthas_login(_api):
+    """Sign in on Arthas's behalf, as the NeatOps callback does for Vulcan.
+
+    The portal sign-in belongs to this installation rather than to one service,
+    so unlike the NeatOps callback this ignores the client that asked for it.
+
+    **Forced, because this is only ever reached when the stored sign-in cannot
+    authorize anything.** The audience exchange asks for a token with the
+    refresh token and nothing else, so it reports `invalid_grant` while the
+    cached access token may still be valid for hours -- after a revocation, or
+    after a rotated token this process failed to persist. An unforced sign-in
+    would see that live access token, declare the developer signed in, change
+    nothing, and leave the exchange to fail a second time on the same dead
+    credential: the automatic sign-in this command promises would never happen.
+    """
+    _developer_portal_login(force=True)
+    console.print("Signed in to the Developer Portal.")
+
+
+def _arthas_warning(message):
+    console.print("[yellow]{}[/yellow]".format(escape(message)), soft_wrap=True)
+
+
+def _arthas_api():
+    return Arthas(on_login_required=_arthas_login, on_warning=_arthas_warning)
+
+
+def _connect_allocated_devkit(verbose=False, attempts=None, transport="auto"):
+    """Bare connect against Arthas: sign in if needed, list, pick, connect."""
+    api = _arthas_api()
+    # Sign-in prints a URL and waits for a browser, so it happens before any
+    # progress display, which would swallow it.
+    api.authenticate()
+    rows, waiting, complete = api.connectable()
+    if not complete:
+        # Said before the empty case, which would otherwise claim the developer
+        # holds nothing when the listing simply did not reach far enough.
+        console.print("[yellow]Showing your most recent DevKits only; older ones were not "
+                      "read. Connect to one of those with --key-file.[/yellow]", soft_wrap=True)
+    if not rows:
+        _report_no_devkits(waiting)
+        return
+    chosen = _select_devkit(rows, _devkit_table(rows))
+    # The key is decoded straight into a connection profile and never stored.
+    profile = decode_key(api.key(chosen.get("id")))
+    _connect_profile(profile, verbose=verbose, attempts=attempts, transport=transport)
+
+
+def _vulcan_grants(api):
+    """The caller's own Vulcan allocations that can still be connected to."""
+    inventory = api.call("GET", "/devkits")
+    names = {(device.get("cluster_id"), device.get("id")): device.get("name")
+             for device in inventory.get("devices", [])}
+    return [
+        (allocation, names.get((allocation.get("cluster_id"), allocation.get("target_id"))))
+        for allocation in inventory.get("allocations", [])
+        if allocation.get("status") not in TERMINAL_ALLOCATION_STATES
+    ]
+
+
+def _connect_allocated_vulcan_devkit(environment, verbose=False, attempts=None, transport="auto"):
+    """Bare connect against Vulcan: choose among the caller's live allocations.
+
+    The same choice as on Arthas, over NeatOps leases. Requesting a device that
+    nobody has leased yet stays sima-cli -i cloudex request.
+    """
+    api = _neatops_api(environment)
+    rows = _vulcan_grants(api)
+    if not rows:
+        console.print(NO_VULCAN_DEVKITS, markup=False, soft_wrap=True)
+        return
+    allocation, _name = _select_devkit(rows, _vulcan_table(rows))
+    profile = _allocation_profile(api, _allocation_id(allocation.get("session_id") or ""))
+    _connect_profile(profile, verbose=verbose, attempts=attempts, transport=transport,
+                     diagnostics_api=api)
+
+
 def _session_table(rows, show_benchmark=False):
     stream_counts = {
         measurement.get("parallel_streams") for _session, _status, measurement in rows
@@ -186,7 +423,14 @@ def _session_table(rows, show_benchmark=False):
         table.add_column("H→D", justify="right")
         table.add_column("D→H", justify="right")
     for session, status, _measurement in rows:
-        state = "[green]● connected[/green]" if status["connected"] else "[red]● {}[/red]".format(status["status"])
+        color = "yellow" if status["status"] in {"link unverified", "reconnecting"} else "red"
+        display_status = "running (status unknown)" if status["status"] == "link unverified" else status["status"]
+        state = "[green]● connected[/green]" if status["connected"] else "[{0}]● {1}[/{0}]".format(color, display_status)
+        reason = status.get("reason")
+        if status["status"] == "link unverified":
+            reason = "Tunnel process is running; CloudEx service status check failed. Try again in a minute."
+        if reason:
+            state += "\n[dim]{}[/dim]".format(escape(reason))
         path = status["path"]
         if path == "direct":
             path = "[green]direct[/green]"
@@ -223,11 +467,17 @@ def _internal_cloudex():
     return bool(ctx and isinstance(ctx.obj, dict) and ctx.obj.get("internal"))
 
 
-def _require_vulcan():
-    if not _internal_cloudex():
-        raise click.ClickException(
-            "CloudEx is not available on Arthas yet. Use sima-cli -i cloudex for Vulcan."
-        )
+def _require_vulcan(feature=None):
+    """Refuse the NeatOps lease operations that only the internal service serves."""
+    if _internal_cloudex():
+        return
+    ctx = click.get_current_context(silent=True)
+    if feature is None:
+        feature = "sima-cli cloudex " + ctx.info_name if ctx is not None else "This command"
+    raise click.ClickException(
+        "{} is internal and requires -i. Ask for a DevKit in the SiMa Developer Portal, "
+        "then connect to it with sima-cli cloudex connect.".format(feature)
+    )
 
 
 def _vulcan_only(function):
@@ -238,11 +488,61 @@ def _vulcan_only(function):
     return wrapped
 
 
-@click.group(name="cloudex", hidden=True)
-@click.option("-i", "--internal", is_flag=True, help="Use internal Vulcan CloudEx and NeatOps authentication.")
+def _require_vulcan_environment(environment):
+    """Keep --environment a Vulcan selector: it has no meaning without -i."""
+    if environment != "production" and not _internal_cloudex():
+        raise click.UsageError("--environment selects a Vulcan environment and requires -i.")
+
+
+INTERNAL_COMMANDS = ("devices", "request", "release")
+
+
+def _group_flags(args):
+    """The group's own flags: the options it consumes before its subcommand."""
+    flags = []
+    for arg in args:
+        if not arg.startswith("-"):
+            break
+        flags.append(arg)
+    return flags
+
+
+class CloudExGroup(click.Group):
+    """List the internal NeatOps lease commands only for an internal invocation.
+
+    They stay hidden for external developers and for the generated public
+    command reference, while sima-cli -i cloudex --help still shows them.
+    """
+
+    def parse_args(self, ctx, args):
+        # --help is eager, so it prints before this group's callback records the
+        # flag. Note the group's own -i here, for help formatting only; gating
+        # still reads the value the callback resolved.
+        ctx.meta["cloudex_help_internal"] = any(
+            flag in ("-i", "--internal") for flag in _group_flags(args)
+        )
+        return super().parse_args(ctx, args)
+
+    def format_commands(self, ctx, formatter):
+        super().format_commands(ctx, formatter)
+        internal = (isinstance(ctx.obj, dict) and ctx.obj.get("internal")) or \
+            ctx.meta.get("cloudex_help_internal")
+        if not internal:
+            return
+        rows = [
+            (name, self.commands[name].get_short_help_str(limit=45))
+            for name in INTERNAL_COMMANDS if name in self.commands
+        ]
+        if rows:
+            with formatter.section("Internal NeatOps commands"):
+                formatter.write_dl(rows)
+
+
+@click.group(name="cloudex", cls=CloudExGroup)
+@click.option("-i", "--internal", is_flag=True, help="Use the internal SiMa CloudEx service, authorized SiMa employees only.")
 @click.pass_context
 def cloudex_group(ctx, internal):
-    """Manage CloudEx devices; use -i for internal Vulcan access."""
+    """Connect to a DevKit allocated to you over an encrypted tunnel."""
     ctx.ensure_object(dict)
     ctx.obj["internal"] = internal or ctx.obj.get("internal", False) or os.getenv("SIMA_CLI_INTERNAL", "0") in ("1", "true", "yes")
 
@@ -258,36 +558,59 @@ def cloudex_group(ctx, internal):
     is_flag=True,
     help="Read the allocation key from standard input for automation.",
 )
-@click.option("--allocation", help="Connect to your NeatOps allocation ID without copying a key.")
+@click.option(
+    "--key-prompt",
+    is_flag=True,
+    help="Ask for an allocation key at a hidden prompt instead of listing your DevKits.",
+)
+@click.option("--allocation", help="Connect to an internal allocation ID without copying a key (requires -i).")
 @click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
-@click.option("--transport", type=click.Choice(["auto", "p2p", "turn"]), default="auto", hidden=True)
-@click.option("--attempts", type=click.IntRange(1, 5), hidden=True)
+@click.option(
+    "--transport",
+    type=click.Choice(["auto", "p2p", "turn"]),
+    default="auto",
+    hidden=True,
+    help="Troubleshooting only: force a connection path instead of trying direct first, then the relay.",
+)
+@click.option(
+    "--attempts",
+    type=click.IntRange(1, 5),
+    hidden=True,
+    help="Troubleshooting only: the most direct attempts to make before the relay attempt.",
+)
 @click.option(
     "--verbose",
     is_flag=True,
     help="Print each sanitized connection stage for troubleshooting.",
 )
-@_vulcan_only
-def connect_command(key_file, key_stdin, allocation, environment, transport, attempts, verbose):
-    """Connect to an allocated DevKit using a securely supplied key."""
-    if sum(bool(value) for value in (key_file, key_stdin, allocation)) > 1:
-        raise click.UsageError("Use either --key-file or --key-stdin, not both; --allocation must be used alone.")
+def connect_command(key_file, key_stdin, key_prompt, allocation, environment, transport, attempts, verbose):
+    """Connect to a DevKit allocated to you; with no options, choose from your own.
+
+    With no key and no allocation, this signs in to the SiMa Developer Portal if
+    needed, lists the DevKits already allocated to you, and connects to the one
+    you pick. Its key is held in memory only. With -i the same choice is made
+    over your internal Vulcan allocations.
+    """
+    if sum(bool(value) for value in (key_file, key_stdin, key_prompt, allocation)) > 1:
+        raise click.UsageError("Use only one of --key-file, --key-stdin and --key-prompt; "
+                               "--allocation must be used alone.")
+    _require_vulcan_environment(environment)
     try:
         if allocation:
+            _require_vulcan("sima-cli cloudex connect --allocation")
             api = _neatops_api(environment)
             profile = _allocation_profile(api, _allocation_id(allocation))
             _connect_profile(profile, verbose=verbose, attempts=attempts, transport=transport, diagnostics_api=api)
             return
-        if key_file:
-            key = _read_key_file(key_file)
-        elif key_stdin:
-            key = sys.stdin.readline().strip()
-            if not key:
-                raise CloudExError("standard input did not contain a CloudEx allocation key")
-        else:
-            key = click.prompt("CloudEx allocation key", hide_input=True).strip()
-        profile = decode_key(key)
-        _connect_profile(profile, verbose=verbose, attempts=attempts, transport=transport)
+        if key_file or key_stdin or key_prompt:
+            profile = _read_allocation_profile(key_file, key_stdin)
+            _connect_profile(profile, verbose=verbose, attempts=attempts, transport=transport)
+            return
+        if _internal_cloudex():
+            _connect_allocated_vulcan_devkit(environment, verbose=verbose, attempts=attempts,
+                                             transport=transport)
+            return
+        _connect_allocated_devkit(verbose=verbose, attempts=attempts, transport=transport)
     except CloudExError as exc:
         raise click.ClickException(str(exc)) from exc
 
@@ -297,11 +620,15 @@ def connect_command(key_file, key_stdin, allocation, environment, transport, att
     "--branch",
     default=DEFAULT_BRANCH,
     show_default=True,
-    help="Kerrigan branch whose latest forwarder should be installed.",
+    hidden=True,
+    help="Internal: install the forwarder from this source branch (requires -i).",
 )
-@_vulcan_only
 def update_command(branch):
     """Install or update the native CloudEx forwarder."""
+    # The branch selects which build runs as root during installation, so leave
+    # that choice to internal callers and install the released branch otherwise.
+    if branch != DEFAULT_BRANCH:
+        _require_vulcan("sima-cli cloudex update --branch")
     try:
         console.print("[cyan]→[/cyan] Authorizing CloudEx forwarder installation")
         _authorize_supported_host()
@@ -349,16 +676,7 @@ def _select_checkboxes(choices, *, message, instruction, mandatory=True):
 
 def _choose_sessions(sessions):
     """Select one or more local connection records without probing them."""
-    choices = []
-    for session in sessions:
-        device = session.get("device", "DevKit " + _short(session.get("allocation_id")))
-        session_label = _short(session.get("session_id"))
-        target = session.get("target", "unknown endpoint")
-        expiry = _expiry_text(session.get("expires_at")).replace("\n", " · ")
-        choices.append({
-            "name": "{} · {} · {} · {}".format(device, session_label, target, expiry),
-            "value": session["session_id"],
-        })
+    choices = [{"name": _session_choice_label(s), "value": s["session_id"]} for s in sessions]
     selected = _select_checkboxes(
         choices,
         message="Select CloudEx connections to disconnect:",
@@ -367,10 +685,40 @@ def _choose_sessions(sessions):
     return [session for session in sessions if session["session_id"] in selected]
 
 
+def _session_choice_label(session):
+    device = session.get("device", "DevKit " + _short(session.get("allocation_id")))
+    expiry = _expiry_text(session.get("expires_at")).replace("\n", " · ")
+    return "{} · {} · {} · {}".format(
+        device, _short(session.get("session_id")), session.get("target", "unknown endpoint"), expiry
+    )
+
+
+def _choose_session(sessions):
+    """Pick exactly one recorded connection."""
+    from InquirerPy import inquirer
+
+    selected = inquirer.select(
+        message="Select the CloudEx DevKit to power-cycle:",
+        choices=[{"name": _session_choice_label(s), "value": s["session_id"]} for s in sessions],
+        pointer="❯",
+    ).execute()
+    return [session for session in sessions if session["session_id"] == selected]
+
+
+def _select_recorded_sessions(sessions, selector, choose, multiple_hint):
+    """Shared by disconnect and power-cycle: explicit, only, picker, or fail closed."""
+    if selector:
+        return [_resolve_session(sessions, selector)]
+    if len(sessions) == 1:
+        return list(sessions)
+    if not _interactive_session_selection_available():
+        raise click.ClickException(multiple_hint)
+    return choose(sessions)
+
+
 @cloudex_group.command("disconnect")
 @click.option("--session", "session_id", help="Session ID or unique prefix to disconnect.")
 @click.option("--all", "disconnect_all", is_flag=True, help="Disconnect every recorded CloudEx session.")
-@_vulcan_only
 def disconnect_command(session_id, disconnect_all):
     """Disconnect one or all CloudEx sessions."""
     if session_id and disconnect_all:
@@ -382,14 +730,11 @@ def disconnect_command(session_id, disconnect_all):
         return
     if disconnect_all:
         selected = sessions
-    elif session_id:
-        selected = [_resolve_session(sessions, session_id)]
-    elif len(sessions) == 1:
-        selected = sessions
-    elif not _interactive_session_selection_available():
-        raise click.ClickException("Multiple sessions are recorded; use --session ID or --all.")
     else:
-        selected = _choose_sessions(sessions)
+        selected = _select_recorded_sessions(
+            sessions, session_id, _choose_sessions,
+            "Multiple sessions are recorded; use --session ID or --all.",
+        )
     if not selected:
         console.print("[dim]No CloudEx connections selected.[/dim]")
         return
@@ -412,11 +757,453 @@ def disconnect_command(session_id, disconnect_all):
         raise click.ClickException("; ".join(failures))
 
 
+POWER_INTERRUPTION = "Power will be interrupted for 5 seconds."
+RESUME_COMMAND = "sima-cli cloudex power-cycle"
+POWER_RESUME_HINT = "Rerun {} to resume.".format(RESUME_COMMAND)
+
+
+def _session_profile(session):
+    """Rebuild the allocation credential already held in a mode-0600 session record."""
+    return {
+        "environment": session.get("environment", ""),
+        "api_url": session["api_url"],
+        "requester": session["requester"],
+        "allocation_id": session["allocation_id"],
+        "allocation_secret": session["api_secret"],
+    }
+
+
+def _device_name(session=None, operation=None, allocation_id=None):
+    for source in (session, operation):
+        if source and isinstance(source.get("device"), str) and source["device"]:
+            return source["device"]
+    return "DevKit " + _short(allocation_id)
+
+
+def _pending_operation(pending, sessions, selector, key_profile):
+    if selector:
+        allocation_id = _resolve_session(sessions, selector)["allocation_id"]
+    elif key_profile:
+        allocation_id = key_profile["allocation_id"]
+    elif len(pending) > 1:
+        names = ", ".join(_device_name(operation=o, allocation_id=o["allocation_id"]) for o in pending)
+        raise click.ClickException(
+            "Several power cycles are pending ({}); choose one with --session ID or --key-file.".format(names)
+        )
+    else:
+        return pending[0] if pending else None
+    return next((o for o in pending if o["allocation_id"] == allocation_id), None)
+
+
+def _allocation_session(sessions, allocation_id, preferred=None):
+    matches = [s for s in sessions if s.get("allocation_id") == allocation_id]
+    return next((s for s in matches if s["session_id"] == preferred), matches[0] if matches else None)
+
+
+def _require_key(key_profile, can_prompt, missing):
+    if key_profile:
+        return key_profile
+    if not can_prompt:
+        raise click.UsageError(missing + " Supply the allocation key with --key-file or --key-stdin.")
+    return _read_allocation_profile()
+
+
+def _confirm_power_cycle(device, yes, can_prompt):
+    if yes:
+        return True
+    if not can_prompt:
+        raise click.UsageError("--yes is required when standard input is not interactive.")
+    return click.confirm("Power-cycle {}? {}".format(device, POWER_INTERRUPTION), default=False)
+
+
+def _retain_credential(store, session):
+    """Keep the stale record (and its credential) until a new connection replaces it.
+
+    connect() removes records it reconciles; restoring this one after a failed
+    attempt lets a later rerun resume without asking for the key again.
+    """
+    if session and not any(s.get("allocation_id") == session["allocation_id"] for s in store.list()):
+        # Restore only the credential-bearing record, never the stopped
+        # forwarder's PID or a connected status that is no longer true.
+        retained = dict(session, status="disconnected")
+        retained.pop("forwarder_pid", None)
+        store.write(retained)
+
+
+def _stop_obsolete_forwarders(store, allocation_id, cycle_completed_at, by_attempt=False):
+    """Stop tunnels that predate the relay cycle; a newer connection is kept."""
+    obsolete = [
+        s for s in store.list()
+        if s.get("allocation_id") == allocation_id and _created_before(s, cycle_completed_at, by_attempt)
+    ]
+    for session in obsolete:
+        _authorize_tunnel_cleanup(session)
+        remote_session_id = _remote_session_id(session, store)
+        stop_local_forwarder(session)
+        # Older records kept the server ID only in the report we are retiring.
+        session["remote_session_id"] = remote_session_id
+        session.pop("forwarder_pid", None)
+        session["status"] = "disconnected"
+        store.write(session)
+        # A dead pre-cycle forwarder may have left a terminal recovery report.
+        store.runtime_paths(session["session_id"])[2].unlink(missing_ok=True)
+
+
+def _created_before(session, moment, by_attempt=False):
+    # Against a cutoff observed during the cycle, a tunnel is as new as its
+    # connection: a connect() that started before may have come up after it.
+    # Against the submission (by_attempt), its attempt start decides: the
+    # service refuses new peers from submission until the cycle is final, and
+    # disconnects the one it found, so an attempt begun before is dead.
+    for key in (("created_at",) if by_attempt else ("connected_at", "created_at")):
+        value = session.get(key)
+        if not isinstance(value, bool) and isinstance(value, (int, float)):
+            return value <= moment
+    return True  # Older records lack both times; treat them as obsolete.
+
+
+def _has_newer_connection(store, allocation_id, cycle_completed_at):
+    return any(
+        s.get("allocation_id") == allocation_id and not _created_before(s, cycle_completed_at)
+        for s in store.list()
+    )
+
+
+def _still_unreadable(operations, path):
+    allocation_id = os.path.basename(path)[:-len(".json")]
+    try:
+        if power.valid_allocation_id(allocation_id):
+            operations.load(allocation_id)
+        else:
+            operations.list()
+    except power.UnreadableOperation as exc:
+        return exc.path == path
+    return False
+
+
+def _reconnect_after_cycle(profile, store, session, device):
+    _authorize_supported_host()
+    api = CloudExAPI.from_profile(profile)
+    deadline = time.monotonic() + power.DEVICE_RETURN_TIMEOUT_SECONDS
+    with StageProgress("Reconnecting CloudEx") as progress:
+        while True:
+            try:
+                connected = connect(profile, store, progress)
+            except CloudExError as exc:
+                if power.device_not_ready(exc) and time.monotonic() < deadline:
+                    progress.update("Waiting for {} to return".format(device))
+                    power.sleep(power.DEVICE_RETURN_POLL_SECONDS)
+                    # The failed attempt's ICE session holds the allocation until the
+                    # appliance confirms its cleanup; a new one is refused before then.
+                    remaining = deadline - time.monotonic()
+                    try:
+                        cleared = remaining > 0 and power.wait_for_peer_cleanup(api, progress, timeout=remaining)
+                    except CloudExError as probe:
+                        if power.allocation_ended(probe):
+                            raise  # the caller drops the ended allocation's saved cycle
+                        cleared = False  # report the reconnect failure, not the status probe
+                    if cleared:
+                        continue
+                if power.allocation_ended(exc):
+                    raise  # nothing left to resume; the caller reports it
+                progress.warning("{} did not reconnect yet".format(device))
+                reason = power.api_error_message(exc) if isinstance(exc, APIError) else str(exc)
+                raise power.PowerCyclePending(power.PARTIAL_SUCCESS + "\nLast error: " + reason) from exc
+            finally:
+                _retain_credential(store, session)
+            _drop_stopped_siblings(store, connected)
+            progress.success("{} power-cycled and CloudEx reconnected".format(device))
+            return connected
+
+
+def _drop_stopped_siblings(store, connected):
+    """Forget the allocation's stopped pre-cycle records once a tunnel is up again.
+
+    connect() reuses a tunnel opened after the cycle without reconciling older
+    records, so the one retained for resuming would otherwise stay listed and
+    make the next run ask which session to use.
+    """
+    for recorded in store.list():
+        if (recorded.get("allocation_id") == connected.get("allocation_id")
+                and recorded.get("session_id") != connected.get("session_id")
+                and recorded.get("status") == "disconnected" and "forwarder_pid" not in recorded):
+            store.delete(recorded["session_id"])
+
+
+ALLOCATION_ENDED = (
+    "The relay power cycle of {} completed, but its CloudEx allocation has ended, so it cannot be "
+    "reconnected. The saved power-cycle state was removed; request a new DevKit in the SiMa "
+    "Developer Portal, or in NeatOps with -i."
+)
+ALLOCATION_ENDED_TUNNEL_KEPT = (
+    " The ended connection's local tunnel could not be stopped; remove it with "
+    "sima-cli cloudex disconnect --session {}."
+)
+
+
+def _drop_ended_allocation(store, operations, allocation_id, device):
+    """Forget an ended allocation's saved cycle so it never hijacks a later run."""
+    kept = []
+    for recorded in store.list():
+        if recorded.get("allocation_id") != allocation_id:
+            continue
+        try:
+            _authorize_tunnel_cleanup(recorded)
+            stop_local_forwarder(recorded)
+        except CloudExError:
+            kept.append(recorded["session_id"])  # its forwarder may still run
+            continue
+        store.delete(recorded["session_id"])
+    operations.delete(allocation_id)
+    message = ALLOCATION_ENDED.format(device)
+    if kept:
+        message += ALLOCATION_ENDED_TUNNEL_KEPT.format(kept[0][:8])
+    raise power.AllocationEnded(message)
+
+
+LOCK_UNSUPPORTED_WARNING = (
+    "Warning: this filesystem does not support file locking, so concurrent sima-cli power-cycle "
+    "runs for this DevKit are not serialized. Avoid running more than one at a time; a second "
+    "power cycle is still never sent for a saved request."
+)
+
+
+def _lock_allocation(held, operations, allocation_id):
+    if not held.enter_context(operations.lock(allocation_id)):
+        console.print(LOCK_UNSUPPORTED_WARNING, style="yellow", markup=False, soft_wrap=True)
+
+
+def _run_power_cycle(session_id, key_file, key_stdin, yes, no_reconnect, abandon):
+    can_prompt = _interactive_session_selection_available() and not key_stdin
+    store = _store()
+    operations = power.OperationStore(store.root)
+    sessions = store.list()
+    key_profile = _read_allocation_profile(key_file, key_stdin) if (key_file or key_stdin) else None
+    target = (_resolve_session(sessions, session_id)["allocation_id"] if session_id
+              else key_profile["allocation_id"] if key_profile else None)
+    try:
+        if target:
+            # Records are per allocation: a damaged one for another DevKit must
+            # not block the DevKit the user selected.
+            selected = operations.load(target)
+            pending = [selected] if selected else []
+        else:
+            pending = operations.list()
+    except power.UnreadableOperation as exc:
+        if not abandon:
+            raise
+        # A targeted request reads only its own record, so it can never discard
+        # another DevKit's unconfirmed cycle (whose next run could cycle again).
+        if not yes:
+            if not can_prompt:
+                raise click.UsageError("--yes is required when standard input is not interactive.")
+            if not click.confirm("Discard the unreadable power-cycle state {}? Nothing is sent to the DevKit.".format(exc.path), default=False):
+                return
+        with contextlib.ExitStack() as held:
+            allocation_id = os.path.basename(exc.path)[:-len(".json")]
+            if power.valid_allocation_id(allocation_id):
+                _lock_allocation(held, operations, allocation_id)
+            if not _still_unreadable(operations, exc.path):
+                console.print("The power-cycle state {} changed in another sima-cli run; nothing was "
+                              "discarded.".format(exc.path), markup=False, soft_wrap=True)
+                return
+            operations.discard(exc.path)
+        console.print("Discarded unreadable power-cycle state {}.".format(exc.path), markup=False, soft_wrap=True)
+        return
+    operation = _pending_operation(pending, sessions, session_id, key_profile)
+
+    # One run at a time per allocation drives the state machine; a concurrent
+    # resume would otherwise advance a stale copy and redo cleanup.
+    with contextlib.ExitStack() as held:
+        if abandon:
+            if operation is None:
+                console.print("[dim]No pending CloudEx power cycle.[/dim]")
+                return
+            device = _device_name(operation=operation, allocation_id=operation["allocation_id"])
+            if not yes:
+                if not can_prompt:
+                    raise click.UsageError("--yes is required when standard input is not interactive.")
+                if not click.confirm("Discard the saved power-cycle state for {}? Nothing is sent to the DevKit.".format(device), default=False):
+                    return
+            _lock_allocation(held, operations, operation["allocation_id"])
+            # Confirmation can take a while: delete only the request the user confirmed,
+            # never a newer one another run recorded meanwhile.
+            current = operations.load(operation["allocation_id"])
+            if current is None or current["request_id"] != operation["request_id"]:
+                console.print("The saved power-cycle state for {} changed in another sima-cli run; "
+                              "nothing was discarded.".format(device), markup=False)
+                return
+            operations.delete(operation["allocation_id"])
+            console.print("Discarded the saved power-cycle state for {}.".format(device), markup=False)
+            return
+
+        if operation is None:
+            if key_profile:
+                profile = key_profile
+                session = _allocation_session(sessions, profile["allocation_id"])
+            elif sessions or session_id:
+                session = _select_recorded_sessions(
+                    sessions, session_id, _choose_session,
+                    "Multiple sessions are recorded; use --session ID.",
+                )
+                if not session:
+                    console.print("[dim]No CloudEx DevKit selected.[/dim]")
+                    return
+                session = session[0]
+                profile = _session_profile(session)
+            else:
+                profile = _require_key(None, can_prompt, "No CloudEx connection is recorded.")
+                session = None
+            allocation_id = profile["allocation_id"]
+            device = _device_name(session=session, allocation_id=allocation_id)
+            if not _confirm_power_cycle(device, yes, can_prompt):
+                console.print("Power cycle cancelled.")
+                return
+            _lock_allocation(held, operations, allocation_id)
+            operation = power.new_operation(allocation_id, session and session["session_id"], device)
+            try:
+                operations.create(operation)
+            except power.OperationExists:
+                raise click.ClickException(
+                    "A power cycle for {} is already pending or in progress in another sima-cli run. "
+                    "Rerun sima-cli cloudex power-cycle to resume it; no new cycle was sent.".format(device)
+                ) from None
+        else:
+            allocation_id = operation["allocation_id"]
+            _lock_allocation(held, operations, allocation_id)
+            # Re-read under the lock: another run may have advanced or finished it.
+            operation = operations.load(allocation_id)
+            if operation is None:
+                console.print("The saved power cycle was already finished by another sima-cli run.")
+                return
+            session = _allocation_session(sessions, allocation_id, operation.get("session_id"))
+            if session and not key_profile:
+                profile = _session_profile(session)
+            else:
+                profile = _require_key(key_profile, can_prompt,
+                                       "The saved power cycle's CloudEx connection record is gone.")
+            if profile["allocation_id"] != allocation_id:
+                raise click.UsageError("That allocation key belongs to a different DevKit than the saved power cycle.")
+            device = _device_name(session, operation, allocation_id)
+            if operation["phase"] == power.PREPARED:
+                # The request may never have left this host: confirm again, but reuse its ID.
+                console.print("Resuming the saved power-cycle request for {}.".format(device), markup=False)
+                if not _confirm_power_cycle(device, yes, can_prompt):
+                    console.print("Power cycle cancelled; the saved request is kept.")
+                    return
+            else:
+                console.print("Resuming the power cycle of {} (no new cycle will be sent).".format(device), markup=False)
+
+        api = CloudExAPI.from_profile(profile)
+        phase = operation["phase"]
+        if phase in (power.PREPARED, power.CYCLE_SUBMITTED):
+            with StageProgress("Requesting power cycle" if phase == power.PREPARED else "Checking power cycle status") as progress:
+                try:
+                    if phase == power.PREPARED:
+                        power.submit_cycle(api, operations, operation)
+                        progress.update("Power cycle in progress")
+                    power.wait_for_cycle(api, operations, operation, progress)
+                except power.PowerCycleRejected:
+                    progress.failure("Power cycle did not complete")
+                    raise
+                except power.PowerCyclePending:
+                    progress.warning("Power cycle status is not confirmed yet")
+                    raise
+                progress.success("Relay cycle completed")
+            phase = operation["phase"]
+
+        if no_reconnect:
+            operations.delete(allocation_id)
+            console.print("Relay power returned; {} may still be booting. CloudEx reconnection was skipped; "
+                          "the previous tunnel may be stale. Reconnect with sima-cli cloudex connect "
+                          "or remove it with sima-cli cloudex disconnect.".format(device), markup=False)
+            return
+
+        if phase != power.COMPLETED and session and session_expired(session):
+            _drop_ended_allocation(store, operations, allocation_id, device)
+        try:
+            if phase == power.CYCLE_COMPLETED:
+                console.print("[cyan]→[/cyan] Cleaning up the previous CloudEx connection")
+                _stop_obsolete_forwarders(store, allocation_id, power.cycle_completed_at(operation),
+                                          by_attempt=operation.get("completion_observed") is not True)
+                power.advance(operations, operation, power.WAITING_FOR_DEVICE)
+                phase = operation["phase"]
+            if phase == power.WAITING_FOR_DEVICE:
+                with StageProgress("Waiting for {} to return".format(device)) as progress:
+                    if (operation.get("completion_observed") is True
+                            and _has_newer_connection(store, allocation_id, power.cycle_completed_at(operation))):
+                        # The allocation's live ICE session belongs to a tunnel opened
+                        # after the cycle; it will never close, and connect() reuses it.
+                        # Only a completion watched live gives a cutoff precise enough to
+                        # tell such a tunnel from one the power cut itself killed.
+                        progress.success("A CloudEx connection made after the power cycle is kept")
+                    elif power.wait_for_peer_cleanup(api, progress):
+                        progress.success("Previous CloudEx connection closed")
+                    else:
+                        progress.warning("Previous CloudEx connection is still closing; reconnect will reconcile it")
+                power.advance(operations, operation, power.RECONNECTING)
+                phase = operation["phase"]
+            if phase == power.RECONNECTING:
+                connected = _reconnect_after_cycle(profile, store, session, device)
+                power.advance(operations, operation, power.COMPLETED)
+                console.print("  [dim]SSH[/dim]      [bold]ssh sima@{}[/bold]".format(connected["target"]))
+        except power.PowerCyclePending:
+            raise
+        except CloudExError as exc:
+            if power.allocation_ended(exc):
+                _drop_ended_allocation(store, operations, allocation_id, device)
+            raise power.PowerCyclePending(power.PARTIAL_SUCCESS + "\nLast error: " + str(exc)) from exc
+        if operation["phase"] == power.COMPLETED:
+            operations.delete(allocation_id)
+
+
+@cloudex_group.command("power-cycle")
+@click.option("--session", "session_id", help="Session ID or unique prefix of the DevKit to power-cycle.")
+@click.option(
+    "--key-file",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Read the allocation key from a mode-0600 file.",
+)
+@click.option("--key-stdin", is_flag=True, help="Read the allocation key from standard input (requires --yes).")
+@click.option("--yes", is_flag=True, help="Do not ask for confirmation; required without an interactive terminal.")
+@click.option("--no-reconnect", is_flag=True, help="Stop after the relay power event instead of reconnecting CloudEx.")
+@click.option("--abandon", is_flag=True, help="Discard a pending power-cycle record without sending anything.")
+def power_cycle_command(session_id, key_file, key_stdin, yes, no_reconnect, abandon):
+    """Power-cycle your allocated DevKit and reconnect CloudEx.
+
+    A rerun resumes an interrupted power cycle without cycling again.
+    """
+    if key_file and key_stdin:
+        raise click.UsageError("Use either --key-file or --key-stdin, not both.")
+    if session_id and (key_file or key_stdin):
+        raise click.UsageError("--session uses the recorded credential; do not combine it with a key option.")
+    if key_stdin and not yes:
+        raise click.UsageError("--key-stdin requires --yes because standard input cannot confirm.")
+    try:
+        _run_power_cycle(session_id, key_file, key_stdin, yes, no_reconnect, abandon)
+    except power.PowerCycleRejected as exc:
+        raise click.ClickException(str(exc)) from exc
+    except power.PowerCyclePending as exc:
+        message = str(exc)
+        if not message.startswith(power.PARTIAL_SUCCESS):
+            # The agreed partial-success sentence (vulcan#238) already names the
+            # command to rerun, and it is the one that works now that CloudEx
+            # needs no -i. Every other pending state still needs it spelled out.
+            message += ". The power-cycle state is saved. " + POWER_RESUME_HINT
+        console.print(message, style="yellow", markup=False, soft_wrap=True)
+        raise click.exceptions.Exit(1)
+    except KeyboardInterrupt:
+        console.print("Interrupted. Any saved power-cycle state is kept; " + POWER_RESUME_HINT,
+                      style="yellow", markup=False, soft_wrap=True)
+        raise click.exceptions.Exit(130)
+    except CloudExError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
 @cloudex_group.command("list")
 @click.option("--benchmark", is_flag=True, help="Stress-test RTT and maximum bidirectional throughput for each connection.")
 @click.option("--duration", type=click.IntRange(1, 60), default=10, show_default=True,
               help="Throughput measurement window in seconds.")
-@_vulcan_only
 def list_command(benchmark, duration):
     """List locally recorded CloudEx connections."""
     store = _store()
@@ -453,6 +1240,8 @@ def list_command(benchmark, duration):
                     progress.warning("Benchmark unavailable for {}".format(device))
         rows.append((session, status, measurement))
     console.print(_session_table(rows, show_benchmark=benchmark))
+    if any(status.get("reason") == LEASE_EXPIRED for _session, status, _measurement in rows):
+        console.print("Run sima-cli cloudex disconnect to remove expired records.", markup=False, soft_wrap=True)
     if benchmark:
         console.print("[bold cyan]Allocation expiry[/bold cyan]")
         for session in sessions:
@@ -466,8 +1255,11 @@ def register_cloudex_commands(main):
     main.add_command(cloudex_group)
 
 
-def _connect_profile(profile, verbose=False, attempts=None, transport="auto", *, diagnostics_api=None):
-    console.print("[cyan]→[/cyan] Authorizing encrypted tunnel access")
+def _connect_profile(profile, verbose=False, attempts=None, transport="auto", *, diagnostics_api=None,
+                     announce_authorization=True):
+    if announce_authorization:
+        console.print("[cyan]→[/cyan] Authorizing encrypted tunnel access")
+    # When the caller already authorized, this only renews sudo's cached credentials.
     _authorize_supported_host()
     with StageProgress("Preparing CloudEx connection", verbose=verbose) as progress:
         options = {"report_diagnostics": diagnostics_api.report_cloudex_diagnostics} if diagnostics_api else {}
@@ -495,7 +1287,7 @@ def _allocation_profile(api, allocation_id, timeout=180):
         while True:
             inventory = api.call("GET", "/devkits")
             allocation = next((a for a in inventory.get("allocations", []) if a["session_id"] == allocation_id), None)
-            if not allocation or allocation.get("status") in {"released", "releasing", "expired", "failed"}:
+            if not allocation or allocation.get("status") in TERMINAL_ALLOCATION_STATES:
                 raise CloudExError("Allocation is unavailable; check sima-cli -i cloudex devices")
             if allocation.get("status") in {"ready", "active"}:
                 profile = api.call("POST", "/devkits/allocations/" + allocation_id + "/profile", {})
@@ -521,14 +1313,15 @@ def _neatops_api(environment):
 @cloudex_group.command("login")
 @click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
 def login_command(environment):
-    """Sign in to the Developer Portal, or NeatOps with -i."""
+    """Sign in to the Developer Portal, or the internal service with -i."""
+    _require_vulcan_environment(environment)
     if not _internal_cloudex():
-        if environment != "production":
-            raise click.UsageError("--environment selects a Vulcan environment and requires -i.")
-        from sima_cli.auth.devportal import login_external
-        if not login_external(loginDocker=False):
-            raise click.ClickException("Developer Portal sign-in was not completed.")
-        console.print("Signed in to the Developer Portal. CloudEx is not available on Arthas yet.")
+        try:
+            _developer_portal_login()
+        except CloudExError as exc:
+            raise click.ClickException(str(exc)) from exc
+        console.print("Signed in to the Developer Portal. "
+                      "Connect to a DevKit allocated to you with sima-cli cloudex connect.")
         return
     try:
         _neatops_login(NeatOps(environment))
@@ -539,10 +1332,9 @@ def login_command(environment):
 @cloudex_group.command("logout")
 @click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
 def logout_command(environment):
-    """Sign out of the Developer Portal, or NeatOps with -i; keep leases."""
+    """Sign out of the Developer Portal, or the internal service with -i; keep leases."""
+    _require_vulcan_environment(environment)
     if not _internal_cloudex():
-        if environment != "production":
-            raise click.UsageError("--environment selects a Vulcan environment and requires -i.")
         from sima_cli.auth.auth0 import clear_external_login_state
         clear_external_login_state()
         console.print("Signed out of the Developer Portal.")
@@ -575,7 +1367,7 @@ def _device_category_cells(device, styles):
     )
 
 
-@cloudex_group.command("devices")
+@cloudex_group.command("devices", hidden=True)
 @click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
 @_vulcan_only
 def devices_command(environment):
@@ -601,7 +1393,7 @@ def devices_command(environment):
         raise click.ClickException(str(exc)) from exc
 
 
-@cloudex_group.command("request")
+@cloudex_group.command("request", hidden=True)
 @click.option("--device", help="Device ID or exact name; otherwise choose interactively.")
 @click.option("--cluster", help="Appliance ID, to disambiguate devices.")
 @click.option("--duration", type=click.Choice(list(DURATIONS)), default="1h", show_default=True)
@@ -637,13 +1429,14 @@ def request_command(device, cluster, duration, environment, verbose):
         else:
             selected = candidates[0]
         # Get local administrator authorization before reserving scarce hardware.
+        console.print("[cyan]→[/cyan] Authorizing encrypted tunnel access")
         _authorize_supported_host()
         allocation_id = uuid.uuid4().hex
         console.print("Allocation {} · {} · {}".format(allocation_id, selected["name"], duration), markup=False)
         api.call("POST", "/devkits/allocations", {"request_id": allocation_id,
                  "cluster_id": selected["cluster_id"], "target_id": selected["id"], "duration_seconds": DURATIONS[duration]})
         profile = _allocation_profile(api, allocation_id)
-        _connect_profile(profile, verbose=verbose, diagnostics_api=api)
+        _connect_profile(profile, verbose=verbose, diagnostics_api=api, announce_authorization=False)
     except CloudExError as exc:
         if allocation_id:
             console.print("Inspect: sima-cli -i cloudex devices --environment {}\nResume: sima-cli -i cloudex connect --allocation {} --environment {}\nRelease: sima-cli -i cloudex release {} --environment {}".format(environment, allocation_id, environment, allocation_id, environment), markup=False, soft_wrap=True)
@@ -689,7 +1482,7 @@ def _release_allocation(allocation_id, store, get_api):
                 with StageProgress("Disconnecting CloudEx") as progress:
                     disconnect_session(session, store, progress, authorize=False)
             except CloudExError as exc:
-                failures.append("Tunnel cleanup failed: {}. Local retry state retained; retry sima-cli -i cloudex disconnect.".format(exc))
+                failures.append("Tunnel cleanup failed: {}. Local retry state retained; retry sima-cli cloudex disconnect.".format(exc))
                 local_cleanup_blocked |= disconnect_requires_admin(session)
     if local_cleanup_blocked:
         failures.append("Lease release skipped because its local CloudEx tunnel is still running.")
@@ -703,7 +1496,7 @@ def _release_allocation(allocation_id, store, get_api):
     return failures
 
 
-@cloudex_group.command("release")
+@cloudex_group.command("release", hidden=True)
 @click.argument("allocation_id", required=False)
 @click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
 @_vulcan_only

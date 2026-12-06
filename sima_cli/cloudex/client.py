@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import os
+import platform
 import re
 import shutil
 import stat
@@ -12,21 +13,34 @@ import subprocess
 import sys
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import requests
+
+from sima_cli.__version__ import __version__
 
 
 DEFAULT_ROOT = Path.home() / ".sima-cli" / "cloudex"
 FORWARDER_NAME = "kerrigan-p2p-forwarder"
 MACOS_TUNNEL_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
 MACOS_WIREGUARD_INSTALL = "Install WireGuard CLI support with: brew install wireguard-tools"
+# Reports change only on state transitions. Allow scheduling/reporting margin
+# beyond the forwarder's 120-second recovery budget, without trusting a PID forever.
+RECOVERY_REPORT_MAX_AGE_SECONDS = 150
+RECOVERY_STATUS_TIMEOUT_SECONDS = 3
+TRANSIENT_API_STATUSES = {429, 500, 502, 503, 504}
 CONNECTION_SETUP_TIMEOUT_SECONDS = 60
 RELAY_SETUP_WINDOW_SECONDS = 35
+DIRECT_SETUP_WINDOW_SECONDS = 20
+MIN_DIRECT_SETUP_WINDOW_SECONDS = 12
+DIRECT_ONLY_ATTEMPTS = 3
+TRANSPORT_LABELS = {"p2p": "direct", "routed": "relay"}
 DIAGNOSTIC_LOG_LINES = 50
 ICE_SELECTION_TIMING = re.compile(r"ICE diagnostics phase=selected elapsed_ms=([0-9]{1,6}) pairs=[0-9]{1,6}")
 MAX_DIAGNOSTIC_TIMING_MS = 900_000
+LEASE_EXPIRED = "lease expired"
 SAFE_FORWARDER_STAGES = {
     "session configuration accepted",
     "joined authenticated signaling session",
@@ -60,6 +74,58 @@ class CloudExError(RuntimeError):
     """A user-actionable CloudEx failure."""
 
 
+class LoginRequired(CloudExError):
+    """The caller must sign in before this request can be authorized.
+
+    Raised by the allocation services -- NeatOps for Vulcan, Arthas for the
+    Developer Portal -- so a command can open browser sign-in and retry, while
+    permission failures and outages stay ordinary errors that do not.
+    """
+
+
+def json_request(method, url, service, *, timeout=20, **kwargs):
+    """Call an allocation service and read a JSON object back, or nothing.
+
+    Redirects are never followed: every one of these is an authorized API call
+    to a configured origin, and a redirect elsewhere must not carry the
+    Authorization header with it. A body that is not a JSON object reads as
+    empty, so a caller branches on the status rather than on a type.
+    """
+    try:
+        response = requests.request(method, url, timeout=timeout, allow_redirects=False, **kwargs)
+    except requests.RequestException:
+        raise CloudExError(
+            "{} is unavailable; check your connection and retry".format(service)) from None
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    return response.status_code, payload
+
+
+def https_origin(value, message):
+    """Return an HTTPS origin with no path, credentials, query or fragment.
+
+    Service addresses come from configuration this process reads rather than
+    from the caller, and a bare origin is all any of them is allowed to be, so
+    anything else is a misconfiguration rather than a request to normalize.
+    """
+    if not isinstance(value, str):
+        raise CloudExError(message)
+    parsed = urlsplit(value)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username
+            or parsed.password or parsed.query or parsed.fragment
+            or parsed.path not in {"", "/"}):
+        raise CloudExError(message)
+    return value.rstrip("/")
+
+
+class TransportError(CloudExError):
+    """The API could not be reached because of a timeout or connection failure."""
+
+
 class APIError(CloudExError):
     def __init__(self, status, detail):
         self.status = status
@@ -69,6 +135,27 @@ class APIError(CloudExError):
 
 class DirectHandshakeError(CloudExError):
     """A direct path failed and may succeed with fresh ICE candidates."""
+
+
+class DeviceStartFailedError(CloudExError):
+    """The service reported that the DevKit side of the ICE session failed to start.
+
+    Kerrigan fails devices.p2p.ice.start at once, without waiting, while a
+    DevKit is still booting after a power cycle (or its old peer is still
+    recorded), so the power-cycle reconnect retries it; a plain connect does not.
+    """
+
+
+class CleanupPendingError(CloudExError):
+    """The service still holds a closed session until the appliance confirms cleanup."""
+
+
+class DeviceNotJoinedError(DirectHandshakeError):
+    """Setup expired while the service still reported the DevKit as not joined.
+
+    `/v1/p2p/ice-sessions` accepts a session without checking the DevKit, so a
+    DevKit that is still booting shows up only as a session it never joins.
+    """
 
 
 def decode_key(value):
@@ -119,6 +206,10 @@ class CloudExAPI:
         self.requester = requester
         self.secret = secret
         self.allocation_id = allocation_id
+        # Whether the last call gave up on an attempt whose outcome is unknown
+        # (no reply, or a 5xx) before retrying: the service may still have
+        # completed it. A 409/429 reply is a definite answer and does not count.
+        self.last_uncertain = False
 
     @classmethod
     def from_profile(cls, profile):
@@ -138,12 +229,17 @@ class CloudExAPI:
             session["allocation_id"],
         )
 
-    def call(self, method, path, data=None, deadline=None):
+    def call(self, method, path, data=None, deadline=None, *, preserve_deadline_error=False):
         body = json.dumps(data, separators=(",", ":")).encode() if data is not None else b""
+        self.last_uncertain = False
+        last_error = None
+        last_cause = None
         for attempt in range(4):
             remaining = deadline - time.time() if deadline is not None else None
             if remaining is not None and remaining <= 0:
-                raise CloudExError("CloudEx API request timed out during connection setup")
+                if preserve_deadline_error and last_error is not None:
+                    raise last_error from last_cause
+                raise CloudExError("CloudEx API request timed out during connection setup") from last_cause
             timestamp = str(int(time.time()))
             nonce = uuid.uuid4().hex
             headers = {
@@ -165,8 +261,15 @@ class CloudExAPI:
                     timeout=min(15, remaining) if remaining is not None else 15,
                 )
             except requests.RequestException as exc:
-                if attempt == 3:
-                    raise CloudExError("CloudEx API is unavailable") from exc
+                transport_failure = isinstance(
+                    exc, (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError)
+                ) and not isinstance(exc, requests.exceptions.SSLError)
+                error_type = TransportError if transport_failure else CloudExError
+                last_error = error_type("CloudEx API is unavailable")
+                last_cause = exc
+                if attempt == 3 or (preserve_deadline_error and deadline is not None and time.time() >= deadline):
+                    raise last_error from exc
+                self.last_uncertain = True
             else:
                 if response.ok:
                     try:
@@ -174,13 +277,19 @@ class CloudExAPI:
                     except ValueError as exc:
                         raise CloudExError("CloudEx API returned an invalid response") from exc
                 detail = response.text[:4096]
-                if attempt == 3 or response.status_code not in {409, 429, 500, 502, 503, 504}:
-                    raise APIError(response.status_code, detail)
+                last_error = APIError(response.status_code, detail)
+                last_cause = None
+                if attempt == 3 or response.status_code not in TRANSIENT_API_STATUSES | {409}:
+                    raise last_error
+                if response.status_code >= 500:
+                    self.last_uncertain = True
             delay = 0.5 * (attempt + 1)
             if deadline is not None:
                 delay = min(delay, max(0, deadline - time.time()))
                 if delay <= 0:
-                    raise CloudExError("CloudEx API request timed out during connection setup")
+                    if preserve_deadline_error:
+                        raise last_error from last_cause
+                    raise CloudExError("CloudEx API request timed out during connection setup") from last_cause
             time.sleep(delay)
         raise AssertionError("unreachable")
 
@@ -322,6 +431,17 @@ def _read_report(path):
     return report if isinstance(report, dict) else {}
 
 
+def _forwarder_stages_seen(log_path):
+    """Every known lifecycle stage the forwarder has logged, in any order."""
+    try:
+        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return set()
+    prefix = "kerrigan-p2p-forwarder:"
+    stages = {line[len(prefix):].strip() if line.startswith(prefix) else line.strip() for line in lines}
+    return stages & SAFE_FORWARDER_STAGES
+
+
 def _forwarder_log_state(log_path):
     try:
         lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -337,6 +457,38 @@ def _forwarder_log_state(log_path):
         if stage in {"selected ICE path direct", "selected ICE path relay"}:
             selected_path = stage.rsplit(" ", 1)[-1]
     return last_stage, selected_path
+
+
+def _host_diagnostic_context():
+    system = platform.system()
+    os_type = system
+    version = ""
+    if system == "Darwin":
+        os_type = "macOS"
+        version = platform.mac_ver()[0]
+        if not version:
+            version = "Darwin " + platform.release()
+    elif system == "Linux":
+        try:
+            distribution = platform.freedesktop_os_release()
+        except (AttributeError, OSError):
+            distribution = {}
+        name = distribution.get("NAME", "").replace("/", " ")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+() -]{0,79}", name):
+            name = distribution.get("ID", "")
+        kernel_release = platform.release()
+        labels = [name] if name and name != "Linux" else []
+        if "microsoft" in kernel_release.casefold():
+            labels.append("WSL2")
+        if labels:
+            os_type = "Linux (" + " ".join(labels) + ")"
+        version = distribution.get("VERSION_ID") or distribution.get("VERSION") or "kernel " + kernel_release
+    else:
+        version = platform.release()
+    values = {"host_os": os_type, "host_os_version": version,
+              "host_arch": platform.machine(), "sima_cli_version": __version__}
+    return {key: value for key, value in values.items()
+            if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+() -]{0,95}", value)}
 
 
 def _submit_diagnostics(api, session, store, reason, report_diagnostics=None, *, setup_ms=None):
@@ -374,6 +526,14 @@ def _submit_diagnostics(api, session, store, reason, report_diagnostics=None, *,
     try:
         stages = stages[-32:]
         extra = {"timing": timing} if timing else {}
+        if session.get("diagnostics_metadata") is True:
+            try:
+                client = _host_diagnostic_context()
+            except Exception:
+                # Host metadata is optional and must not disrupt a connection.
+                client = None
+            if client:
+                extra["client"] = client
         if report_diagnostics is not None:
             report_diagnostics(api.allocation_id, sid, reason, stages, **extra)
         else:
@@ -408,6 +568,62 @@ def _connection_deadline(allocated, overall_deadline=None):
             continue
         deadline = min(deadline, candidate)
     return deadline
+
+
+def _lease_deadline(allocated):
+    """The allocation's own term, or None when the response does not state one.
+
+    setup_expires_at belongs to the session in hand: the service writes it per
+    ICE session as min(allocation term, now + setup window), so a later attempt
+    creates a session with a fresh setup window and only the term carries over.
+    """
+    try:
+        return float(allocated["expires_at"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _attempt_plan(transport, attempts, budget=CONNECTION_SETUP_TIMEOUT_SECONDS):
+    """Split the connection deadline into per-attempt budgets, relay share first.
+
+    A routed handshake needs RELAY_SETUP_WINDOW_SECONDS, and on a network that
+    gathers only a relay candidate it is the only path that can connect. So the
+    relay keeps its window from the start instead of inheriting whatever the
+    direct attempts leave behind, and auto mode makes fewer direct attempts
+    rather than ending on a relay attempt too short to finish a handshake.
+    """
+    if transport == "turn":
+        return [("routed", budget)]
+    if transport == "p2p":
+        count = DIRECT_ONLY_ATTEMPTS if attempts is None else attempts
+        return [("p2p", budget / count)] * count
+    requested = 1 if attempts is None else attempts
+    direct_window = min(requested * DIRECT_SETUP_WINDOW_SECONDS,
+                        max(0.0, budget - RELAY_SETUP_WINDOW_SECONDS))
+    count = min(requested, int(direct_window // MIN_DIRECT_SETUP_WINDOW_SECONDS))
+    plan = [("p2p", direct_window / count)] * count if count else []
+    return plan + [("routed", budget - sum(attempt for _transport, attempt in plan))]
+
+
+def _paths_attempted(plan, budgets):
+    """Describe each planned path and the setup budget it actually received."""
+    described = []
+    for index, (transport, _budget) in enumerate(plan):
+        label = TRANSPORT_LABELS.get(transport, transport)
+        if index < len(budgets):
+            described.append("{} ({:.0f}s budget)".format(label, budgets[index]))
+        else:
+            described.append("{} (not tried; the connection deadline expired)".format(label))
+    return ", ".join(described)
+
+
+def _all_paths_failed(plan, budgets, error):
+    detail = str(error) if error else "no connection attempt completed"
+    return CloudExError(
+        "CloudEx could not connect over any path. Tried: {}. Last failure: {}".format(
+            _paths_attempted(plan, budgets), detail
+        )
+    )
 
 
 def _forwarder_failure(log_path):
@@ -483,6 +699,7 @@ def _wait_forwarder(session_id, process, report_path, log_path, deadline, progre
                     remote_status=None, *, relay_deadline=None):
     previous = None
     next_remote_check = 0.0
+    device_waiting = False
     while True:
         # Read local state even at the deadline. The forwarder can complete
         # between the previous poll and the end of the setup window.
@@ -520,11 +737,12 @@ def _wait_forwarder(session_id, process, report_path, log_path, deadline, progre
                 remote = None
             if isinstance(remote, dict):
                 remote_state = remote.get("status")
+                device_waiting = remote_state == "waiting_for_device"
                 if remote_state == "failed":
                     detail = remote.get("last_error")
                     if not isinstance(detail, str) or not detail.strip():
                         detail = "DevKit ICE startup failed"
-                    raise CloudExError(
+                    raise DeviceStartFailedError(
                         detail.replace("\n", " ")[:300] + "; host diagnostics: " + str(log_path)
                     )
                 if remote_state == "waiting_for_device":
@@ -540,7 +758,14 @@ def _wait_forwarder(session_id, process, report_path, log_path, deadline, progre
     last_stage = "; last host stage: " + stage if stage else ""
     diagnostics = _diagnostic_log_excerpt(log_path)
     log_output = "\nForwarder log ({}):\n{}".format(log_path, diagnostics) if diagnostics else ""
-    raise DirectHandshakeError(
+    # The service reports waiting_for_device until both roles join. Blame the
+    # DevKit only when the host's own log shows the host joined and never
+    # received the DevKit's credentials: the last status poll can predate them.
+    seen = _forwarder_stages_seen(log_path)
+    devkit_absent = ("joined authenticated signaling session" in seen
+                     and "remote ICE credentials received" not in seen)
+    error = DeviceNotJoinedError if device_waiting and devkit_absent else DirectHandshakeError
+    raise error(
         "CloudEx connection setup deadline expired" + last_stage
         + "; host diagnostics: " + str(log_path) + log_output
     )
@@ -604,6 +829,24 @@ def _reconcile_existing_connection(profile, store, progress):
             session["remote_session_id"] = _remote_session_id(session, store)
             store.write(session)
             return session
+    if any(status["status"] == "link unverified" for _, status in inspected):
+        raise CloudExError(
+            "Your existing CloudEx tunnel is still running and was left untouched, "
+            "but its status could not be confirmed with the CloudEx service. "
+            "Your DevKit may still be reachable. Try again in a minute, or run "
+            "sima-cli cloudex disconnect to end the session before connecting again."
+        )
+    if any(status["status"] == "recovery failed" for _, status in inspected):
+        raise CloudExError(
+            "Use sima-cli cloudex disconnect to end the existing session before connecting again. "
+            "Automatic recovery has failed; this connect attempt left the session untouched."
+        )
+    if any(status["status"] == "reconnecting" for _, status in inspected):
+        raise CloudExError(
+            "Use sima-cli cloudex disconnect if you want to end the existing session. "
+            "The tunnel is recovering from a network interruption and was left untouched; "
+            "wait a moment and retry connect."
+        )
     for session, _status in inspected:
         progress.update("Cleaning up a previous CloudEx tunnel")
         disconnect_session(session, store, progress, authorize=False)
@@ -654,6 +897,55 @@ def _forwarder_sudo_prefix(progress=None):
     return prefix + ["/usr/bin/env", "PATH=" + MACOS_TUNNEL_PATH]
 
 
+def _own_process_group():
+    """Detach the forwarder from the caller's job, as an interactive shell would.
+
+    When connect is the only command of a terminal session (``bash -lc``,
+    ``wsl -e``, ``ssh -t host cmd``), that session's exit sends SIGHUP to the
+    foreground process group, and sudo relays it to the forwarder. A separate
+    process group avoids that. start_new_session would also drop the
+    controlling terminal that sudo's cached credentials are scoped to.
+    """
+    if sys.version_info >= (3, 11):
+        return {"process_group": 0}
+    return {"preexec_fn": os.setpgrp}
+
+
+def _forwarder_supports_stable_addresses(forwarder):
+    """Old or operator-pinned binaries keep using the legacy address scheme."""
+    try:
+        result = subprocess.run([str(forwarder), "--capabilities"], check=True,
+                                capture_output=True, text=True, timeout=2)
+        payload = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+        return False
+    schemes = payload.get("address_schemes") if isinstance(payload, dict) else None
+    return isinstance(schemes, list) and "stable-v1" in schemes
+
+
+def _create_ice_session(api, request_id, stable_addresses, deadline):
+    data = {"request_id": request_id}
+    if stable_addresses:
+        data["address_scheme"] = "stable-v1"
+    try:
+        return api.call("POST", "/v1/p2p/ice-sessions", data, deadline=deadline)
+    except APIError as exc:
+        # Older servers reject extra fields before creating a session. Retry
+        # only that exact refusal, using the same idempotency key and deadline.
+        if not (stable_addresses and exc.status == 400):
+            raise
+        detail = exc.detail
+        try:
+            envelope = json.loads(detail)
+        except (TypeError, ValueError):
+            pass  # Retain compatibility with an unwrapped error message.
+        else:
+            detail = envelope.get("error") if isinstance(envelope, dict) else None
+        if detail != "ICE session creation requires request_id only":
+            raise
+        return api.call("POST", "/v1/p2p/ice-sessions", {"request_id": request_id}, deadline=deadline)
+
+
 def connect(profile, store, progress, attempts=None, transport="auto", *, report_diagnostics=None):
     """Create a session and return its durable local record."""
     from .installer import ensure_forwarder
@@ -664,26 +956,31 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
     if existing:
         return existing
     sudo_prefix = _forwarder_sudo_prefix(progress=progress)
-    forwarder = ensure_forwarder(progress=progress)
-    if transport == "auto":
-        choices = ["p2p", "routed", "routed"] if attempts is None else ["p2p"] * attempts + ["routed"]
-    elif transport == "turn":
-        choices = ["routed"]
-    else:
-        choices = ["p2p"] * (3 if attempts is None else attempts)
+    # Pin the installed version before probing, so a later symlink switch
+    # cannot make the session use a different binary than the one negotiated.
+    forwarder = Path(ensure_forwarder(progress=progress)).resolve()
+    stable_addresses = _forwarder_supports_stable_addresses(forwarder)
+    plan = _attempt_plan(transport, attempts)
     last_error = None
+    budgets = []
+    # The deadline bounds the setup windows, not the teardown between them.
     connection_deadline = time.time() + CONNECTION_SETUP_TIMEOUT_SECONDS
-    for number, selected_transport in enumerate(choices, 1):
+    for number, (selected_transport, attempt_budget) in enumerate(plan, 1):
         now = time.time()
         if now >= connection_deadline:
             break
         started = time.monotonic()
-        attempt_deadline = now + (connection_deadline - now) / (len(choices) - number + 1)
+        # The last attempt also inherits what the earlier ones did not spend, so
+        # a direct path that fails fast hands its remaining budget to the relay.
+        attempt_deadline = (connection_deadline if number == len(plan)
+                            else min(connection_deadline, now + attempt_budget))
         # P2P can also select TURN. Give an attempt that uses relay a longer
         # setup window while preserving the overall and server deadlines.
         relay_deadline = min(connection_deadline, now + RELAY_SETUP_WINDOW_SECONDS)
+        routed_follows = any(later == "routed" for later, _budget in plan[number:])
         if selected_transport == "routed":
             attempt_deadline = max(attempt_deadline, relay_deadline)
+        budgets.append(attempt_deadline - now)
         session_id = uuid.uuid4().hex
         session = {
             "version": 1,
@@ -697,12 +994,11 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
             "status": "creating",
         }
         store.write_recovery(session)
-        progress.update("Requesting a DevKit session ({}/{})".format(number, len(choices)))
+        progress.update("Requesting a DevKit session over the {} path ({}/{})".format(
+            TRANSPORT_LABELS.get(selected_transport, selected_transport), number, len(plan)
+        ))
         try:
-            allocated = api.call(
-                "POST", "/v1/p2p/ice-sessions", {"request_id": session_id},
-                deadline=attempt_deadline,
-            )
+            allocated = _create_ice_session(api, session_id, stable_addresses, attempt_deadline)
             if not isinstance(allocated, dict):
                 raise CloudExError("CloudEx API returned an invalid session configuration")
             remote_session_id = allocated.get("session_id")
@@ -713,6 +1009,8 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
                 session["diagnostics"] = True
                 if allocated.get("diagnostics_version") == 2:
                     session["diagnostics_version"] = 2
+                if allocated.get("diagnostics_metadata") is True:
+                    session["diagnostics_metadata"] = True
             store.write_recovery(session)
             try:
                 expires_at = float(allocated["expires_at"])
@@ -724,6 +1022,7 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
             config = dict(allocated)
             config.pop("diagnostics", None)
             config.pop("diagnostics_version", None)
+            config.pop("diagnostics_metadata", None)
             config["transport"] = selected_transport
             config_path.write_text(json.dumps(config, separators=(",", ":")), encoding="utf-8")
             config_path.chmod(0o600)
@@ -737,22 +1036,39 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
                     stdout=subprocess.DEVNULL,
                     stderr=log,
                     text=True,
+                    **_own_process_group(),
                 )
             log_path.chmod(0o600)
             session.update(status="connecting", forwarder_pid=process.pid)
             store.write_recovery(session)
+            # The allocation can expire before the planned window ends, so
+            # report the window this attempt was given, not the planned one.
+            effective_deadline = _connection_deadline(allocated, attempt_deadline)
+            effective_relay_deadline = _connection_deadline(allocated, relay_deadline)
+            lease_deadline = _lease_deadline(allocated)
+            if routed_follows and (lease_deadline is None or lease_deadline - effective_deadline
+                                   >= RELAY_SETUP_WINDOW_SECONDS):
+                # The routed attempt after this one owns the window the plan
+                # reserved, so a direct attempt that lands on the relay must not
+                # spend it. Only the allocation's term can deny that attempt its
+                # window, because its session gets a setup window of its own;
+                # where the term itself is that short, finishing the handshake
+                # already in hand is the better bet.
+                effective_relay_deadline = effective_deadline
+            # A budget is what the attempt may use, extension included.
+            budgets[-1] = max(0.0, max(effective_deadline, effective_relay_deadline) - now)
             report = _wait_forwarder(
                 remote_session_id,
                 process,
                 report_path,
                 log_path,
-                _connection_deadline(allocated, attempt_deadline),
+                effective_deadline,
                 progress,
                 remote_status=lambda deadline: api.call(
                     "GET", "/v1/p2p/ice-sessions/" + remote_session_id,
                     deadline=deadline,
                 ),
-                relay_deadline=_connection_deadline(allocated, relay_deadline),
+                relay_deadline=effective_relay_deadline,
             )
             wireguard = allocated.get("wireguard") or {}
             target = str(wireguard.get("remote_address") or "").partition("/")[0]
@@ -760,7 +1076,8 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
                 raise CloudExError("CloudEx response did not include a WireGuard target")
             session.update(
                 status="connected",
-                connected_at=int(time.time()),
+                # Sub-second: the power-cycle cleanup orders this against the cycle.
+                connected_at=time.time(),
                 expires_at=expires_at,
                 ice_path=report.get("path", "unknown"),
                 target=target,
@@ -788,9 +1105,19 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
             finally:
                 if isinstance(exc, Exception):
                     _submit_diagnostics(api, session, store, "failed", report_diagnostics)
-            if not isinstance(exc, DirectHandshakeError) or number == len(choices):
+            if not isinstance(exc, DirectHandshakeError):
                 raise
-            next_transport = choices[number]
+            if number == len(plan):
+                raise _all_paths_failed(plan, budgets, exc) from exc
+            if routed_follows:
+                # Tearing down a failed attempt, which the service can hold
+                # while the appliance confirms, and any time an attempt spends
+                # past its own deadline are not the untried relay's to lose, so
+                # the deadline moves with them. That waiting has already
+                # happened; the plan still hands out only its own 60s of setup
+                # windows, and the allocation's term still bounds every one.
+                connection_deadline += max(0.0, time.time() - attempt_deadline)
+            next_transport = plan[number][0]
             progress.update("Connection setup timed out. Retrying over the relay" if next_transport == "routed"
                             else "Connection setup timed out. Retrying with fresh ICE candidates")
         else:
@@ -798,7 +1125,7 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
                 setup_ms = round((time.monotonic() - started) * 1000)
                 _submit_diagnostics(api, session, store, session["ice_path"], report_diagnostics, setup_ms=setup_ms)
             return session
-    raise last_error or CloudExError("CloudEx connection failed")
+    raise _all_paths_failed(plan, budgets, last_error) from last_error
 
 
 def _cleanup_pending(error):
@@ -822,7 +1149,7 @@ def _active_allocation_session(api, progress, timeout=120):
             if not _cleanup_pending(exc):
                 raise
         if time.monotonic() >= deadline:
-            raise CloudExError("remote tunnel cleanup is still pending")
+            raise CleanupPendingError("remote tunnel cleanup is still pending")
         progress.update("Waiting for DevKit cleanup")
         time.sleep(1)
 
@@ -843,6 +1170,11 @@ def _stop_forwarder(session):
         if time.monotonic() >= deadline:
             raise CloudExError("local tunnel cleanup is still pending")
         time.sleep(0.1)
+
+
+def stop_local_forwarder(session):
+    """Stop only this host's forwarder; leave remote and allocation state alone."""
+    _stop_forwarder(session)
 
 
 def session_expired(session, now=None):
@@ -941,9 +1273,71 @@ def disconnect_session(session, store, progress, authorize=True, preserve_log=Fa
                 store.write_recovery(session)
             else:
                 store.write(session)
-            raise CloudExError("remote tunnel cleanup is still pending")
+            raise CleanupPendingError("remote tunnel cleanup is still pending")
     store.delete(session_id, preserve_log=preserve_log)
     return "disconnected"
+
+
+def _remote_status(session, store, deadline=None):
+    """Return service state, distinguishing transport loss from definite API errors."""
+    try:
+        remote_session_id = _remote_session_id(session, store)
+        # Preserve status-probe evidence without changing creation-timeout cleanup.
+        remote = CloudExAPI.from_session(session).call(
+            "GET", "/v1/p2p/ice-sessions/" + remote_session_id,
+            **({"deadline": deadline, "preserve_deadline_error": True} if deadline is not None else {})
+        )
+    except APIError as exc:
+        if exc.status == 404:
+            return "not found"
+        if exc.status in TRANSIENT_API_STATUSES:
+            return "unavailable"
+        return "closed" if _cleanup_pending(exc) else "API error (HTTP {})".format(exc.status)
+    except TransportError:
+        return "unavailable"
+    except CloudExError:
+        return "API error"
+    return str(remote.get("status", "unknown"))
+
+
+def _disconnect_reason(*, expired, running, local_status, remote_status):
+    """Name the first failed check, or the expired lease while its tunnel still works."""
+    if expired:
+        return LEASE_EXPIRED
+    if not running:
+        return "tunnel stopped"
+    if local_status != "connected":
+        return "tunnel {}".format(local_status)
+    if remote_status in {"not found", "closed"}:
+        return "closed on server"
+    if remote_status == "unavailable":
+        return "CloudEx status unavailable"
+    if remote_status.startswith("API error"):
+        return "CloudEx " + remote_status
+    if not remote_status.startswith("connected_"):
+        return "server: {}".format(remote_status)
+    return None
+
+
+def _fresh_recovery_report(report):
+    """Never let a live PID give an old recovery report unlimited authority."""
+    try:
+        # Go emits RFC3339Nano with 0-9 fractional digits. Python 3.8-3.10
+        # fromisoformat accepts only 3 or 6; normalize to microseconds first.
+        match = re.fullmatch(
+            r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"
+            r"(?:\.([0-9]{1,9}))?(Z|[+-][0-9]{2}:[0-9]{2})",
+            report["updated_at"],
+        )
+        if not match:
+            return False
+        seconds, fraction, zone = match.groups()
+        microseconds = (fraction or "").ljust(6, "0")[:6]
+        updated_at = datetime.fromisoformat(seconds + "." + microseconds + zone.replace("Z", "+00:00"))
+        age = time.time() - updated_at.timestamp()
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        return False
+    return 0 <= age <= RECOVERY_REPORT_MAX_AGE_SECONDS
 
 
 def inspect_session(session, store):
@@ -951,28 +1345,34 @@ def inspect_session(session, store):
     _runtime, _config, report_path, _log = store.runtime_paths(session["session_id"])
     report = _read_report(report_path)
     running = _forwarder_running(session.get("forwarder_pid"))
-    remote_status = "unavailable"
-    try:
-        remote_session_id = _remote_session_id(session, store)
-        remote = CloudExAPI.from_session(session).call(
-            "GET", "/v1/p2p/ice-sessions/" + remote_session_id
-        )
-        remote_status = str(remote.get("status", "unknown"))
-    except APIError as exc:
-        if exc.status == 404:
-            remote_status = "not found"
-    except CloudExError:
-        pass
     local_status = report.get("status", session.get("status", "unknown"))
+    expired = session_expired(session)
+    if running and not expired and local_status == "reconnecting":
+        # Use a short request/retry budget, not a hard wall-clock limit:
+        # requests does not bound DNS and times connect/read separately.
+        # The report's age independently bounds local recovery evidence.
+        remote_status = _remote_status(session, store, deadline=time.time() + RECOVERY_STATUS_TIMEOUT_SECONDS)
+    else:
+        remote_status = _remote_status(session, store)
+    remote_terminal = remote_status in {"not found", "closed", "expired"}
     connected = running and local_status == "connected" and remote_status.startswith("connected_")
     status = (
-        "connected"
-        if connected
-        else "cleanup pending" if session.get("status") == "cleanup-pending" else "disconnected"
+        "connected" if connected
+        else "cleanup pending" if not expired and session.get("status") == "cleanup-pending"
+        else "link unverified" if running and not expired
+        and local_status == "connected" and remote_status == "unavailable"
+        else "reconnecting" if running and not expired and local_status == "reconnecting"
+        and _fresh_recovery_report(report) and not remote_terminal
+        else "recovery failed" if running and not expired and not remote_terminal
+        and local_status == "recovery-failed"
+        else "disconnected"
     )
     return {
         "connected": connected,
         "status": status,
+        "reason": ("Waiting for the existing network path to recover" if status == "reconnecting"
+                   else _disconnect_reason(expired=expired, running=running,
+                                           local_status=local_status, remote_status=remote_status)),
         "path": report.get("path", session.get("ice_path", "unknown")),
         "remote_status": remote_status,
     }

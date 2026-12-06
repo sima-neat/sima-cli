@@ -843,7 +843,24 @@ def _require_key(key_profile, can_prompt, missing):
         return key_profile
     if not can_prompt:
         raise click.UsageError(missing + " Supply the allocation key with --key-file or --key-stdin.")
+    console.print(missing, markup=False, soft_wrap=True)
     return _read_allocation_profile()
+
+
+def _saved_cycle_key_help(operation):
+    device = _device_name(operation=operation, allocation_id=operation["allocation_id"])
+    return (
+        "An unfinished power-cycle request is saved for {}.\n"
+        "Allocation: {}\n"
+        "CloudEx resumes saved requests before starting another power cycle. "
+        "This request's local connection record is missing, so the CLI no longer has "
+        "the allocation credential needed to resume it.\n"
+        "Enter the key for this allocation to resume, or press Ctrl+C to cancel.\n"
+        "To discard only the saved request, run: sima-cli cloudex power-cycle --abandon\n"
+        "Discarding the saved request sends nothing to the DevKit.\n"
+        "To select a current connection instead, run sima-cli cloudex list, then "
+        "sima-cli cloudex power-cycle --session SESSION_ID."
+    ).format(device, operation["allocation_id"])
 
 
 def _confirm_power_cycle(device, yes, can_prompt):
@@ -1123,7 +1140,7 @@ def _run_power_cycle(session_id, key_file, key_stdin, yes, no_reconnect, abandon
                 profile = _session_profile(session)
             else:
                 profile = _require_key(key_profile, can_prompt,
-                                       "The saved power cycle's CloudEx connection record is gone.")
+                                       _saved_cycle_key_help(operation))
             if profile["allocation_id"] != allocation_id:
                 raise click.UsageError("That allocation key belongs to a different DevKit than the saved power cycle.")
             device = _device_name(session, operation, allocation_id)

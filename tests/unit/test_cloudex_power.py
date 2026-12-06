@@ -299,6 +299,7 @@ def test_no_session_prompts_for_hidden_key(env, monkeypatch):
     result = invoke(["--no-reconnect"], input=_key() + "\ny\n")
 
     assert result.exit_code == 0, result.output
+    assert "No CloudEx connection is recorded." in result.output
     assert "CloudEx allocation key" in result.output
     assert env.api.profiles[0]["allocation_id"] == ALLOCATION
     _assert_no_secret(env, result)
@@ -2197,3 +2198,38 @@ def test_expired_session_cannot_start_a_power_cycle(env):
     result = invoke(["--session", "bbb", "--yes"])
     assert result.exit_code == 1
     assert env.api.calls == []
+
+
+@pytest.mark.parametrize("phase", [power.PREPARED, power.CYCLE_SUBMITTED])
+def test_missing_saved_cycle_credential_explained_before_prompt(env, monkeypatch, phase):
+    _saved_operation(env, phase)
+    # A different current allocation must not supply credentials for the saved request.
+    env.store.write(_record("e" * 32, OTHER_ALLOCATION, "current-board"))
+    monkeypatch.setattr(commands, "_interactive_session_selection_available", lambda: True)
+    result = invoke([], input="")
+    output = result.output.replace("\n", " ")
+    assert "An unfinished power-cycle request is saved for modalix-123" in output
+    assert ALLOCATION in output
+    assert "local connection record is missing" in output
+    assert "allocation credential needed to resume it" in output
+    assert "--abandon" in output
+    assert "sends nothing to the DevKit" in output
+    assert "--session SESSION_ID" in output
+    assert result.output.index("An unfinished power-cycle") < result.output.index("CloudEx allocation key")
+    assert env.api.calls == []
+    assert env.op_path.exists()
+    _assert_no_secret(env, result)
+
+
+def test_missing_saved_cycle_credential_explained_noninteractively(env):
+    _saved_operation(env, power.PREPARED)
+    result = invoke(["--yes"])
+    output = result.output.replace("\n", " ")
+    assert result.exit_code == 2
+    assert "unfinished power-cycle request" in output
+    assert "modalix-123" in output
+    assert "--abandon" in output
+    assert "--session SESSION_ID" in output
+    assert "--key-file or --key-stdin" in output
+    assert env.api.calls == []
+    _assert_no_secret(env, result)

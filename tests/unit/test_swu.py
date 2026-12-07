@@ -741,6 +741,14 @@ def test_elxr_2_rejects_modern_update_options_with_detected_version(options):
             swu.handle_update(None, ip='192.0.2.1', **options)
 
 
+@pytest.mark.parametrize('passwd,note', [('edgeai', False), ('custom', True)])
+def test_elxr_2_refusal_notes_netboot_default_password(passwd, note):
+    with patch('sima_cli.update.remote.get_remote_board_info', return_value=('modalix', '2.1.3', '', False, 'elxr')):
+        with pytest.raises(click.ClickException) as exc:
+            swu.handle_update('3.0.0', ip='192.0.2.1', passwd=passwd)
+    assert ('signs in with the default DevKit password' in exc.value.message) is note
+
+
 @pytest.mark.parametrize('args', [['-v', '3.0'], ['https://example.com/bundle.swu?token=test'], ['./bundle.swu']])
 def test_host_rejects_elxr_2_swu_without_legacy_fallback(args):
     with patch('sima_cli.cli.check_for_update', return_value=False), \

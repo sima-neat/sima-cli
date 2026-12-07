@@ -850,3 +850,83 @@ def test_missing_inventory_credentials_keep_cached_metadata(monkeypatch):
     monkeypatch.setattr(commands, "NeatOps", Mock(return_value=api))
     monkeypatch.setattr(commands, "_internal_cloudex", lambda: True)
     assert commands._with_inventory_metadata([session]) == [session]
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+@pytest.mark.parametrize("available_only", [False, True])
+def test_devices_location_and_availability_filter(command_api, monkeypatch, json_output, available_only):
+    from rich.console import Console
+    monkeypatch.setattr(commands, "console", Console(width=240))
+    allocation = {"session_id": AID, "cluster_id": DEVICE["cluster_id"], "target_id": "busy"}
+    orphan = {"session_id": "b" * 32, "cluster_id": "gone", "target_id": "orphan"}
+    command_api.call.side_effect = [{"devices": [
+        {**DEVICE, "geo": "Toronto [lab]", "type": "modalix", "firmware": "3.1"},
+        {**DEVICE, "id": "busy", "available": False},
+    ], "allocations": [allocation, orphan]}]
+    args = ["-i", "devices"] + (["--json"] if json_output else []) + (["--available-only"] if available_only else [])
+    result = CliRunner().invoke(commands.cloudex_group, args)
+    assert result.exit_code == 0, result.output
+    if json_output:
+        rows = json.loads(result.stdout)["devices"]
+        assert rows[0] == {"id": DEVICE["id"], "cluster_id": DEVICE["cluster_id"],
+                           "name": "ll2", "type": "modalix", "firmware": "3.1",
+                           "location": "Toronto [lab]", "allocation_id": None, "available": True}
+        assert len(rows) == (1 if available_only else 3)
+        if not available_only:
+            assert rows[1]["allocation_id"] == AID
+            assert rows[1]["location"] is None
+            assert rows[2]["id"] == "orphan"
+            assert rows[2]["available"] is False
+    else:
+        assert "Location" in result.stdout and "Toronto [lab]" in result.stdout
+        assert ("busy" in result.stdout) is not available_only
+        assert ("orphan" in result.stdout) is not available_only
+        if not available_only:
+            assert "Unknown" in result.stdout
+
+
+@pytest.mark.parametrize("inventory", [{}, {"devices": [{**DEVICE, "available": False}]}])
+def test_devices_json_empty_available_list(command_api, inventory):
+    command_api.call.side_effect = [inventory]
+    result = CliRunner().invoke(commands.cloudex_group, ["-i", "devices", "--available-only", "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {"devices": []}
+
+
+def test_devices_json_root_keeps_login_and_banner_on_stderr(command_api):
+    from sima_cli.cli import main
+    def inventory(*args):
+        commands.console.print("Browser login required")
+        return {"devices": [DEVICE]}
+    command_api.call.side_effect = inventory
+    result = CliRunner().invoke(main, ["-i", "cloudex", "devices", "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["devices"][0]["id"] == DEVICE["id"]
+    assert "Browser login required" in result.stderr
+    assert "Pre-release software" in result.stderr
+
+
+def test_devices_json_api_failure_has_no_document(command_api):
+    command_api.call.side_effect = CloudExError("NeatOps unavailable")
+    result = CliRunner().invoke(commands.cloudex_group, ["-i", "devices", "--json"])
+    assert result.exit_code != 0
+    assert result.stdout == ""
+    assert "NeatOps unavailable" in result.stderr
+
+
+@pytest.mark.parametrize("explicit_device", [False, True])
+def test_request_displays_location(command_api, monkeypatch, explicit_device):
+    from rich.console import Console
+    monkeypatch.setattr(commands, "console", Console(width=240))
+    monkeypatch.setattr(commands, "_allocation_profile", Mock(return_value=PROFILE))
+    monkeypatch.setattr(commands, "_connect_profile", Mock())
+    original_call = command_api.call.side_effect
+    command_api.call.side_effect = lambda method, path, *args: (
+        {"devices": [{**DEVICE, "geo": "Toronto [lab]"}], "allocations": []}
+        if path == "/devkits" else original_call(method, path, *args))
+    args = ["-i", "request"] + (["--device", DEVICE["id"]] if explicit_device else [])
+    result = CliRunner().invoke(commands.cloudex_group, args, input="1\n")
+    assert result.exit_code == 0, result.output
+    assert "Toronto [lab]" in result.stdout
+    if not explicit_device:
+        assert "Location" in result.stdout

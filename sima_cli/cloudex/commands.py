@@ -1434,27 +1434,54 @@ def _device_category_cells(device, styles):
     )
 
 
+def _device_inventory_rows(inventory):
+    """Keep table and JSON inventory consistent, including orphaned allocations."""
+    allocations = {(a["cluster_id"], a["target_id"]): a for a in inventory.get("allocations", [])}
+    rows, visible = [], set()
+    for device in inventory.get("devices", []):
+        key = (device["cluster_id"], device["id"])
+        visible.add(key)
+        allocation = device.get("allocation") or allocations.get(key, {})
+        rows.append({
+            "id": device["id"], "cluster_id": device["cluster_id"],
+            "name": device.get("name"), "type": device.get("type"),
+            "firmware": device.get("firmware"), "location": device.get("geo") or None,
+            "allocation_id": allocation.get("session_id") or None,
+            "available": bool(device.get("available")),
+        })
+    for allocation in inventory.get("allocations", []):
+        if (allocation["cluster_id"], allocation["target_id"]) not in visible:
+            rows.append({
+                "id": allocation["target_id"], "cluster_id": allocation["cluster_id"],
+                "name": None, "type": None, "firmware": None, "location": None,
+                "allocation_id": allocation["session_id"], "available": False,
+            })
+    return rows
+
+
 @cloudex_group.command("devices", hidden=True)
 @click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
+@click.option("--json", "json_output", is_flag=True, help="Print a JSON document with a devices array; missing values are null.")
+@click.option("--available-only", is_flag=True, help="List only devices that are available, in table or JSON output.")
 @_vulcan_only
-def devices_command(environment):
-    """Show NeatOps device availability and your allocation IDs."""
+def devices_command(environment, json_output, available_only):
+    """Show NeatOps device availability, locations, and your allocation IDs."""
     try:
-        inventory = _neatops_api(environment).call("GET", "/devkits")
+        # Automatic browser login must leave stdout parseable for automation.
+        with contextlib.redirect_stdout(sys.stderr) if json_output else contextlib.nullcontext():
+            inventory = _neatops_api(environment).call("GET", "/devkits")
+        rows = _device_inventory_rows(inventory)
+        if available_only:
+            rows = [row for row in rows if row["available"]]
+        if json_output:
+            click.echo(json.dumps({"devices": rows}, indent=2))
+            return
         styles = _device_category_styles(inventory.get("devices", []))
-        table = Table("Device type", "Firmware version", "ID", "Allocation ID", "State")
-        allocations = {(a["cluster_id"], a["target_id"]): a for a in inventory.get("allocations", [])}
-        visible_devices = set()
-        for d in inventory.get("devices", []):
-            device_key = (d["cluster_id"], d["id"])
-            visible_devices.add(device_key)
-            a = d.get("allocation") or allocations.get(device_key, {})
-            table.add_row(*_device_category_cells(d, styles), d["id"],
-                          a.get("session_id") or "—", "Available" if d["available"] else "Not available")
-        # Allocations can survive an appliance disappearing from inventory.
-        for a in inventory.get("allocations", []):
-            if (a["cluster_id"], a["target_id"]) not in visible_devices:
-                table.add_row(*_device_category_cells({}, styles), a["target_id"], a["session_id"], "Not available")
+        table = Table("Device type", "Firmware version", "ID", "Location", "Allocation ID", "State")
+        for row in rows:
+            table.add_row(*_device_category_cells(row, styles), Text(row["id"]),
+                          Text(row["location"] or "Unknown"), row["allocation_id"] or "—",
+                          "Available" if row["available"] else "Not available")
         console.print(table)
     except CloudExError as exc:
         raise click.ClickException(str(exc)) from exc
@@ -1487,9 +1514,10 @@ def request_command(device, cluster, duration, environment, verbose):
             raise CloudExError("Device name or ID is ambiguous; specify --cluster")
         if not device:
             styles = _device_category_styles(inventory.get("devices", []))
-            table = Table("#", "Device type", "Software version", "ID")
+            table = Table("#", "Device type", "Software version", "ID", "Location")
             for index, d in enumerate(candidates, 1):
-                table.add_row(str(index), *_device_category_cells(d, styles), d["id"])
+                table.add_row(str(index), *_device_category_cells(d, styles), d["id"],
+                              Text(d.get("geo") or "Unknown"))
             console.print(table)
             choice = click.prompt("Choose a device", type=click.IntRange(1, len(candidates)))
             selected = candidates[choice - 1]
@@ -1499,7 +1527,8 @@ def request_command(device, cluster, duration, environment, verbose):
         console.print("[cyan]→[/cyan] Authorizing encrypted tunnel access")
         _authorize_supported_host()
         allocation_id = uuid.uuid4().hex
-        console.print("Allocation {} · {} · {}".format(allocation_id, selected["name"], duration), markup=False)
+        console.print("Allocation {} · {} · {} · {}".format(
+            allocation_id, selected["name"], selected.get("geo") or "Unknown", duration), markup=False)
         api.call("POST", "/devkits/allocations", {"request_id": allocation_id,
                  "cluster_id": selected["cluster_id"], "target_id": selected["id"], "duration_seconds": DURATIONS[duration]})
         profile = _allocation_profile(api, allocation_id)

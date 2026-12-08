@@ -5087,6 +5087,12 @@ table ip6 nm-shared-enx6c1ff720d573 {
             installer.index('add_aliases "$RC_FILE"'),
         )
 
+    def test_installer_picks_shell_config_from_login_shell(self):
+        installer = Path("scripts/install/linux-mac.sh").read_text(encoding="utf-8")
+
+        self.assertIn('if [[ "$(basename "${SHELL:-}")" == "zsh" ]]; then\n    RC_FILE="$HOME/.zshrc"', installer)
+        self.assertIn('elif [[ "${OSTYPE:-}" == "darwin"* ]]; then\n    RC_FILE="$HOME/.bash_profile"', installer)
+
     def test_linux_installer_skips_apt_when_python_venv_and_pip_are_ready(self):
         installer = Path("scripts/install/linux-mac.sh").read_text(encoding="utf-8")
 

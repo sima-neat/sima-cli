@@ -248,8 +248,10 @@ add_elxr_sdk_env_source() {
     fi
 }
 
-if [[ "${OSTYPE:-}" == "darwin"* ]]; then
+if [[ "$(basename "${SHELL:-}")" == "zsh" ]]; then
     RC_FILE="$HOME/.zshrc"
+elif [[ "${OSTYPE:-}" == "darwin"* ]]; then
+    RC_FILE="$HOME/.bash_profile"
 else
     if $is_palette_sdk || $is_elxr; then
         RC_FILE="$HOME/.bash_profile"

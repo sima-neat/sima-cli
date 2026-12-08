@@ -35,17 +35,15 @@ Invoke-WebRequest https://artifacts.neat.sima.ai/sima-cli/windows.bat -OutFile w
 sima-cli --version
 ```
 
-新しいウィンドウで別の `sima-cli` が実行される場合、インストーラーはそのコピーを示す警告と、それまでの間に新しいコピーを実行するためのフルパスを表示します。Windows はユーザー PATH より先にシステム PATH を検索します。別のコピーをアンインストールするか、そのフォルダーを該当する PATH から削除してください。それが別のアカウントの `.sima-cli-env\Scripts` の場合は、そのアカウントで管理者ウィンドウから `windows.bat` を実行してください。その項目がそのアカウントのユーザー PATH に移動します。`where.exe sima-cli` は、Windows が検索する順序ですべてのコピーを表示します。
+`sima-cli` を更新するには、インストーラーを再実行してください。
 
-`sima-cli` を更新する場合や、PyPI リリースとブランチビルドを切り替える場合は、インストーラーを再実行してください。ブランチビルドについては次のセクションを参照してください。Windows では、`sima-cli selfupdate` と更新の案内はその場で更新せず、`pip` コマンドを表示します。新しいウィンドウで実行されるバージョンを確認するには、新しいウィンドウを開いて `sima-cli --version` を実行してください。
+別の `sima-cli` が PATH で先に見つかる場合は、`where.exe sima-cli` を実行して場所を確認し、アンインストールするか、そのフォルダーを PATH から削除してください。
 
-`sima-cli` を削除するには、まず `sima-cli` が Windows Installer でインストールしたパッケージ（Windows PCIe ホストパッケージなど）を `sima-cli packages remove` で削除してください。その後、次を実行します。
+`sima-cli` をアンインストールするには、まず `sima-cli packages remove` で Windows PCIe ホストパッケージを削除してください。その後、次を実行します。
 
 ```powershell
 .\windows.bat uninstall
 ```
-
-これにより `%USERPROFILE%\.sima-cli-env` とその PATH 項目が削除されます。そのようなパッケージがまだ記録されている場合は停止し、それぞれを削除するコマンドを表示します。`.\windows.bat uninstall --force` を使うと、それでも `sima-cli` を削除します。サインイン情報、パッケージの記録、設定は `%USERPROFILE%\.sima-cli` に残ります。これらも削除する場合はそのフォルダーを削除してください。Python は削除されません。
 
 ### 詳細設定：ブランチまたはリリースを選択してください。
 
@@ -97,7 +95,7 @@ pip install sima-cli
 | [Neat SDK ネットワーク設定](sdk-networking/index.md) | Neat SDK、別名Neat開発環境は、Dockerコンテナ内で実行されます。`sima-cli sdk setup`は、コンテナを作成し、ホストのワークスペースのマウントを準備し、有効になっている場合はInsightを起動し、ホストのブラウザとDevKitが開発中に使用するコンテナのポートを公開します。 |
 | [SDKネットワークの変更をロールバックする](sdk-networking/rollback.md) | SDK のセットアップまたはネットワークの修復によって行われた Linux ホストのネットワーク変更を検査または元に戻したい場合は、ロールバックを使用してください。 |
 | [SDK ネットワークの問題解決](sdk-networking/troubleshooting.md) | SDKコンテナ、Insight UI、DevKit SSH、RTSP、WebRTCビデオ、またはワークスペースの同期が期待どおりに動作しない場合は、ネットワーク診断ツールを使用してください。 |
-| [Windows に Neat PCIe Host をインストールする](windows-pcie-host.md) | 1 つの `sima-cli` コマンドで Windows PCIe ホストのリリースをインストールします。リリースマニフェストは対応する Scheduler と Core の MSI パッケージ、順序、バージョン、チェックサムを指定します。`sima-cli` は一式をダウンロードして検証した後、各ネイティブパッケージを Windows Installer に渡します。 |
+| [Windows に Neat PCIe Host をインストールする](windows-pcie-host.md) | Windows で Neat PCIe ホストパッケージをインストール、アップグレード、またはアンインストールします。 |
 
 ## 最上位レベルのコマンド
 

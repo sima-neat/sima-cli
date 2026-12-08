@@ -251,7 +251,14 @@ add_elxr_sdk_env_source() {
 if [[ "$(basename "${SHELL:-}")" == "zsh" ]]; then
     RC_FILE="$HOME/.zshrc"
 elif [[ "${OSTYPE:-}" == "darwin"* ]]; then
+    # A Bash login shell reads only the first of these that exists, so reuse it.
     RC_FILE="$HOME/.bash_profile"
+    for login_file in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+        if [[ -f "$login_file" ]]; then
+            RC_FILE="$login_file"
+            break
+        fi
+    done
 else
     if $is_palette_sdk || $is_elxr; then
         RC_FILE="$HOME/.bash_profile"

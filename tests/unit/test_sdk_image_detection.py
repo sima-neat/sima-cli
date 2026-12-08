@@ -5087,11 +5087,30 @@ table ip6 nm-shared-enx6c1ff720d573 {
             installer.index('add_aliases "$RC_FILE"'),
         )
 
+    @unittest.skipIf(os.name == "nt", "POSIX shell required")
     def test_installer_picks_shell_config_from_login_shell(self):
         installer = Path("scripts/install/linux-mac.sh").read_text(encoding="utf-8")
-
-        self.assertIn('if [[ "$(basename "${SHELL:-}")" == "zsh" ]]; then\n    RC_FILE="$HOME/.zshrc"', installer)
-        self.assertIn('elif [[ "${OSTYPE:-}" == "darwin"* ]]; then\n    RC_FILE="$HOME/.bash_profile"', installer)
+        block = installer[
+            installer.index('if [[ "$(basename "${SHELL:-}")" == "zsh" ]]; then'):
+            installer.index('ensure_bashrc_sourced_from_profile "$RC_FILE"')
+        ]
+        cases = [
+            ("/bin/zsh", [".profile"], ".zshrc"),
+            ("/bin/bash", [], ".bash_profile"),
+            ("/bin/bash", [".profile"], ".profile"),
+            ("/bin/bash", [".bash_login", ".profile"], ".bash_login"),
+            ("/bin/bash", [".bash_profile", ".profile"], ".bash_profile"),
+        ]
+        for shell, existing, expected in cases:
+            with self.subTest(shell=shell, existing=existing), TemporaryDirectory() as home:
+                for name in existing:
+                    Path(home, name).touch()
+                chosen = subprocess.run(
+                    ["bash", "-c", block + 'printf %s "$RC_FILE"'],
+                    env={"HOME": home, "SHELL": shell, "OSTYPE": "darwin23", "PATH": os.environ["PATH"]},
+                    stdout=subprocess.PIPE, universal_newlines=True, check=True,
+                ).stdout
+                self.assertEqual(chosen, os.path.join(home, expected))
 
     def test_linux_installer_skips_apt_when_python_venv_and_pip_are_ready(self):
         installer = Path("scripts/install/linux-mac.sh").read_text(encoding="utf-8")

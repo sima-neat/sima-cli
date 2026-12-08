@@ -1717,6 +1717,19 @@ def test_download_blocks_catalog_license_before_run_lookup(license_id):
     assert len(session.calls) == 1
 
 
+
+@pytest.mark.parametrize("variant, code", [("int8", "not_downloadable"), ("nosuch", "build_not_found")])
+def test_download_json_codes_licence_refusal_after_variant_check(variant, code):
+    session = FakeSession([FakeResponse(payload=_deployment_catalog(
+        "approved_deployments", "LicenseRef-OpenStereo-Academic"))])
+    client = RegistryClient("https://registry.example", session=session)
+    with patch("sima_cli.models.commands.RegistryClient", return_value=client):
+        result = CliRunner().invoke(
+            models_group, ["download", "--id", "detector", "--variant", variant, "--json"])
+
+    assert result.exit_code == 1
+    assert json.loads(result.output)["error"]["code"] == code
+
 def test_interactive_list_refuses_download_even_with_yes():
     run = {**_run(), "downloadable": False, "download_block_reason": "Redistribution prohibited."}
     client = Mock(spec=RegistryClient)

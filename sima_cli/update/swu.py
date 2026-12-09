@@ -24,7 +24,46 @@ from sima_cli.update.rootfs import ROOT_DEVICE_SCRIPT
 from sima_cli.update.swu_certificate import load_certificate, certificate_source
 
 
-def install_script(bundle, key, clean_overlay=False, staging=None):
+BOARD_CA = '/etc/swupdate/swupdate.crt'
+
+# Reads the first two cpio members of fd 3 and checks sw-description itself: swupdate
+# (wolfSSL) checks an attached .sig against its own content, so a public .sig is a keyless forgery.
+VERIFY_SCRIPT = r'''fail() { echo "$bundle: $*" >&2; exit 1; }
+exec 3<"$bundle"
+t=$(mktemp -d)
+# member <name> <n>: copy the next cpio newc member of fd 3 to $t/<name>.m, its data to $t/<name>.
+member() {
+    dd bs=110 count=1 iflag=fullblock status=none <&3 >"$t/$1.m" || fail "cannot read member $2"
+    grep -Eq '^07070[12][0-9A-Fa-f]{104}$' "$t/$1.m" || fail "member $2 is not cpio newc"
+    ns=$((0x$(cut -c95-102 "$t/$1.m"))) sz=$((0x$(cut -c55-62 "$t/$1.m")))
+    o=$(((ns + 113) / 4 * 4))
+    [ "$ns" -eq $((${#1} + 1)) ] && [ "$sz" -le 1048576 ] || fail "member $2 must be $1"
+    dd bs=$((o - 110 + (sz + 3) / 4 * 4)) count=1 iflag=fullblock status=none <&3 >>"$t/$1.m" ||
+        fail "cannot read $1"
+    printf '%s\0' "$1" | cmp -s -i 110:0 -n "$ns" "$t/$1.m" - || fail "member $2 must be $1"
+    tail -c +$((o + 1)) "$t/$1.m" | head -c "$sz" >"$t/$1"
+}
+member sw-description 1
+member sw-description.sig 2
+openssl cms -cmsout -print -inform DER -in "$t/sw-description.sig" |
+    awk '/^ *eContent:/ { n++; if (!/ <ABSENT>$/) bad = 1 }
+         /^ *digestAlgorithm: *$/ { d++; getline; if (!/^ *algorithm: sha256 /) bad = 1 }
+         END { exit bad || n != 1 || !d }' ||
+    fail "sw-description.sig must be a detached sha256 signature"
+verify() {
+    openssl cms -verify -binary -inform DER -in "$t/sw-description.sig" -content "$t/sw-description" \
+        -CAfile "$ca" -no-CApath -no-CAstore -partial_chain -purpose "$1" -out /dev/null
+}
+# The two signer purposes upstream swupdate accepts; a TLS certificate under the same CA is refused.
+verify smimesign 2>"$t/err" || verify codesign 2>/dev/null || {
+    cat "$t/err" >&2
+    fail "sw-description does not verify against $ca; if it is signed under another CA, pass that CA with --signing-cert"
+}
+'''
+
+
+def install_script(bundle, key, clean_overlay=False, staging=None, override=False):
+    """override: key is an explicit --signing-cert and replaces the board's own CA."""
     if staging is not None:
         if not re.fullmatch(STAGING_PATTERN, staging) or bundle != staging + '/bundle.swu':
             raise ValueError('Cleanup requires the current update staging directory')
@@ -35,10 +74,15 @@ def install_script(bundle, key, clean_overlay=False, staging=None):
             + 'rm -rf -- ' + shlex.quote(staging)
             + " || printf '%s\\n' " + shlex.quote('Staging cleanup deferred: ' + staging) + ' >&2\n'
         )
-    key_args = ['-k', key] if key else []
-    command = shlex.join(['swupdate', '-v', '-i', bundle, *key_args, '-e', 'update,full'])
-    if clean_overlay:
-        command = 'SWUPDATE_CLEAN_OVERLAY=1 ' + command
+    if override:
+        ca = 'ca=' + shlex.quote(key) + '\n'
+    else:
+        ca = 'ca=' + BOARD_CA + '\n[ -s "$ca" ] || ca=' + shlex.quote(key or '') + '\n'
+    ca += '''[ -n "$ca" ] || { echo 'No certificate to verify the bundle against'; exit 1; }\n'''
+    # swupdate reads the two members verified here, then the rest, which they pin by sha256.
+    command = ('cat "$t/sw-description.m" "$t/sw-description.sig.m" - <&3 | '
+               + ('SWUPDATE_CLEAN_OVERLAY=1 ' if clean_overlay else '')
+               + 'swupdate -v -i /dev/stdin -k "$ca" -e update,full')
     return r'''set -eu
 exec 9>/run/lock/sima-cli-swupdate.lock
 flock -n 9 || { echo 'Another sima-cli update is running'; exit 1; }
@@ -56,9 +100,14 @@ if ! printf '%s\n' "$state" | grep -Eq 'upgrade_available[[:space:]]*:[[:space:]
     fi
 fi
 monitor=
-cleanup() { if [ -n "$monitor" ]; then kill "$monitor" 2>/dev/null || true; wait "$monitor" 2>/dev/null || true; fi; }
+t=
+cleanup() {
+    if [ -n "$monitor" ]; then kill "$monitor" 2>/dev/null || true; wait "$monitor" 2>/dev/null || true; fi
+    if [ -n "$t" ]; then rm -rf -- "$t"; fi
+}
 trap cleanup EXIT
-if command -v swupdate-progress >/dev/null; then
+trap 'exit 1' HUP INT TERM
+bundle=''' + shlex.quote(bundle) + '\n' + ca + VERIFY_SCRIPT + r'''if command -v swupdate-progress >/dev/null; then
     swupdate-progress -w &
     monitor=$!
 else
@@ -282,6 +331,9 @@ def prepare_key(target, dryrun=False, signing_cert=None, internal=False):
     source = certificate_source(signing_cert, internal)
     if source is None:
         return None, None
+    if signing_cert is None and target.run('test -s ' + BOARD_CA + ' && echo yes || true').strip() == 'yes':
+        click.echo('Verifying against the DevKit certificate: ' + BOARD_CA)
+        return None, None
     click.echo('Loading SWUpdate verification certificate: ' + source)
     certificate, not_before, not_after = load_certificate(source)
     try:
@@ -309,7 +361,7 @@ def prepare_key(target, dryrun=False, signing_cert=None, internal=False):
 
 def preflight(target, key):
     target.run('''set -eu
-for tool in swupdate simaai-ab-info simaai-trootctl findmnt readlink sha256sum flock pgrep; do
+for tool in swupdate openssl cmp simaai-ab-info simaai-trootctl findmnt readlink sha256sum flock pgrep; do
     command -v "$tool" >/dev/null || { echo "Missing required tool: $tool"; exit 1; }
 done
 findmnt -n -M /data >/dev/null || { echo '/data must be mounted'; exit 1; }
@@ -544,9 +596,10 @@ def update_system(requested, board, ip=None, passwd='edgeai', internal=False,
         staging_root = _select_staging_root(target, size_hint, dryrun=dryrun)
         if dryrun:
             _check_extraction_space(target, size_hint, dryrun=True)
-            key_args = (['-k', '/tmp/<temporary-key>/public.pem']
-                        if certificate_source(signing_cert, internal) is not None else [])
-            click.echo('Dry run: ' + shlex.join(['sudo', 'swupdate', '-v', '-i', staging_root + '/<staged-bundle>.swu', *key_args, '-e', 'update,full']))
+            ca = ('/tmp/<temporary-key>/public.pem' if signing_cert is not None
+                  else BOARD_CA + ' if present, else the downloaded SiMa certificate')
+            click.echo('Dry run: verify sw-description.sig of ' + staging_root + '/<staged-bundle>.swu against ' + ca
+                       + ', then pipe it to: sudo swupdate -v -i /dev/stdin -k <that certificate> -e update,full')
             click.echo('No bundle installed or reboot scheduled.')
             return
         if not auto_confirm and not reset_overlay:
@@ -608,7 +661,8 @@ def update_system(requested, board, ip=None, passwd='edgeai', internal=False,
             installing = True
             with InstallProgress() as progress:
                 target.run(install_script(remote, key, clean_overlay=reset_overlay,
-                                          staging=staging), stream=progress)
+                                          staging=staging, override=signing_cert is not None),
+                           stream=progress)
             complete = True
         after = inspect_target(target)
         expected_slot = 'B' if before['running slot'] == 'A' else 'A'

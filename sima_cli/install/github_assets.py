@@ -1,6 +1,7 @@
 import os
 import re
 import requests
+from sima_cli.utils import tls
 from urllib.parse import urlparse
 from pathlib import Path
 import click
@@ -54,7 +55,7 @@ def download_github_asset(url: str, dest: str = None, token: str = None, filenam
     # ---------------------------------------------
     # 4. GET asset (API → redirects → S3)
     # ---------------------------------------------
-    r = requests.get(api_url, headers=headers, stream=True, allow_redirects=True)
+    r = tls.request("GET", api_url, headers=headers, stream=True, allow_redirects=True)
     r.raise_for_status()
 
     # If no override filename is given, infer from headers or URL
@@ -89,7 +90,7 @@ def _resolve_asset_id(owner, repo, tag, filename, token, original_url):
 
     # Try: /releases/tags/<tag>
     tag_api = f"https://api.github.com/repos/{owner}/{repo}/releases/tags/{tag}"
-    r = requests.get(tag_api, headers=headers)
+    r = tls.request("GET", tag_api, headers=headers)
 
     if r.status_code == 200:
         release = r.json()
@@ -100,7 +101,7 @@ def _resolve_asset_id(owner, repo, tag, filename, token, original_url):
     # Fallback: scan entire releases list
     list_api = f"https://api.github.com/repos/{owner}/{repo}/releases"
 
-    r = requests.get(list_api, headers=headers)
+    r = tls.request("GET", list_api, headers=headers)
     r.raise_for_status()
 
     releases = r.json()
@@ -128,7 +129,7 @@ def _direct_public_download(url, dest, filename):
     dest_path = Path(dest) / filename
     dest_path.parent.mkdir(parents=True, exist_ok=True)
 
-    with requests.get(url, stream=True, allow_redirects=True) as r:
+    with tls.request("GET", url, stream=True, allow_redirects=True) as r:
         r.raise_for_status()
         with open(dest_path, "wb") as f:
             for chunk in r.iter_content(8192):

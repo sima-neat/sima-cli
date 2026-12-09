@@ -13,6 +13,7 @@ from typing import Dict, List, Optional, Tuple
 from urllib.parse import quote, urlparse, urlsplit, urlunsplit
 
 import requests
+from sima_cli.utils import tls
 import yaml
 
 from sima_cli.__version__ import __version__
@@ -352,7 +353,7 @@ class SkillManager:
         filename = Path(parsed.path).name or "skills.tar.gz"
         target = workdir / filename
 
-        resp = requests.get(url, stream=True, timeout=30)
+        resp = tls.request("GET", url, stream=True, timeout=30)
         if resp.status_code >= 400:
             raise SkillError(f"Failed to download source ({resp.status_code}): {url}")
 
@@ -385,7 +386,7 @@ class SkillManager:
             elif bb_token:
                 headers["Authorization"] = f"Bearer {bb_token}"
 
-        resp = requests.get(url, headers=headers, auth=auth, stream=True, timeout=30)
+        resp = tls.request("GET", url, headers=headers, auth=auth, stream=True, timeout=30)
         if resp.status_code >= 400:
             raise SkillError(f"Failed to download source ({resp.status_code}): {url}")
 

@@ -112,6 +112,7 @@ pip install sima-cli
 | [`sima-cli sdk`](../../../sima-cli/commands/sima-cli-sdk.md) | Керуйте контейнерними середовищами SiMa SDK і запускайте їх. |
 | [`sima-cli selfupdate`](../../../sima-cli/commands/sima-cli-selfupdate.md) | Оновіть sima-cli вручну, завантаживши його з PyPI або за допомогою прямого посилання на файл. |
 | [`sima-cli serial`](../../../sima-cli/commands/sima-cli-serial.md) | Підключіться до послідовного інтерфейсу UART на платі розробника DevKit. |
+| [`sima-cli tls-info`](../../../sima-cli/commands/sima-cli-tls-info.md) | Показує TLS-бібліотеки, які використовує sima-cli, і що узгоджують HTTPS-кінцеві точки. |
 | [`sima-cli update`](../../../sima-cli/commands/sima-cli-update.md) | Оновлює SiMa DevKit, віддалений пристрій або хост Linux PCIe. |
 
 ## Повний перелік команд.
@@ -139,6 +140,7 @@ pip install sima-cli
 - [`sima-cli sdk`](../../../sima-cli/commands/sima-cli-sdk.md)
 - [`sima-cli selfupdate`](../../../sima-cli/commands/sima-cli-selfupdate.md)
 - [`sima-cli serial`](../../../sima-cli/commands/sima-cli-serial.md)
+- [`sima-cli tls-info`](../../../sima-cli/commands/sima-cli-tls-info.md)
 - [`sima-cli update`](../../../sima-cli/commands/sima-cli-update.md)
 - [`sima-cli appzoo clone`](../../../sima-cli/commands/sima-cli-appzoo-clone.md)
 - [`sima-cli appzoo describe`](../../../sima-cli/commands/sima-cli-appzoo-describe.md)

@@ -6,6 +6,7 @@ import shutil
 import sys
 
 import requests
+from sima_cli.utils import tls
 
 from sima_cli.utils.config import get_auth_token, get_auth_username, set_auth_username
 from sima_cli.utils.config_loader import load_resource_config, artifactory_url
@@ -123,8 +124,8 @@ def _github_username_for_token(token: str) -> str:
         return username.strip()
 
     try:
-        response = requests.get(
-            "https://api.github.com/user",
+        response = tls.request(
+            "GET", "https://api.github.com/user",
             headers={
                 "Accept": "application/vnd.github+json",
                 "Authorization": f"Bearer {token}",
@@ -372,6 +373,7 @@ def _select_artifactory_version(image_name: str) -> str:
 
     try:
         session = requests.Session()
+        tls.apply_policy(session)
         session.trust_env = False
         resp = session.get(tags_url, headers=headers, timeout=10)
         if resp.status_code != 200:

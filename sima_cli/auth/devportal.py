@@ -2,6 +2,7 @@ import os
 import click
 import getpass
 import requests
+from sima_cli.utils import tls
 import json
 import subprocess
 import shutil
@@ -295,7 +296,7 @@ def _submit_access_request() -> bool:
 
     try:
         click.echo("Submitting Developer Portal access request...")
-        response = requests.post(ACCESS_REQUEST_FORM_URL, data=payload, timeout=15)
+        response = tls.request("POST", ACCESS_REQUEST_FORM_URL, data=payload, timeout=15)
         response.raise_for_status()
     except requests.RequestException as e:
         click.secho(f"❌ Failed to submit your access request: {e}", fg="red")
@@ -364,6 +365,7 @@ def _load_cookie_jar(session: requests.Session):
 
 def validate_session():
     session = requests.Session()
+    tls.apply_policy(session)
     session.headers.update(HEADERS)
 
     _load_cookie_jar(session)

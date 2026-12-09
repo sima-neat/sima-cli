@@ -9,6 +9,7 @@ import time
 
 import pytest
 import requests
+from sima_cli.utils import tls
 from unittest.mock import Mock, patch
 
 from click.testing import CliRunner
@@ -271,7 +272,7 @@ def test_the_client_persists_no_credential_of_its_own(api, monkeypatch, tmp_path
 def test_an_unreachable_tenant_is_not_reported_as_an_unreachable_devkit_service(api,
                                                                                  monkeypatch):
     """The token exchange talks to the Developer Portal's tenant, not to Arthas."""
-    monkeypatch.setattr(requests, "request", Mock(side_effect=requests.RequestException()))
+    monkeypatch.setattr(tls, "request", Mock(side_effect=requests.RequestException()))
 
     with pytest.raises(CloudExError, match="The Developer Portal is unavailable"):
         api.access_token()

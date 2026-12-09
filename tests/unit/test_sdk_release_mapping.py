@@ -20,7 +20,7 @@ CATALOG = json.loads((Path(__file__).parent / 'pkg-metadata/sdk-components.json'
 
 @pytest.fixture
 def catalog_response():
-    with patch('sima_cli.sdk.utils.requests.get') as get:
+    with patch('sima_cli.sdk.utils.tls.request') as get:
         get.return_value.json.return_value = copy.deepcopy(CATALOG)
         yield get
 
@@ -42,7 +42,7 @@ def test_sdk_release_without_version(release):
 def test_exact_published_compiler_mapping(catalog_response, machine, arch, sdk, version):
     with patch('sima_cli.sdk.utils.platform.machine', return_value=machine):
         assert _model_sdk_extension_install_args(sdk) == ['neat', 'install', 'model-compiler/{}@v{}'.format(arch, version)]
-    catalog_response.assert_called_once_with(SDK_COMPONENTS_URL, timeout=8, headers={'Cache-Control': 'no-cache'})
+    catalog_response.assert_called_once_with('GET', SDK_COMPONENTS_URL, timeout=8, headers={'Cache-Control': 'no-cache'})
     catalog_response.return_value.raise_for_status.assert_called_once()
 
 
@@ -154,7 +154,7 @@ def test_invalid_catalog_schema_is_reported(catalog_response, catalog):
 def test_setup_without_sdk_identity_fails_before_install(returncode, text):
     with patch('sima_cli.sdk.utils._get_container_image_ref', return_value='ghcr.io/sima-neat/sdk:latest'), \
          patch('sima_cli.sdk.utils.subprocess.run', return_value=Mock(returncode=returncode, stdout=text)), \
-         patch('sima_cli.sdk.utils.requests.get') as get, \
+         patch('sima_cli.sdk.utils.tls.request') as get, \
          patch('sima_cli.sdk.utils.run_command') as run, \
          pytest.raises(click.ClickException, match='cannot resolve Model Compiler'):
         ensure_model_sdk_extension_installed('container', 'docker')

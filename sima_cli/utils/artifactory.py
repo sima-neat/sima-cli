@@ -1,6 +1,7 @@
 import logging
 import os
 import requests
+from sima_cli.utils import tls
 import socket
 from typing import Optional, Tuple
 
@@ -38,6 +39,7 @@ def exchange_identity_token(
 
     try:
         session = requests.Session()
+        tls.apply_policy(session)
         session.trust_env = False 
         response = session.post(exchange_url, headers=headers, data=data)
         response.raise_for_status()
@@ -63,6 +65,7 @@ def validate_token(token: str, validate_url: str) -> Tuple[bool, Optional[str]]:
     headers = {"Authorization": f"Bearer {token}"}
     try:
         session = requests.Session()
+        tls.apply_policy(session)
         session.trust_env = False
         response = session.get(validate_url, headers=headers)
         response.raise_for_status()

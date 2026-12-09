@@ -7,6 +7,7 @@ import itertools
 import threading
 import sys
 import select
+import shlex
 from typing import Tuple, Optional
 
 from sima_cli.update.cleanlog import LineSquelcher
@@ -382,7 +383,7 @@ def push_and_update_remote_board(ip: str, troot_path: str, palette_path: str, pa
             # Run tRoot update
             run_remote_command(
                 ssh,
-                f"sudo swupdate -H simaai-image-troot:1.0 -i /tmp/{troot_name}", password=passwd
+                f"sudo swupdate -H simaai-image-troot:1.0 -i {shlex.quote('/tmp/' + troot_name)}", password=passwd
             )
 
             if troot_only:
@@ -416,7 +417,7 @@ def push_and_update_remote_board(ip: str, troot_path: str, palette_path: str, pa
 
         run_remote_command(
             ssh,
-            f"sudo swupdate -H simaai-image-{_flavor}:1.0 -i /tmp/{palette_name}",
+            f"sudo swupdate -H simaai-image-{_flavor}:1.0 -i {shlex.quote('/tmp/' + palette_name)}",
             password=passwd
         )
         click.echo("✅ Board image update complete.")

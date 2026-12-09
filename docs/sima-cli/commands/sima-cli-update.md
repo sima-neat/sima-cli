@@ -26,7 +26,7 @@ sima-cli update [OPTIONS] [VERSION_OR_URL]
 | `--reset-overlay` | Discard local overlay software and settings without updating firmware; reboot to use the clean system (eLxr 3.0+). |
 | `--swap` | Select the available inactive eLxr 3.0+ slot for next boot; use --reboot to restart now. |
 | `--verbose` | Show detailed overlay file categories during eLxr 3.0+ inspection or update. |
-| `--signing-cert` | SWUpdate PEM verification certificate: HTTP(S) URL or local file. Defaults to the board's /etc/swupdate/swupdate.crt, else the certificate for the selected channel when configured (eLxr 3.0+). |
+| `--signing-cert` | SWUpdate PEM verification certificate, the signer's issuing CA or a self-signed signer: HTTP(S) URL or local file. Defaults to the board's /etc/swupdate/swupdate.crt, else the certificate for the selected channel when configured (eLxr 3.0+). |
 | `--reboot` | Reboot after successful eLxr 3.0+ installation, slot selection, or overlay reset. |
 
 ## Arguments
@@ -207,7 +207,8 @@ Options:
                                  for next boot; use --reboot to restart now.
   --verbose                      Show detailed overlay file categories during
                                  eLxr 3.0+ inspection or update.
-  --signing-cert URL_OR_FILE     SWUpdate PEM verification certificate:
+  --signing-cert URL_OR_FILE     SWUpdate PEM verification certificate, the
+                                 signer's issuing CA or a self-signed signer:
                                  HTTP(S) URL or local file. Defaults to the
                                  board's /etc/swupdate/swupdate.crt, else the
                                  certificate for the selected channel when

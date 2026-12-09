@@ -1,6 +1,8 @@
 import json
+import os
 import re
 import shlex
+import subprocess
 from io import StringIO
 from unittest.mock import MagicMock, patch
 
@@ -254,7 +256,7 @@ def test_external_release_size_uses_portal_login():
 def test_installer_uses_signed_full_collection_and_progress_without_reboot():
     script = swu.install_script('/data/test/bundle.swu', '/etc/swupdate/public.pem')
     assert 'swupdate-progress -w &' in script
-    assert '-e update,full' in script and '-k /etc/swupdate/public.pem' in script
+    assert '-e update,full' in script and '|| ca=/etc/swupdate/public.pem\n' in script
     assert 'simaai-ota' not in script and 'full-flash' not in script
     assert 'reboot' not in script
     assert script.index('swupdate-progress -w') < script.index('swupdate -v')
@@ -268,11 +270,8 @@ def test_installer_does_not_schedule_reboot_before_post_install_inspection():
 def test_clean_overlay_installer_sets_platform_environment():
     script = swu.install_script('/data/test/bundle.swu', '/etc/swupdate/public.pem',
                                 clean_overlay=True)
-    command = script.splitlines()[-1]
-    assert command.startswith('SWUPDATE_CLEAN_OVERLAY=1 swupdate ')
-    assert shlex.split(command.split('=', 1)[1]) == [
-        '1', 'swupdate', '-v', '-i', '/data/test/bundle.swu',
-        '-k', '/etc/swupdate/public.pem', '-e', 'update,full']
+    assert script.splitlines()[-1].endswith(
+        '| SWUPDATE_CLEAN_OVERLAY=1 swupdate -v -i /dev/stdin -k "$ca" -e update,full')
 
 
 def _newc_member(name, data=b''):
@@ -494,14 +493,14 @@ def run_install(tmp_path, *, fail=False, dryrun=False, root='/data', ip='192.0.2
     def run(script, **kwargs):
         if 'MemAvailable:' in script:
             return 'tmpfs\n6291456 8388608'
-        if 'mktemp' in script:
-            return root + '/sima-cli-update.ABC12345'
-        if 'df -Pk' in script:
-            return '999999999'
         if 'swupdate -v' in script and fail:
             raise click.ClickException('install failed')
         if 'swupdate -v' in script:
             lifecycle.append('install')
+        if 'mktemp' in script:
+            return root + '/sima-cli-update.ABC12345'
+        if 'df -Pk' in script:
+            return '999999999'
         if "nohup sh -c 'sleep 3; /sbin/reboot'" in script:
             lifecycle.append('reboot')
         return ''
@@ -584,32 +583,156 @@ def test_signature_key_argument_is_shell_quoted():
     import shlex
     key = '/data/key name;touch injected.pem'
     script = swu.install_script('/data/bundle name.swu', key)
-    command = script.splitlines()[-1]
-    assert shlex.split(command) == ['swupdate', '-v', '-i', '/data/bundle name.swu', '-k', key, '-e', 'update,full']
+    lines = script.splitlines()
+    assert shlex.split(lines[lines.index('bundle=' + shlex.quote('/data/bundle name.swu'))]) == ['bundle=/data/bundle name.swu']
+    assert shlex.split(next(line for line in lines if line.startswith('[ -s "$ca" ] || ca=')))[-1] == 'ca=' + key
 
 
-@pytest.mark.parametrize('factory', [False, True])
-@pytest.mark.parametrize('code', [0, 23])
-def test_installer_wrapper_preserves_exit_code_and_cleans_monitor(tmp_path, code, factory):
-    import os
-    import subprocess
-    # Exercise the actual shell wrapper with harmless stand-in executables.
+@pytest.fixture
+def signed(tmp_path):
+    """Keys ca/other, and bundle(*how) whose sw-description is signed by `openssl cms -sign <how>`."""
+    # The installer runs on the board's OpenSSL 3; LibreSSL (macOS) lacks -no-CApath.
+    if not subprocess.run(['openssl', 'version'], capture_output=True, text=True).stdout.startswith('OpenSSL 3'):
+        pytest.skip('needs OpenSSL 3')
+    for name in ('ca', 'other'):
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=' + name,
+                        '-days', '1', '-keyout', tmp_path / f'{name}.key', '-out', tmp_path / f'{name}.crt'],
+                       check=True, capture_output=True)
+    def bundle(*how, signer='ca', desc=b'software = {};', installed=None):
+        (tmp_path / 'desc').write_bytes(desc)
+        subprocess.run(['openssl', 'cms', '-sign', '-binary', '-noattr', '-outform', 'DER', '-in', tmp_path / 'desc',
+                        '-out', tmp_path / 'sig', '-signer', tmp_path / f'{signer}.crt',
+                        '-inkey', tmp_path / f'{signer}.key', *how], check=True, capture_output=True)
+        path = tmp_path / 'bundle.swu'
+        path.write_bytes(_newc_member('sw-description', installed or desc)
+                         + _newc_member('sw-description.sig', (tmp_path / 'sig').read_bytes())
+                         + _newc_member('rootfs.ext4.gz', b'payload') + _newc_member('TRAILER!!!'))
+        return path
+    return bundle
+
+
+def _run_installer(tmp_path, bundle, key, code=0, factory=False, override=False):
+    """Run the real installer script with stand-in board tools; swupdate records its arguments and input."""
     for name, body in {
         'pgrep': 'exit 1', 'flock': 'exit 0',
         'simaai-trootctl': ('printf \'control block : blank/invalid -> factory (boots slot A)\\nrunning slot: A\\nnormal boot\\n\''
                            if factory else 'echo "upgrade_available: no"'),
-        'swupdate-progress': 'echo "[ ==== ] 1 of 2 50% (rootfs.ext4.gz)"; exec sleep 20',
-        'swupdate': f'sleep 0.1; echo "installer finished"; exit {code}',
+        'swupdate-progress': f'echo "[ ==== ] 1 of 2 50% (rootfs.ext4.gz)"; touch {tmp_path}/shown; exec sleep 20',
+        'swupdate': (f'echo "$@" > {tmp_path}/args; cat > {tmp_path}/fed; '
+                     f'until [ -e {tmp_path}/shown ]; do sleep 0.05; done; echo "installer finished"; exit {code}'),
     }.items():
         path = tmp_path / name
         path.write_text('#!/bin/sh\n' + body + '\n')
         path.chmod(0o755)
-    script = swu.install_script('/data/bundle.swu', '/etc/key.pem').replace('/run/lock/sima-cli-swupdate.lock', str(tmp_path / 'lock'))
-    result = subprocess.run(['sh', '-c', script], env={**os.environ, 'PATH': str(tmp_path) + ':' + os.environ['PATH']},
-                            capture_output=True, text=True, timeout=3)
-    assert result.returncode == code
+    (tmp_path / 'tmp').mkdir(exist_ok=True)
+    script = swu.install_script(str(bundle), key and str(key), override=override)
+    result = subprocess.run(['sh', '-c', script.replace('/run/lock/sima-cli-swupdate.lock', str(tmp_path / 'lock'))],
+                            env={**os.environ, 'PATH': f'{tmp_path}:{os.environ["PATH"]}', 'TMPDIR': str(tmp_path / 'tmp')},
+                            capture_output=True, text=True, timeout=10)
+    assert not any((tmp_path / 'tmp').iterdir()), 'temporary directory left behind'
+    return result
+
+
+@pytest.mark.parametrize('factory', [False, True])
+@pytest.mark.parametrize('code', [0, 23])
+def test_installer_feeds_swupdate_the_verified_bundle_and_keeps_its_exit_code(tmp_path, signed, monkeypatch, code, factory):
+    monkeypatch.setattr(swu, 'BOARD_CA', str(tmp_path / 'absent.crt'))
+    bundle = signed()
+    result = _run_installer(tmp_path, bundle, tmp_path / 'ca.crt', code, factory)
+    assert result.returncode == code, result.stderr
     assert 'installer finished' in result.stdout
     assert '1 of 2 50%' in result.stdout
+    assert (tmp_path / 'fed').read_bytes() == bundle.read_bytes()
+    assert (tmp_path / 'args').read_text() == f'-v -i /dev/stdin -k {tmp_path}/ca.crt -e update,full\n'
+
+
+def test_installer_trusts_the_board_ca_unless_a_certificate_is_given(tmp_path, signed, monkeypatch):
+    monkeypatch.setattr(swu, 'BOARD_CA', str(tmp_path / 'ca.crt'))
+    bundle = signed()
+    result = _run_installer(tmp_path, bundle, tmp_path / 'other.crt')
+    assert result.returncode == 0, result.stderr
+    assert f'-k {tmp_path}/ca.crt ' in (tmp_path / 'args').read_text()
+    result = _run_installer(tmp_path, bundle, tmp_path / 'ca.crt', override=True)
+    assert result.returncode == 0, result.stderr
+    (tmp_path / 'args').unlink()
+    result = _run_installer(tmp_path, bundle, tmp_path / 'other.crt', override=True)
+    assert result.returncode == 1 and 'does not verify against' in result.stderr
+    assert not (tmp_path / 'args').exists()
+
+
+def test_installer_trusts_an_intermediate_ca(tmp_path, signed, monkeypatch):
+    # ca.crt -> inter.crt -> leaf.crt; the board CA file may hold the intermediate alone.
+    for name, issuer, ext in (('inter', 'ca', 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n'),
+                              ('leaf', 'inter', 'keyUsage=critical,digitalSignature\nextendedKeyUsage=emailProtection\n')):
+        (tmp_path / 'ext').write_text(ext)
+        for args in (['req', '-new', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=' + name,
+                      '-keyout', tmp_path / f'{name}.key', '-out', tmp_path / f'{name}.csr'],
+                     ['x509', '-req', '-in', tmp_path / f'{name}.csr', '-CA', tmp_path / f'{issuer}.crt',
+                      '-CAkey', tmp_path / f'{issuer}.key', '-set_serial', '2', '-days', '1',
+                      '-extfile', tmp_path / 'ext', '-out', tmp_path / f'{name}.crt']):
+            subprocess.run(['openssl', *args], check=True, capture_output=True)
+    bundle = signed(signer='leaf')
+    monkeypatch.setattr(swu, 'BOARD_CA', str(tmp_path / 'inter.crt'))
+    result = _run_installer(tmp_path, bundle, None)
+    assert result.returncode == 0, result.stderr
+    monkeypatch.setattr(swu, 'BOARD_CA', str(tmp_path / 'other.crt'))
+    result = _run_installer(tmp_path, bundle, None)
+    assert result.returncode == 1 and 'does not verify against' in result.stderr
+    assert 'pass that CA with --signing-cert' in result.stderr
+
+
+@pytest.mark.parametrize('eku, ok', [('codeSigning', True), ('serverAuth', False)])
+def test_installer_accepts_code_signing_but_not_other_signer_purposes(tmp_path, signed, monkeypatch, eku, ok):
+    if 'Invalid purpose' in subprocess.run(['openssl', 'verify', '-purpose', 'codesign', '/dev/null'],
+                                           capture_output=True, text=True).stderr:
+        pytest.skip('needs OpenSSL 3.2+ (the board has 3.5)')
+    (tmp_path / 'ext').write_text('keyUsage=critical,digitalSignature\nextendedKeyUsage=' + eku + '\n')
+    for args in (['req', '-new', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=leaf',
+                  '-keyout', tmp_path / 'leaf.key', '-out', tmp_path / 'leaf.csr'],
+                 ['x509', '-req', '-in', tmp_path / 'leaf.csr', '-CA', tmp_path / 'ca.crt', '-CAkey', tmp_path / 'ca.key',
+                  '-set_serial', '2', '-days', '1', '-extfile', tmp_path / 'ext', '-out', tmp_path / 'leaf.crt']):
+        subprocess.run(['openssl', *args], check=True, capture_output=True)
+    monkeypatch.setattr(swu, 'BOARD_CA', str(tmp_path / 'ca.crt'))
+    result = _run_installer(tmp_path, signed(signer='leaf'), None)
+    assert result.returncode == (0 if ok else 1), result.stderr
+    assert ok or 'unsuitable certificate purpose' in result.stderr
+
+
+@pytest.mark.parametrize('how, want', [
+    ({'how': ('-nodetach',)}, 'must be a detached sha256 signature'),
+    ({'how': ('-md', 'md5')}, 'must be a detached sha256 signature'),
+    ({'how': ('-md', 'sha1')}, 'must be a detached sha256 signature'),
+    ({'signer': 'other'}, 'does not verify against'),
+    ({'installed': b'software = { evil };'}, 'does not verify against'),
+])
+def test_installer_refuses_bundles_that_do_not_verify(tmp_path, signed, monkeypatch, how, want):
+    monkeypatch.setattr(swu, 'BOARD_CA', str(tmp_path / 'ca.crt'))
+    result = _run_installer(tmp_path, signed(*how.pop('how', ()), **how), None)
+    assert result.returncode == 1 and want in result.stderr, result.stderr
+    assert not (tmp_path / 'args').exists()
+
+
+@pytest.mark.parametrize('content, want', [
+    (b'', 'member 1 is not cpio newc'),
+    (b'070701' + b'x' * 200, 'member 1 is not cpio newc'),
+    (_newc_member('sw-description', b'x') + _newc_member('TRAILER!!!'), 'member 2 must be sw-description.sig'),
+    (_newc_member('rootfs.ext4.gz', b'x'), 'member 1 must be sw-description'),
+    (_newc_member('sw-description', b'x' * (1024 * 1024 + 1)), 'member 1 must be sw-description'),
+], ids=['empty', 'junk', 'no-sig', 'wrong-first', 'over-1MiB'])
+def test_installer_refuses_malformed_bundles(tmp_path, signed, monkeypatch, content, want):
+    monkeypatch.setattr(swu, 'BOARD_CA', str(tmp_path / 'ca.crt'))
+    signed()
+    (tmp_path / 'bad.swu').write_bytes(content)
+    result = _run_installer(tmp_path, tmp_path / 'bad.swu', None)
+    assert result.returncode == 1 and want in result.stderr, result.stderr
+    assert not (tmp_path / 'args').exists()
+
+
+def test_installer_refuses_without_a_certificate(tmp_path, signed, monkeypatch):
+    monkeypatch.setattr(swu, 'BOARD_CA', str(tmp_path / 'absent.crt'))
+    result = _run_installer(tmp_path, signed(), None)
+    assert result.returncode == 1 and 'No certificate to verify the bundle against' in result.stdout
+    assert not (tmp_path / 'args').exists()
 
 
 def test_explicit_long_swu_url_is_not_treated_as_filesystem_path():
@@ -827,7 +950,7 @@ def test_nvme_staging_directory_created_after_mount():
 
 def test_downloaded_key_is_provisioned_in_private_tmp_directory():
     target = MagicMock()
-    target.run.side_effect = ['150', '/tmp/sima-cli-key.ABC12345', '']
+    target.run.side_effect = ['', '150', '/tmp/sima-cli-key.ABC12345', '']
     with patch.object(swu, 'load_certificate', return_value=('public certificate', 100, 200)) as load:
         assert swu.prepare_key(target, internal=True) == ('/tmp/sima-cli-key.ABC12345/public.pem', '/tmp/sima-cli-key.ABC12345')
     load.assert_called_once_with('https://debian.neat.sima.ai/daily/swupdate-signing-cert.pem')
@@ -839,15 +962,24 @@ def test_downloaded_key_is_provisioned_in_private_tmp_directory():
 
 def test_certificate_dryrun_validates_clock_without_provisioning():
     target = MagicMock()
-    target.run.return_value = '150'
+    target.run.side_effect = ['', '150']
     with patch.object(swu, 'load_certificate', return_value=('public certificate', 100, 200)):
         assert swu.prepare_key(target, dryrun=True, internal=True) == (None, None)
-    target.run.assert_called_once_with('date -u +%s')
+    target.run.assert_called_with('date -u +%s')
+
+
+@pytest.mark.parametrize('signing_cert', [None, './custom.pem'])
+def test_board_certificate_skips_the_channel_download(signing_cert):
+    target = MagicMock()
+    target.run.side_effect = ['yes'] if signing_cert is None else ['150']
+    with patch.object(swu, 'load_certificate', return_value=('public certificate', 100, 200)) as load:
+        assert swu.prepare_key(target, dryrun=True, signing_cert=signing_cert) == (None, None)
+    assert load.called == (signing_cert is not None)
 
 
 def test_key_write_failure_cleans_temporary_directory():
     target = MagicMock()
-    target.run.side_effect = ['150', '/tmp/sima-cli-key.ABC12345', click.ClickException('write failed'), '']
+    target.run.side_effect = ['', '150', '/tmp/sima-cli-key.ABC12345', click.ClickException('write failed'), '']
     with patch.object(swu, 'load_certificate', return_value=('public certificate', 100, 200)):
         with pytest.raises(click.ClickException, match='write failed'):
             swu.prepare_key(target, internal=True)
@@ -860,7 +992,7 @@ def test_temporary_key_used_and_cleaned_for_local_and_remote_updates(tmp_path, i
     directory = '/tmp/sima-cli-key.ABC12345'
     target = run_install(tmp_path, ip=ip, fail=fail, key_directory=directory)
     commands = [call.args[0] for call in target.run.call_args_list]
-    assert any('-k ' + directory + '/public.pem' in command for command in commands)
+    assert any('|| ca=' + directory + '/public.pem\n' in command for command in commands)
     assert 'rm -rf -- ' + directory in commands
 
 
@@ -982,14 +1114,12 @@ def test_insufficient_extraction_space_prevents_swupdate(tmp_path):
 
 
 @pytest.mark.parametrize('exit_code', [0, 1])
-def test_device_installer_cleans_only_its_download_after_success(tmp_path, exit_code):
+def test_device_installer_cleans_only_its_download_after_success(tmp_path, signed, monkeypatch, exit_code):
     """Execute the shell without a client cleanup call or a real firmware update."""
-    import os
-    import subprocess
-
+    monkeypatch.setattr(swu, 'BOARD_CA', str(tmp_path / 'ca.crt'))
     staging = tmp_path / 'sima-cli-update.ABC12345'
     staging.mkdir()
-    (staging / 'bundle.swu').write_bytes(b'firmware')
+    (staging / 'bundle.swu').write_bytes(signed().read_bytes())
     original = tmp_path / 'user-bundle.swu'
     original.write_bytes(b'firmware')
     other = tmp_path / 'sima-cli-update.OTHER123'

@@ -394,6 +394,30 @@ def test_probe_reports_the_proxy_that_would_carry_cli_traffic(monkeypatch):
     assert result["error"]["kind"] == "connection_failed"
 
 
+def _clear_proxy_environment(monkeypatch):
+    for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+
+
+@pytest.mark.parametrize("variable", ["ALL_PROXY", "all_proxy"])
+def test_probe_reports_an_all_proxy_like_requests_does(monkeypatch, variable):
+    _clear_proxy_environment(monkeypatch)
+    monkeypatch.setenv(variable, "http://proxy.invalid:3128")
+    with patch.object(diagnostics.socket, "create_connection", side_effect=OSError("refused")):
+        result = diagnostics.probe("https://example.invalid/")
+    assert result["proxy"] == "http://proxy.invalid:3128"
+
+
+def test_probe_reports_no_proxy_for_a_no_proxy_host(monkeypatch):
+    _clear_proxy_environment(monkeypatch)
+    monkeypatch.setenv("ALL_PROXY", "http://proxy.invalid:3128")
+    monkeypatch.setenv("NO_PROXY", "example.invalid")
+    with patch.object(diagnostics.socket, "create_connection", side_effect=OSError("refused")):
+        result = diagnostics.probe("https://example.invalid/")
+    assert result["proxy"] is None
+
+
 @pytest.mark.parametrize("value,expected", [
     ("http://user:secret@proxy:8080/path?q=1", "http://***@proxy:8080"),
     ("https://example.com/a?token=x#frag", "https://example.com"),

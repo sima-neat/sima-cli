@@ -15,7 +15,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import requests
 import urllib3
-from requests.utils import DEFAULT_CA_BUNDLE_PATH, get_environ_proxies
+from requests.utils import DEFAULT_CA_BUNDLE_PATH, get_environ_proxies, select_proxy
 
 from sima_cli.__version__ import __version__
 from sima_cli.utils import tls
@@ -186,7 +186,8 @@ def probe(url, timeout=10.0, context=None):
     result = {
         "origin": origin,
         "connection": "direct",
-        "proxy": redact_url(get_environ_proxies(url).get("https", "")) or None,
+        # The same selection requests makes, ALL_PROXY and NO_PROXY included.
+        "proxy": redact_url(select_proxy(url, get_environ_proxies(url)) or "") or None,
         "ok": False,
     }
     if context is None:

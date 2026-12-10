@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 
+import click
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
@@ -28,7 +29,7 @@ def _verify_issuer(ca, cert_dir: Path) -> None:
 def publish_browser_ca(cert_dir: Path, mkcert=None) -> bool:
     destination = cert_dir / "sima-sdk-rootCA.pem"
     temporary = None
-    mismatch = False
+    leaf_unverified = False
     try:
         mkcert = mkcert or shutil.which("mkcert")
         if not mkcert:
@@ -42,7 +43,10 @@ def publish_browser_ca(cert_dir: Path, mkcert=None) -> bool:
         try:
             _verify_issuer(ca, cert_dir)
         except Exception:
-            mismatch = (cert_dir / "neat-sdk.pem").is_file()
+            # A self-signed fallback certificate has no issuing CA, so re-issuing it cannot help.
+            with suppress(Exception):
+                leaf = x509.load_pem_x509_certificate((cert_dir / "neat-sdk.pem").read_bytes())
+                leaf_unverified = leaf.issuer != leaf.subject
             raise
         # Serialize the parsed certificate, never copy arbitrary CA file contents.
         with tempfile.NamedTemporaryFile(dir=cert_dir, delete=False) as stream:
@@ -60,9 +64,10 @@ def publish_browser_ca(cert_dir: Path, mkcert=None) -> bool:
             if staged == ca.public_bytes(serialization.Encoding.PEM):
                 _verify_issuer(ca, cert_dir)
                 return True
-        if mismatch:
-            print(f"⚠️  The SDK certificate was not issued by the current mkcert CA, so the browser "
-                  f"CA download is unavailable. Delete {cert_dir / 'neat-sdk.pem'} and rerun setup to re-issue it.")
+        if leaf_unverified:
+            click.secho(f"⚠️  The SDK certificate was not issued by the current mkcert CA, so the browser "
+                        f"CA download is unavailable. Delete {cert_dir / 'neat-sdk.pem'} and rerun setup "
+                        "to re-issue it.", fg="yellow")
         # Cleanup is best effort: optional browser help must not break setup.
         # The download endpoint independently verifies any certificate left behind.
         with suppress(OSError):

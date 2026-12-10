@@ -16,3 +16,10 @@ def test_blocked_license_is_refused(spdx):
 @pytest.mark.parametrize("license", [None, {}, {"spdx": ""}, {"spdx": 3}, "MIT"])
 def test_unidentified_license_is_refused(license):
     assert download_block_reason(license) == "The catalog does not identify the model's license."
+
+
+@pytest.mark.parametrize("spdx", ["LicenseRef-Not-Yet-Known", "LicenseRef-OpenStereo-Academic"])
+def test_catalog_decision_replaces_the_built_in_list(spdx):
+    assert download_block_reason({"spdx": spdx, "downloadable": True}) is None
+    assert download_block_reason({"spdx": spdx, "downloadable": False}) == (
+        f"The {spdx} license does not permit redistribution.")

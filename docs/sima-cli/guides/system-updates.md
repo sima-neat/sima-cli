@@ -14,15 +14,8 @@ their existing behavior. Internal daily builds use their existing catalog.
 Devices running eLxr 2.1.3 use only the Debian APT mirror: an unversioned update
 installs its latest packages, and explicit package versions are checked against
 APT. This path never reads `releases.json` and does not accept release-channel
-selectors. To move from eLxr 2.1.3 to 3.0+, flash the board from a host on its
-subnet, or write recovery media. Both rewrite the eMMC; data on the board is not
-kept. The netboot TFTP server uses UDP port 69, so run it with `sudo` if binding
-fails.
-
-```bash
-sima-cli bootimg -v 3.0.0 --netboot --devkit-ip <devkit-ip> --autoflash
-sima-cli bootimg -v 3.0.0 --recovery
-```
+selectors. To move from eLxr 2.1.3 to 3.0+, follow the
+[Convert from 2.1.3 to 3.0.0](https://developer.sima.ai/hardware/reference/tech-notes/convert-2-1-3-to-3-0-0) guide.
 
 ## Internal daily updates on eLxr 3.0+
 
@@ -44,7 +37,7 @@ Artifactory artifact download may fall back only to the same selected build.
 A missing artifact or failed integrity check stops before installation.
 
 Devices running eLxr 2.1.3 keep their APT update behavior and `--force` policy.
-Moving those devices to 3.0 uses the `sima-cli bootimg` reflash described above.
+To move those devices to 3.0, follow the conversion guide linked above.
 
 ## eLxr 3.0 signed A/B updates
 

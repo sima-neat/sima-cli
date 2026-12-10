@@ -421,11 +421,10 @@ def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, 
     installation. A missing build or failed download stops before installation.
     A connection loss after installation starts requires inspecting the board
     before retrying. Devices running eLxr 2.1.3 retain the APT update flow.
-    To move one to 3.0, flash it from a host on its subnet with
-    ``sima-cli bootimg -v 3.0.0 --netboot --devkit-ip IP --autoflash`` (TFTP
-    needs UDP port 69; use sudo if binding fails), or write recovery media
-    with ``sima-cli bootimg -v 3.0.0 --recovery``. Both rewrite the eMMC;
-    data on the board is not kept.
+    To move one to 3.0, follow the conversion guide:
+
+    \b
+    https://developer.sima.ai/hardware/reference/tech-notes/convert-2-1-3-to-3-0-0
 
     How Version Resolution Works:
 

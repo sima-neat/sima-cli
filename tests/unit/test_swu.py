@@ -188,7 +188,7 @@ def test_partial_or_unsigned_option_rejected(option):
 
 def test_legacy_to_ab_migration_is_not_sent_to_ota():
     with patch('sima_cli.update.remote.get_remote_board_info', return_value=('modalix', '2.1.3', '', False, 'elxr')):
-        with pytest.raises(click.ClickException, match='recovery'):
+        with pytest.raises(click.ClickException, match='convert-2-1-3-to-3-0-0'):
             swu.handle_update('3.0', ip='192.0.2.1')
 
 
@@ -741,14 +741,6 @@ def test_elxr_2_rejects_modern_update_options_with_detected_version(options):
             swu.handle_update(None, ip='192.0.2.1', **options)
 
 
-@pytest.mark.parametrize('passwd,note', [('edgeai', False), ('custom', True)])
-def test_elxr_2_refusal_notes_netboot_default_password(passwd, note):
-    with patch('sima_cli.update.remote.get_remote_board_info', return_value=('modalix', '2.1.3', '', False, 'elxr')):
-        with pytest.raises(click.ClickException) as exc:
-            swu.handle_update('3.0.0', ip='192.0.2.1', passwd=passwd)
-    assert ('signs in with the default DevKit password' in exc.value.message) is note
-
-
 @pytest.mark.parametrize('args', [['-v', '3.0'], ['https://example.com/bundle.swu?token=test'], ['./bundle.swu']])
 def test_host_rejects_elxr_2_swu_without_legacy_fallback(args):
     with patch('sima_cli.cli.check_for_update', return_value=False), \
@@ -763,8 +755,7 @@ def test_host_rejects_elxr_2_swu_without_legacy_fallback(args):
     assert 'eLxr 2.1.3' in result.output
     assert 'does not support the SWUpdate command' in result.output
     assert 'recovery/provisioning' not in result.output
-    assert 'sima-cli bootimg -v 3.0.0 --netboot --devkit-ip 192.0.2.1 --autoflash' in result.output
-    assert 'sima-cli bootimg -v 3.0.0 --recovery' in result.output
+    assert swu.ELXR_3_CONVERSION_DOC_URL in result.output
     resolve.assert_not_called()
     legacy.assert_not_called()
     install.assert_not_called()

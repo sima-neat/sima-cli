@@ -35,6 +35,16 @@ After installation, open a new Command Prompt or PowerShell window, then verify 
 sima-cli --version
 ```
 
+To update `sima-cli`, run the installer again.
+
+If another `sima-cli` comes first on your PATH, run `where.exe sima-cli` to find it, then uninstall it or remove its folder from your PATH.
+
+To uninstall `sima-cli`, first remove any Windows PCIe host packages with `sima-cli packages remove`. Then run:
+
+```powershell
+.\windows.bat uninstall
+```
+
 ### Advanced: choose a branch or release
 
 Use `install.py` only when you need to choose a specific tested branch build or release instead of installing the latest official PyPI release.
@@ -85,6 +95,7 @@ pip install sima-cli
 | [Neat SDK Networking Setup](sdk-networking/index.md) | The Neat SDK, also known as the Neat Development Environment, runs inside a Docker container. `sima-cli sdk setup` creates the container, prepares the host workspace mount, starts Insight when enabled, and publishes the container ports that the host browser and a DevKit use during development. |
 | [Roll Back SDK Network Changes](sdk-networking/rollback.md) | Use rollback when you want to inspect or undo Linux host networking changes made by SDK setup or network repair. |
 | [Troubleshoot SDK Networking](sdk-networking/troubleshooting.md) | Use the network doctor when the SDK container, Insight UI, DevKit SSH, RTSP, WebRTC video, or workspace sync does not behave as expected. |
+| [Install Neat PCIe Host on Windows](windows-pcie-host.md) | Install, upgrade, or uninstall the Neat PCIe host packages on Windows. |
 
 ## Top-Level Commands
 
@@ -165,6 +176,7 @@ pip install sima-cli
 - [`sima-cli neat sdk`](commands/sima-cli-neat-sdk.md)
 - [`sima-cli packages build`](commands/sima-cli-packages-build.md)
 - [`sima-cli packages list`](commands/sima-cli-packages-list.md)
+- [`sima-cli packages remove`](commands/sima-cli-packages-remove.md)
 - [`sima-cli packages show`](commands/sima-cli-packages-show.md)
 - [`sima-cli palette artifacts`](commands/sima-cli-palette-artifacts.md)
 - [`sima-cli palette download`](commands/sima-cli-palette-download.md)

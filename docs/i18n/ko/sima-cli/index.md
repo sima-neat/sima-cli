@@ -35,6 +35,16 @@ Invoke-WebRequest https://artifacts.neat.sima.ai/sima-cli/windows.bat -OutFile w
 sima-cli --version
 ```
 
+`sima-cli`를 업데이트하려면 설치 프로그램을 다시 실행하세요.
+
+다른 `sima-cli`가 PATH에서 먼저 검색되면 `where.exe sima-cli`를 실행해 위치를 찾은 다음, 제거하거나 그 폴더를 PATH에서 삭제하세요.
+
+`sima-cli`를 제거하려면 먼저 `sima-cli packages remove`로 Windows PCIe 호스트 패키지를 제거하세요. 그런 다음 다음을 실행합니다.
+
+```powershell
+.\windows.bat uninstall
+```
+
 ### 고급: 브랜치 또는 릴리스를 선택하세요.
 
 최신 공식 PyPI 릴리스를 설치하는 대신 특정 테스트 버전의 빌드 또는 릴리스를 선택해야 하는 경우에만 `install.py`를 사용하십시오.
@@ -85,6 +95,7 @@ pip install sima-cli
 | [Neat SDK 네트워크 설정](sdk-networking/index.md) | Neat SDK는 Neat 개발 환경이라고도 하며, Docker 컨테이너 내에서 실행됩니다. `sima-cli sdk setup`은 컨테이너를 생성하고, 호스트 작업 공간 마운트를 준비하며, 활성화된 경우 Insight를 시작하고, 호스트 브라우저와 DevKit가 개발 중에 사용하는 컨테이너 포트를 게시합니다. |
 | [SDK 네트워크 변경 사항 되돌리기](sdk-networking/rollback.md) | SDK 설정 또는 네트워크 복구를 통해 이루어진 Linux 호스트 네트워킹 변경 사항을 검사하거나 되돌리려면 롤백을 사용하세요. |
 | [SDK 네트워킹 문제 해결](sdk-networking/troubleshooting.md) | SDK 컨테이너, Insight UI, DevKit SSH, RTSP, WebRTC 비디오 또는 작업 공간 동기화가 예상대로 작동하지 않을 때 네트워크 진단 도구를 사용하십시오. |
+| [Windows에 Neat PCIe Host 설치](windows-pcie-host.md) | Windows에서 Neat PCIe 호스트 패키지를 설치, 업그레이드 또는 제거합니다. |
 
 ## 최상위 명령어
 
@@ -165,6 +176,7 @@ pip install sima-cli
 - [`sima-cli neat sdk`](../../../sima-cli/commands/sima-cli-neat-sdk.md)
 - [`sima-cli packages build`](../../../sima-cli/commands/sima-cli-packages-build.md)
 - [`sima-cli packages list`](../../../sima-cli/commands/sima-cli-packages-list.md)
+- [`sima-cli packages remove`](../../../sima-cli/commands/sima-cli-packages-remove.md)
 - [`sima-cli packages show`](../../../sima-cli/commands/sima-cli-packages-show.md)
 - [`sima-cli palette artifacts`](../../../sima-cli/commands/sima-cli-palette-artifacts.md)
 - [`sima-cli palette download`](../../../sima-cli/commands/sima-cli-palette-download.md)

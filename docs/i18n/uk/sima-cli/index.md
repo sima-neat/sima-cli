@@ -35,6 +35,16 @@ Invoke-WebRequest https://artifacts.neat.sima.ai/sima-cli/windows.bat -OutFile w
 sima-cli --version
 ```
 
+Щоб оновити `sima-cli`, запустіть інсталятор ще раз.
+
+Якщо в PATH першим знаходиться інший `sima-cli`, виконайте `where.exe sima-cli`, щоб знайти його, а потім видаліть його або приберіть його папку з PATH.
+
+Щоб видалити `sima-cli`, спочатку видаліть пакети хоста Windows PCIe командою `sima-cli packages remove`. Потім виконайте:
+
+```powershell
+.\windows.bat uninstall
+```
+
 ### Розширені налаштування: оберіть гілку або версію.
 
 Використовуйте `install.py` лише тоді, коли вам потрібно вибрати певну протестовану гілку або версію, а не встановлювати останню офіційну версію з PyPI.
@@ -85,6 +95,7 @@ pip install sima-cli
 | [Neat SDK Налаштування мережі.](sdk-networking/index.md) | Neat SDK, також відомий як Neat Development Environment, працює всередині контейнера Docker. `sima-cli sdk setup` створює контейнер, готує точку монтування робочого простору хоста, запускає Insight, якщо його активовано, і публікує порти контейнера, які використовуються браузером хоста та DevKit під час розробки. |
 | [Відмініть зміни мережевих налаштувань SDK.](sdk-networking/rollback.md) | Використовуйте функцію відкату, коли потрібно перевірити або скасувати зміни мережевих налаштувань хоста Linux, внесені під час налаштування SDK або відновлення мережі. |
 | [Вирішення проблем із мережею SDK.](sdk-networking/troubleshooting.md) | Використовуйте мережевого лікаря, коли контейнер SDK, Insight інтерфейс користувача, DevKit SSH, RTSP, відео WebRTC або синхронізація робочого простору працюють не так, як очікувалося. |
+| [Установлення Neat PCIe Host у Windows](windows-pcie-host.md) | Установлюйте, оновлюйте або видаляйте пакети хоста Neat PCIe у Windows. |
 
 ## Команди вищого рівня.
 
@@ -165,6 +176,7 @@ pip install sima-cli
 - [`sima-cli neat sdk`](../../../sima-cli/commands/sima-cli-neat-sdk.md)
 - [`sima-cli packages build`](../../../sima-cli/commands/sima-cli-packages-build.md)
 - [`sima-cli packages list`](../../../sima-cli/commands/sima-cli-packages-list.md)
+- [`sima-cli packages remove`](../../../sima-cli/commands/sima-cli-packages-remove.md)
 - [`sima-cli packages show`](../../../sima-cli/commands/sima-cli-packages-show.md)
 - [`sima-cli palette artifacts`](../../../sima-cli/commands/sima-cli-palette-artifacts.md)
 - [`sima-cli palette download`](../../../sima-cli/commands/sima-cli-palette-download.md)

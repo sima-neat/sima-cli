@@ -58,6 +58,16 @@ After installation, open a new Command Prompt or PowerShell window, then verify 
 sima-cli --version
 ```
 
+To update `sima-cli`, run the installer again.
+
+If another `sima-cli` comes first on your PATH, run `where.exe sima-cli` to find it, then uninstall it or remove its folder from your PATH.
+
+To uninstall `sima-cli`, first remove any Windows PCIe host packages with `sima-cli packages remove`. Then run:
+
+```powershell
+.\windows.bat uninstall
+```
+
 ### Advanced: choose a branch or release
 
 Use `install.py` only when you need to choose a specific tested branch build or release instead of installing the latest official PyPI release.

@@ -1913,11 +1913,17 @@ def _match_request(rows, selector, complete):
         return exact[0]
     if len(matches) > 1:
         raise CloudExError("Request prefix '{}' is ambiguous; use more of its ID.".format(selector))
+    if not complete:
+        if re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", wanted):
+            # Older than the listing reached: Arthas decides whether it is theirs.
+            return {"id": wanted}
+        # A prefix that matches one request read may also match one that was
+        # not, so it cannot be trusted to name a single DevKit.
+        raise CloudExError("Only your most recent DevKit requests were read, so a prefix could "
+                           "match one that was not; use the full request ID from sima-cli "
+                           "cloudex devices.")
     if matches:
         return matches[0]
-    if not complete and re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", wanted):
-        # Older than the listing reached: Arthas decides whether it is theirs.
-        return {"id": wanted}
     raise CloudExError("No DevKit request of yours matches '{}'; see sima-cli cloudex "
                        "devices.".format(selector))
 

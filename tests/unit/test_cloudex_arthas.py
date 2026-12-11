@@ -1657,3 +1657,26 @@ def test_release_of_a_request_beyond_the_listing_reads_it_before_deciding(leasin
     leasing.devkit.assert_called_once_with(GRANT)
     assert disconnect.call_count == 1
     leasing.release.assert_called_once_with(GRANT)
+
+
+def test_release_by_prefix_needs_a_full_id_when_the_listing_is_incomplete(leasing):
+    # The prefix matches the one request read, but an unread one may share it.
+    leasing.devkits.return_value = ([_grant()], False)
+
+    result = _invoke(["release", GRANT[:8]])
+
+    assert result.exit_code != 0
+    assert "full request ID" in result.output
+    leasing.devkit.assert_not_called()
+    leasing.release.assert_not_called()
+
+
+def test_release_by_full_id_still_works_when_the_listing_is_incomplete(leasing, monkeypatch):
+    leasing.devkits.return_value = ([_grant(state="requested")], False)
+    leasing.release.return_value = _grant(state="ended", end_reason="withdrawn")
+    monkeypatch.setattr(commands, "_store", Mock(return_value=Mock(list=Mock(return_value=[]))))
+
+    result = _invoke(["release", GRANT.upper()])
+
+    assert result.exit_code == 0, result.output
+    leasing.release.assert_called_once_with(GRANT)

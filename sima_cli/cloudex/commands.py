@@ -1882,6 +1882,10 @@ def release_command(request_id, environment):
 def _match_request(rows, selector, complete):
     """The request an ID or a unique prefix of one names among the developer's own."""
     wanted = selector.strip().lower()
+    if not wanted:
+        # An empty prefix would match every request and release whichever one
+        # happens to be alone in the listing.
+        raise CloudExError("The request ID is blank; see sima-cli cloudex devices for it.")
     matches = [row for row in rows
                if isinstance(row.get("id"), str) and row["id"].lower().startswith(wanted)]
     exact = [row for row in matches if row["id"].lower() == wanted]

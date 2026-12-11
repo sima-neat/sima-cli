@@ -1488,6 +1488,18 @@ def test_release_refuses_an_unknown_or_ambiguous_prefix(leasing):
     leasing.release.assert_not_called()
 
 
+def test_release_refuses_a_blank_id_rather_than_matching_every_request(leasing):
+    # " " strips to an empty prefix, which every ID starts with: the one request
+    # in the listing must not be released on it.
+    leasing.devkits.return_value = ([_grant()], True)
+
+    result = _invoke(["release", "  "])
+
+    assert result.exit_code != 0
+    assert "blank" in result.output
+    leasing.release.assert_not_called()
+
+
 def test_release_without_an_id_or_a_terminal_asks_for_one(leasing):
     leasing.devkits.return_value = ([_grant()], True)
 

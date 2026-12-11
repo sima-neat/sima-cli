@@ -1254,6 +1254,29 @@ def test_a_refusal_is_shown_in_arthas_own_words(api, exchanged, status, code, me
     assert str(failure.value) == message
 
 
+@pytest.mark.parametrize("call", [
+    lambda api: api.allowance(),
+    lambda api: api.request_devkit(PROFILE_ID, 3),
+])
+def test_a_missing_route_is_not_called_someone_elses_devkit(api, exchanged, call):
+    exchanged((404, {}))
+
+    with pytest.raises(CloudExError) as failure:
+        call(api)
+
+    assert "not one of yours" not in str(failure.value)
+    assert "HTTP 404" in str(failure.value)
+
+
+def test_a_worded_404_outside_a_lookup_is_shown_as_it_stands(api, exchanged):
+    exchanged((404, {"error": {"code": "profile_not_found", "message": "No such profile."}}))
+
+    with pytest.raises(CloudExError) as failure:
+        api.request_devkit(PROFILE_ID, 3)
+
+    assert str(failure.value) == "No such profile."
+
+
 def test_a_refusal_without_an_envelope_stays_generic(api, exchanged):
     exchanged((409, {"detail": "something else", "key": KEY}))
 
@@ -1292,11 +1315,23 @@ def test_request_asks_arthas_for_the_only_profile_and_says_it_waits(leasing):
 
 def test_request_against_staging_points_every_suggestion_at_staging(leasing, monkeypatch):
     monkeypatch.delenv("USE_STAGING_DEV_PORTAL", raising=False)
+    from sima_cli.auth import devportal
+    seen = {}
+
+    def request_devkit(profile_id, days):
+        seen["variable"] = os.environ.get("USE_STAGING_DEV_PORTAL")
+        seen["portal"] = devportal.DEV_PORTAL
+        return _grant(state="requested", period_days=days, id=GRANT)
+
+    leasing.request_devkit.side_effect = request_devkit
 
     result = _invoke(["request", "--environment", "staging", "--days", "2"])
 
     assert result.exit_code == 0, result.output
-    assert os.environ["USE_STAGING_DEV_PORTAL"] == "true"
+    assert seen == {"variable": "true", "portal": "https://community-dev.sima.ai"}
+    # Scoped to the command: nothing after it in the process is left on staging.
+    assert "USE_STAGING_DEV_PORTAL" not in os.environ
+    assert devportal.DEV_PORTAL == "https://community.sima.ai"
     leasing.request_devkit.assert_called_once_with(PROFILE_ID, 2)
     assert "sima-cli cloudex devices --environment staging" in result.output
     assert "sima-cli cloudex connect --environment staging" in result.output
@@ -1369,6 +1404,27 @@ def test_request_refuses_in_words_before_asking_arthas(leasing, allowance, argum
     assert result.exit_code != 0
     assert words in result.output
     leasing.request_devkit.assert_not_called()
+
+
+def test_request_leaves_an_unstated_access_field_to_arthas(leasing):
+    allowance = _allowance()
+    del allowance["entitled"], allowance["device_access"]
+    leasing.allowance.return_value = allowance
+
+    result = _invoke(["request"])
+
+    assert result.exit_code == 0, result.output
+    leasing.request_devkit.assert_called_once_with(PROFILE_ID, 3)
+
+
+def test_request_reports_the_period_arthas_recorded(leasing):
+    leasing.request_devkit.return_value = _grant(state="requested", period_days=5, id=GRANT)
+
+    result = _invoke(["request", "--days", "7"])
+
+    assert result.exit_code == 0, result.output
+    assert "for 5 days" in result.output
+    assert "for 7 days" not in result.output
 
 
 def test_request_shows_arthas_refusal_as_it_stands(leasing):
@@ -1498,6 +1554,17 @@ def test_release_refuses_a_blank_id_rather_than_matching_every_request(leasing):
     assert result.exit_code != 0
     assert "blank" in result.output
     leasing.release.assert_not_called()
+
+
+def test_release_choices_call_only_a_waiting_request_waiting():
+    granted = _grant(state="ready")
+    del granted["ends_at"]
+
+    waiting = commands._request_choice_label(_grant(state="requested"))
+    no_term = commands._request_choice_label(granted)
+
+    assert "· waiting ·" in waiting
+    assert "waiting" not in no_term and "· — ·" in no_term
 
 
 def test_release_without_an_id_or_a_terminal_asks_for_one(leasing):

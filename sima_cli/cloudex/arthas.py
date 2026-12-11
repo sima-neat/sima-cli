@@ -439,10 +439,17 @@ class Arthas:
         if status == 403:
             raise CloudExError("Your Developer Portal account cannot use DevKits; "
                                "check your account in the SiMa Developer Portal")
+        refusal = _refusal_message(payload)
         if status == 404:
-            raise CloudExError("That DevKit is not one of yours, or no longer exists")
-        if status in WORDED_REFUSAL_STATUSES and _refusal_message(payload):
-            raise CloudExError(_refusal_message(payload))
+            # Only a lookup of one request can mean "not yours"; a 404 anywhere
+            # else is a route this deployment does not serve.
+            if path.startswith("/devkit-requests/"):
+                raise CloudExError("That DevKit is not one of yours, or no longer exists")
+            raise CloudExError(refusal or (
+                "This DevKit service does not offer that yet (HTTP 404); check --environment, "
+                "or use the SiMa Developer Portal"))
+        if status in WORDED_REFUSAL_STATUSES and refusal:
+            raise CloudExError(refusal)
         if not 200 <= status < 300:
             # Do not print backend response bodies, which could carry a key.
             raise CloudExError(

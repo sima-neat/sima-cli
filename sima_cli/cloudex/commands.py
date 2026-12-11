@@ -544,6 +544,16 @@ def _staging_variable_set():
     return os.getenv(STAGING_VARIABLE, "false").lower() in ("1", "true", "yes")
 
 
+def _restore_staging_variable(previous):
+    """Put USE_STAGING_DEV_PORTAL, and the portal endpoints it selects, back as they were."""
+    if previous is None:
+        os.environ.pop(STAGING_VARIABLE, None)
+    else:
+        os.environ[STAGING_VARIABLE] = previous
+    from sima_cli.auth.devportal import configure_portal_environment
+    configure_portal_environment()
+
+
 def _select_environment(environment):
     """Settle the deployment this invocation uses, and return its name.
 
@@ -551,9 +561,11 @@ def _select_environment(environment):
     Without -i it is the Developer Portal and Arthas pair: --environment, or
     USE_STAGING_DEV_PORTAL as an alias for staging. The two move together --
     a token from one Auth0 tenant is refused by the other deployment -- so the
-    option sets the variable for this process and points the portal sign-in at
-    the same side. Where the variable already says staging and the option says
-    production, nothing is guessed: the command stops before it signs in.
+    option sets the variable for this command and points the portal sign-in at
+    the same side, and both are put back when the command ends so nothing else
+    in the process is left on staging. Where the variable already says staging
+    and the option says production, nothing is guessed: the command stops
+    before it signs in.
     """
     if _internal_cloudex():
         return environment or "production"
@@ -563,9 +575,13 @@ def _select_environment(environment):
             "--environment production contradicts {}={}; unset the variable or use "
             "--environment staging.".format(STAGING_VARIABLE, os.getenv(STAGING_VARIABLE)))
     if environment == "staging" and not staging:
-        os.environ[STAGING_VARIABLE] = "true"
         from sima_cli.auth.devportal import configure_portal_environment
+        previous = os.environ.get(STAGING_VARIABLE)
+        os.environ[STAGING_VARIABLE] = "true"
         configure_portal_environment()
+        ctx = click.get_current_context(silent=True)
+        if ctx is not None:
+            ctx.call_on_close(lambda: _restore_staging_variable(previous))
         staging = True
     return "staging" if staging else "production"
 
@@ -1693,10 +1709,11 @@ def _refuse_unrequestable(allowance, profiles):
     Worded as Arthas words the same refusals, which a request would get anyway:
     these only spare a choice that could not succeed.
     """
-    if not allowance.get("entitled"):
+    # Only an explicit False refuses here; a field Arthas leaves out is its to decide.
+    if allowance.get("entitled") is False:
         raise CloudExError("Your account can't request a DevKit yet. Ask your SiMa contact to "
                            "set up access.")
-    if not allowance.get("device_access"):
+    if allowance.get("device_access") is False:
         raise CloudExError("Your account doesn't include DevKit access, so a DevKit can't be "
                            "requested. Ask your SiMa contact if you need one.")
     if not profiles:
@@ -1782,6 +1799,9 @@ def _report_request(created, profile, days, environment):
     suffix = _environment_suffix(environment)
     name = created.get("profile_name") or profile.get("name") or profile["id"]
     state = created.get("state")
+    # The period Arthas recorded, which may differ from the one asked for.
+    recorded = _request_days(created)
+    days = recorded if recorded is not None else days
     summary = "{} for {} day{} (request {})".format(
         name, days, "" if days == 1 else "s", _short(created.get("id")))
     if state in CONNECTABLE_STATES:
@@ -1903,10 +1923,15 @@ def _match_request(rows, selector, complete):
 
 
 def _request_choice_label(row):
+    if row.get("state") == WAITING_STATE:
+        term = "waiting"
+    elif row.get("ends_at"):
+        term = _expiry_text(_instant(row.get("ends_at"))).replace("\n", " · ")
+    else:
+        term = "—"
     return "{} · {} · {} · request {}".format(
-        row.get("profile_name") or "Unknown", _request_state_text(row),
-        _expiry_text(_instant(row.get("ends_at"))).replace("\n", " · ") if row.get("ends_at")
-        else "waiting", _short(row.get("id")))
+        row.get("profile_name") or "Unknown", _request_state_text(row), term,
+        _short(row.get("id")))
 
 
 def _choose_requests_to_release(rows):

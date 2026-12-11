@@ -5087,6 +5087,36 @@ table ip6 nm-shared-enx6c1ff720d573 {
             installer.index('add_aliases "$RC_FILE"'),
         )
 
+    @unittest.skipIf(os.name == "nt", "POSIX shell required")
+    def test_installer_picks_shell_config_from_login_shell(self):
+        installer = Path("scripts/install/linux-mac.sh").read_text(encoding="utf-8")
+        block = installer[
+            installer.index('if $is_palette_sdk || $is_elxr; then\n    RC_FILE='):
+            installer.index('ensure_bashrc_sourced_from_profile "$RC_FILE"')
+        ]
+        flags = "is_palette_sdk=false; is_elxr=false; is_devkit=false; "
+        cases = [
+            ("", "/bin/zsh", "darwin23", [".profile"], ".zshrc"),
+            ("", "/bin/bash", "darwin23", [], ".bash_profile"),
+            ("", "/bin/bash", "darwin23", [".profile"], ".profile"),
+            ("", "/bin/bash", "darwin23", [".bash_login", ".profile"], ".bash_login"),
+            ("", "/bin/bash", "darwin23", [".bash_profile", ".profile"], ".bash_profile"),
+            ("", "/usr/bin/zsh", "linux-gnu", [], ".zshrc"),
+            ("is_palette_sdk=true; ", "/usr/bin/zsh", "linux-gnu", [], ".bash_profile"),
+            ("is_elxr=true; ", "/usr/bin/zsh", "linux-gnu", [], ".bash_profile"),
+            ("is_devkit=true; ", "/usr/bin/zsh", "linux-gnu", [], ".bashrc"),
+        ]
+        for env_flag, shell, ostype, existing, expected in cases:
+            with self.subTest(env_flag=env_flag, shell=shell, existing=existing), TemporaryDirectory() as home:
+                for name in existing:
+                    Path(home, name).touch()
+                chosen = subprocess.run(
+                    ["bash", "-c", flags + env_flag + block + 'printf %s "$RC_FILE"'],
+                    env={"HOME": home, "SHELL": shell, "OSTYPE": ostype, "PATH": os.environ["PATH"]},
+                    stdout=subprocess.PIPE, universal_newlines=True, check=True,
+                ).stdout
+                self.assertEqual(chosen, os.path.join(home, expected))
+
     def test_linux_installer_skips_apt_when_python_venv_and_pip_are_ready(self):
         installer = Path("scripts/install/linux-mac.sh").read_text(encoding="utf-8")
 

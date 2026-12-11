@@ -1539,20 +1539,34 @@ def _request_days(row):
     return days if isinstance(days, int) and not isinstance(days, bool) else None
 
 
+def _request_end_text(row):
+    """When a grant ends, or when a request that is over ended.
+
+    `ends_at` is the end of the term a grant was approved for, and stays that
+    after the DevKit is given back early, so for a request that is over the
+    moment it entered that state is shown instead of a term still to come.
+    """
+    state = row.get("state")
+    if state in CONNECTABLE_STATES and row.get("ends_at"):
+        return _expiry_text(_instant(row.get("ends_at")))
+    if state in ("ended", "declined"):
+        return "{}\n{}".format(state, _utc_text(row.get("state_since")))
+    return "—"
+
+
 def _requests_table(rows):
     """One row per DevKit request: waiting, granted and over alike, newest first."""
     table = Table("Request", "DevKit", "State", "Days", "Requested", "Ends", "Note",
                   title="Your DevKit requests", header_style="bold cyan",
                   border_style="bright_black")
     for row in rows:
-        ends = _expiry_text(_instant(row.get("ends_at"))) if row.get("ends_at") else "—"
         table.add_row(
             _short(row.get("id")),
             _cell(row.get("profile_name"), "Unknown"),
             _cell(_request_state_text(row)),
             _cell(_request_days(row)),
             _utc_text(row.get("requested_at")),
-            ends,
+            _request_end_text(row),
             _cell(row.get("decline_note")),
         )
     return table

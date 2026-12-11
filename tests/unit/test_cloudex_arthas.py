@@ -1409,6 +1409,9 @@ def test_devices_lists_waiting_granted_and_ended_requests(leasing):
     assert "released by you" in result.output
     assert "No [boards] this week" in result.output
     assert "sima-cli cloudex connect" in result.output
+    # Given back early: when it ended, not the term it would have run to.
+    assert "2026-11-21 09:00 UTC" in result.output
+    assert result.output.count("2026-12-05 10:00 UTC") == 1
 
 
 def test_devices_says_plainly_when_nothing_was_asked(leasing):

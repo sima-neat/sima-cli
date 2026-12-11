@@ -3,6 +3,7 @@ from typing import Tuple
 import pty
 import click
 import re
+import shlex
 
 from typing import Optional
 from sima_cli.utils.env import is_board_running_full_image, get_exact_devkit_type, is_devkit_running_elxr
@@ -154,7 +155,7 @@ def push_and_update_local_board(troot_path: str, palette_path: str, passwd: str,
         # Run tRoot update
         if troot_path != None:
             click.echo("⚙️  Flashing tRoot image...")
-            if not _run_local_cmd(f"sudo swupdate -H simaai-image-troot:1.0 -i {troot_path}", passwd):
+            if not _run_local_cmd(f"sudo swupdate -H simaai-image-troot:1.0 -i {shlex.quote(troot_path)}", passwd):
                 click.echo("❌ tRoot update failed.")
                 return
             click.echo("✅ tRoot update completed.")
@@ -166,7 +167,7 @@ def push_and_update_local_board(troot_path: str, palette_path: str, passwd: str,
         # Run Palette update
         click.echo("⚙️  Flashing System image...")
         _flavor = 'palette' if flavor == 'headless' else 'graphics'
-        if not _run_local_cmd(f"sudo swupdate -H simaai-image-{_flavor}:1.0 -i {palette_path}", passwd):
+        if not _run_local_cmd(f"sudo swupdate -H simaai-image-{_flavor}:1.0 -i {shlex.quote(palette_path)}", passwd):
             click.echo("❌ System image update failed.")
             return
         click.echo("✅ System image update completed. Please powercycle the device")

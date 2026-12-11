@@ -1704,7 +1704,7 @@ def test_catalog_picker_reads_no_run_summaries_until_selection():
     assert len(session.calls) == 1
 
 
-@pytest.mark.parametrize("license_id", ["LicenseRef-OpenStereo-Academic", "LicenseRef-Unlisted", None])
+@pytest.mark.parametrize("license_id", ["LicenseRef-OpenStereo-Academic", None])
 def test_download_blocks_catalog_license_before_run_lookup(license_id):
     session = FakeSession([FakeResponse(payload=_deployment_catalog("approved_deployments", license_id))])
     client = RegistryClient("https://registry.example", session=session)
@@ -1715,6 +1715,38 @@ def test_download_blocks_catalog_license_before_run_lookup(license_id):
     assert "not downloadable" in result.output
     assert (license_id or "does not identify the model's license") in result.output
     assert len(session.calls) == 1
+
+
+@pytest.mark.parametrize("variant, code", [("int8", "not_downloadable"), ("nosuch", "build_not_found")])
+def test_download_json_codes_licence_refusal_after_variant_check(variant, code):
+    session = FakeSession([FakeResponse(payload=_deployment_catalog(
+        "approved_deployments", "LicenseRef-OpenStereo-Academic"))])
+    client = RegistryClient("https://registry.example", session=session)
+    with patch("sima_cli.models.commands.RegistryClient", return_value=client):
+        result = CliRunner().invoke(
+            models_group, ["download", "--id", "detector", "--variant", variant, "--json"])
+
+    assert result.exit_code == 1
+    assert json.loads(result.output)["error"]["code"] == code
+
+
+@pytest.mark.parametrize("license_id", ["CC-BY-4.0", "LicenseRef-OpenMDW-1.1", "LicenseRef-Unlisted"])
+def test_download_allows_license_the_cli_does_not_block(license_id):
+    run = _run("selected", model_id="detector")
+    run["run_type"] = "model_package"
+    run["metadata"].update(
+        package_id="default", component_run_ids={"encoder": "encoder-run", "decoder": "decoder-run"},
+    )
+    session = FakeSession([
+        FakeResponse(payload=_deployment_catalog("approved_deployments", license_id)),
+        FakeResponse(payload=_package_summary(run)),
+    ])
+    client = RegistryClient("https://registry.example", session=session)
+
+    [selected] = client.catalog_models("main", model_id="detector", variant_id="int8", for_download=True)
+
+    assert selected["downloadable"] is True
+    assert selected["download_block_reason"] is None
 
 
 def test_interactive_list_refuses_download_even_with_yes():

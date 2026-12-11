@@ -74,7 +74,7 @@ def _download_run(
 ) -> Dict[str, Any]:
     if run.get("downloadable") is not True:
         reason = run.get("download_block_reason") or "No download policy decision is available."
-        raise ModelRegistryError(f"Model is not downloadable: {reason}")
+        raise ModelRegistryError(f"Model is not downloadable: {reason}", code="not_downloadable")
     run_id = str(run.get("id") or "")
     if not run_id:
         raise ModelRegistryError("The selected registry run has no ID.")

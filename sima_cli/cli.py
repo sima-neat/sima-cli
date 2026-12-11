@@ -382,7 +382,7 @@ def download(ctx, url, dest):
 @click.option("--reset-overlay", is_flag=True, help="Discard local overlay software and settings without updating firmware; reboot to use the clean system (eLxr 3.0+).")
 @click.option("--swap", is_flag=True, help="Select the available inactive eLxr 3.0+ slot for next boot; use --reboot to restart now.")
 @click.option("--verbose", is_flag=True, help="Show detailed overlay file categories during eLxr 3.0+ inspection or update.")
-@click.option("--signing-cert", metavar="URL_OR_FILE", help="SWUpdate PEM verification certificate: HTTP(S) URL or local file. Defaults to the certificate for the selected channel when configured (eLxr 3.0+).")
+@click.option("--signing-cert", metavar="URL_OR_FILE", help="SWUpdate PEM verification certificate, the signer's issuing CA or a self-signed signer: HTTP(S) URL or local file. Defaults to the board's /etc/swupdate/swupdate.crt, else the certificate for the selected channel when configured (eLxr 3.0+).")
 @click.option("--reboot", is_flag=True, help="Reboot after successful eLxr 3.0+ installation, slot selection, or overlay reset.")
 @click.pass_context
 def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, troot_only, dryrun, inspect_state, verbose, reboot, signing_cert, swap, reset_overlay):
@@ -409,8 +409,8 @@ def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, 
 
     Examples: sima-cli update --swap; sima-cli update --ip 192.168.6.5 --swap --reboot
 
-    The verification certificate is downloaded for the selected channel when configured; use
-    --signing-cert URL_OR_FILE for an image signed with your own certificate.
+    The bundle is verified against the board's /etc/swupdate/swupdate.crt, else the certificate
+    downloaded for the selected channel when configured; --signing-cert URL_OR_FILE overrides both.
     For official eLxr 3.0+ releases, specify -v 3.0.0 (or -v 3.0) to
     download the SWU from docs.sima.ai using your developer-portal login.
 
@@ -423,8 +423,11 @@ def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, 
     Mirror downloads verify the indexed size and SHA-256 before signed
     installation. A missing build or failed download stops before installation.
     A connection loss after installation starts requires inspecting the board
-    before retrying. Devices running eLxr 2.1.3 retain the APT update flow;
-    upgrading those devices to 3.0 requires recovery/provisioning first.
+    before retrying. Devices running eLxr 2.1.3 retain the APT update flow.
+    To move one to 3.0, follow the conversion guide:
+
+    \b
+    https://developer.sima.ai/hardware/reference/tech-notes/convert-2-1-3-to-3-0-0
 
     How Version Resolution Works:
 

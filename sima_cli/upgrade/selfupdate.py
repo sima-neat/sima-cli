@@ -65,6 +65,14 @@ def _print_windows_manual_update_cmd(python_exec: str, wheel_path: str) -> None:
     console.print(f"[green]{cmd}[/green]")
 
 
+def _pip_install(python_exec: str, target: str) -> None:
+    """Install sima-cli and only the dependencies it needs, then reinstall sima-cli alone."""
+    # pip resolves before replacing anything, so a failed resolution keeps the working CLI. Force-reinstalling
+    # every dependency fails on NFS (EBUSY): this process maps their native libraries.
+    subprocess.run([python_exec, "-m", "pip", "install", "--upgrade", target], check=True)
+    subprocess.run([python_exec, "-m", "pip", "install", "--force-reinstall", "--no-deps", target], check=True)
+
+
 def _sha256_file(path: str) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as stream:
@@ -213,7 +221,7 @@ def _update_from_vulcan(python_exec: str, environment: str, branch: str = None, 
         return
 
     console.print("[cyan]📦 Installing Vulcan wheel...[/cyan]")
-    subprocess.run([python_exec, "-m", "pip", "install", "--force-reinstall", wheel_path], check=True)
+    _pip_install(python_exec, wheel_path)
     console.print(f"[green]✅ sima-cli successfully updated from Vulcan {environment} in {python_exec}.[/green]")
 
 
@@ -356,21 +364,18 @@ def selfupdate(ctx, version, manual_url, vulcan_environment, branch):
 
 def _update_from_pypi(python_exec, version=None):
     """Force reinstall sima-cli from PyPI."""
-    package = "sima-cli"
-    target = f"{package}=={version}" if version else package
-
-    console.print(f"[cyan]⬇️  Updating {package} from PyPI...[/cyan]")
+    console.print("[cyan]⬇️  Updating sima-cli from PyPI...[/cyan]")
     if version:
         console.print(f"[dim]Requested version:[/dim] [white]{version}[/white]")
 
+    # Both install steps must use this one release, even when the installed build is newer.
+    wheel_path = _download_wheel_from_pypi(python_exec, version=version)
+    console.print(f"[green]✅ Download complete:[/green] {wheel_path}")
     if _is_windows():
-        wheel_path = _download_wheel_from_pypi(python_exec, version=version)
-        console.print(f"[green]✅ Download complete:[/green] {wheel_path}")
         _print_windows_manual_update_cmd(python_exec, wheel_path)
         return
 
-    cmd = [python_exec, "-m", "pip", "install", "--upgrade", "--force-reinstall", target]
-    subprocess.run(cmd, check=True)
+    _pip_install(python_exec, wheel_path)
     console.print(f"[green]✅ sima-cli successfully updated from PyPI in {python_exec}.[/green]")
 
 def _update_from_url(python_exec, url, internal=False):
@@ -398,9 +403,7 @@ def _update_from_url(python_exec, url, internal=False):
 
     console.print("[cyan]📦 Installing wheel...[/cyan]")
 
-    # Add --no-deps to avoid breaking shared environments
-    cmd = [python_exec, "-m", "pip", "install", "--force-reinstall", wheel_path]
-    subprocess.run(cmd, check=True)
+    _pip_install(python_exec, wheel_path)
 
     console.print(f"[green]✅ sima-cli successfully updated from wheel in {python_exec}.[/green]")
 

@@ -331,8 +331,8 @@ jobs:
             -k 'forwarder_rfc3339nano_report or immediate_api_failures_keep_their_classification or fresh_live_recovery or only_live_explicit_recovery_failure or creation_deadline_with_already_active or network_failure_cause or stopping_legacy_forwarder'
 
   unit-tests:
-    # The build job runs the unit suite on 3.12. Python 3.13 changes behaviour the suite depends on,
-    # such as strict X.509 verification in default SSL contexts, so run the suite there too.
+    # The build job runs the unit suite on 3.12. Python 3.13 and later change behaviour the suite
+    # depends on, such as strict X.509 verification in default SSL contexts, so run it there too.
     name: Unit tests Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
     strategy:
@@ -340,6 +340,7 @@ jobs:
       matrix:
         python-version:
           - "3.13"
+          - "3.14"
 
     steps:
       - name: Checkout

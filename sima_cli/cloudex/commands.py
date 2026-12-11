@@ -1,7 +1,9 @@
-"""CloudEx command group: connect to DevKits allocated to the signed-in developer.
+"""CloudEx command group: ask for, connect to and give back the developer's DevKits.
 
-The key-based connection commands work against the public service; the NeatOps
-lease operations are internal and stay behind -i.
+Without -i every command works against Arthas through the Developer Portal
+sign-in; with -i the same commands work against the internal Vulcan service and
+its NeatOps leases, as they always have. --environment selects the deployment
+on either side.
 """
 
 import base64
@@ -14,7 +16,6 @@ import stat
 import sys
 import time
 from datetime import datetime, timezone
-from functools import wraps
 from pathlib import Path
 
 import click
@@ -44,7 +45,13 @@ from .client import (
     session_expired,
     stop_local_forwarder,
 )
-from .arthas import Arthas, reported_value
+from .arthas import (
+    CONNECTABLE_STATES,
+    RELEASABLE_STATES,
+    WAITING_STATE,
+    Arthas,
+    reported_value,
+)
 from .installer import DEFAULT_BRANCH, install_forwarder
 from .neatops import NeatOps
 
@@ -203,8 +210,8 @@ def _read_allocation_profile(key_file=None, key_stdin=False):
 # path writes to disk.
 NO_DEVKITS_ALLOCATED = "You have no DevKits allocated."
 ASK_IN_PORTAL = (
-    "Ask for one in the SiMa Developer Portal: an operator approves it and names the board, "
-    "and then sima-cli cloudex connect connects to it."
+    "Ask for one with sima-cli cloudex request or in the SiMa Developer Portal: an operator "
+    "approves it and names the board, and then sima-cli cloudex connect connects to it."
 )
 NO_VULCAN_DEVKITS = NO_DEVKITS_ALLOCATED + " Request one with sima-cli -i cloudex request."
 CHOOSE_WITHOUT_TERMINAL = (
@@ -511,74 +518,68 @@ def _require_vulcan(feature=None):
     if feature is None:
         feature = "sima-cli cloudex " + ctx.info_name if ctx is not None else "This command"
     raise click.ClickException(
-        "{} is internal and requires -i. Ask for a DevKit in the SiMa Developer Portal, "
+        "{} is internal and requires -i. Ask for a DevKit with sima-cli cloudex request, "
         "then connect to it with sima-cli cloudex connect.".format(feature)
     )
 
 
-def _vulcan_only(function):
-    @wraps(function)
-    def wrapped(*args, **kwargs):
-        _require_vulcan()
-        return function(*args, **kwargs)
-    return wrapped
+ENVIRONMENTS = ("production", "staging")
+STAGING_VARIABLE = "USE_STAGING_DEV_PORTAL"
 
 
-def _require_vulcan_environment(environment):
-    """Keep --environment a Vulcan selector: it has no meaning without -i."""
-    if environment != "production" and not _internal_cloudex():
-        raise click.UsageError("--environment selects a Vulcan environment and requires -i.")
+def _environment_option(function):
+    """--environment, shared by every command that reaches a service.
 
-
-INTERNAL_COMMANDS = ("devices", "request", "release")
-
-
-def _group_flags(args):
-    """The group's own flags: the options it consumes before its subcommand."""
-    flags = []
-    for arg in args:
-        if not arg.startswith("-"):
-            break
-        flags.append(arg)
-    return flags
-
-
-class CloudExGroup(click.Group):
-    """List the internal NeatOps lease commands only for an internal invocation.
-
-    They stay hidden for external developers and for the generated public
-    command reference, while sima-cli -i cloudex --help still shows them.
+    No default of its own, so an environment variable that already chose one can
+    be told apart from an option that says the opposite.
     """
-
-    def parse_args(self, ctx, args):
-        # --help is eager, so it prints before this group's callback records the
-        # flag. Note the group's own -i here, for help formatting only; gating
-        # still reads the value the callback resolved.
-        ctx.meta["cloudex_help_internal"] = any(
-            flag in ("-i", "--internal") for flag in _group_flags(args)
-        )
-        return super().parse_args(ctx, args)
-
-    def format_commands(self, ctx, formatter):
-        super().format_commands(ctx, formatter)
-        internal = (isinstance(ctx.obj, dict) and ctx.obj.get("internal")) or \
-            ctx.meta.get("cloudex_help_internal")
-        if not internal:
-            return
-        rows = [
-            (name, self.commands[name].get_short_help_str(limit=45))
-            for name in INTERNAL_COMMANDS if name in self.commands
-        ]
-        if rows:
-            with formatter.section("Internal NeatOps commands"):
-                formatter.write_dl(rows)
+    return click.option(
+        "--environment", type=click.Choice(ENVIRONMENTS), default=None,
+        help="Deployment to use: production (default) or staging. Selects the Developer Portal "
+             "and Arthas, or Vulcan with -i.",
+    )(function)
 
 
-@click.group(name="cloudex", cls=CloudExGroup)
+def _staging_variable_set():
+    return os.getenv(STAGING_VARIABLE, "false").lower() in ("1", "true", "yes")
+
+
+def _select_environment(environment):
+    """Settle the deployment this invocation uses, and return its name.
+
+    With -i it is the Vulcan environment, production unless asked otherwise.
+    Without -i it is the Developer Portal and Arthas pair: --environment, or
+    USE_STAGING_DEV_PORTAL as an alias for staging. The two move together --
+    a token from one Auth0 tenant is refused by the other deployment -- so the
+    option sets the variable for this process and points the portal sign-in at
+    the same side. Where the variable already says staging and the option says
+    production, nothing is guessed: the command stops before it signs in.
+    """
+    if _internal_cloudex():
+        return environment or "production"
+    staging = _staging_variable_set()
+    if environment == "production" and staging:
+        raise click.UsageError(
+            "--environment production contradicts {}={}; unset the variable or use "
+            "--environment staging.".format(STAGING_VARIABLE, os.getenv(STAGING_VARIABLE)))
+    if environment == "staging" and not staging:
+        os.environ[STAGING_VARIABLE] = "true"
+        from sima_cli.auth.devportal import configure_portal_environment
+        configure_portal_environment()
+        staging = True
+    return "staging" if staging else "production"
+
+
+def _environment_suffix(environment):
+    """What to append to a suggested command so it reaches the same deployment."""
+    return " --environment staging" if environment == "staging" else ""
+
+
+@click.group(name="cloudex")
 @click.option("-i", "--internal", is_flag=True, help="Use the internal SiMa CloudEx service, authorized SiMa employees only.")
 @click.pass_context
 def cloudex_group(ctx, internal):
-    """Connect to a DevKit allocated to you over an encrypted tunnel."""
+    """Ask for a DevKit and connect to it over an encrypted tunnel."""
     ctx.ensure_object(dict)
     ctx.obj["internal"] = internal or ctx.obj.get("internal", False) or os.getenv("SIMA_CLI_INTERNAL", "0") in ("1", "true", "yes")
 
@@ -600,7 +601,7 @@ def cloudex_group(ctx, internal):
     help="Ask for an allocation key at a hidden prompt instead of listing your DevKits.",
 )
 @click.option("--allocation", help="Connect to an internal allocation ID without copying a key (requires -i).")
-@click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
+@_environment_option
 @click.option(
     "--transport",
     type=click.Choice(["auto", "p2p", "turn"]),
@@ -630,7 +631,7 @@ def connect_command(key_file, key_stdin, key_prompt, allocation, environment, tr
     if sum(bool(value) for value in (key_file, key_stdin, key_prompt, allocation)) > 1:
         raise click.UsageError("Use only one of --key-file, --key-stdin and --key-prompt; "
                                "--allocation must be used alone.")
-    _require_vulcan_environment(environment)
+    environment = _select_environment(environment)
     try:
         if allocation:
             _require_vulcan("sima-cli cloudex connect --allocation")
@@ -1378,10 +1379,10 @@ def _neatops_api(environment):
 
 
 @cloudex_group.command("login")
-@click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
+@_environment_option
 def login_command(environment):
     """Sign in to the Developer Portal, or the internal service with -i."""
-    _require_vulcan_environment(environment)
+    environment = _select_environment(environment)
     if not _internal_cloudex():
         try:
             _developer_portal_login()
@@ -1397,10 +1398,10 @@ def login_command(environment):
 
 
 @cloudex_group.command("logout")
-@click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
+@_environment_option
 def logout_command(environment):
     """Sign out of the Developer Portal, or the internal service with -i; keep leases."""
-    _require_vulcan_environment(environment)
+    environment = _select_environment(environment)
     if not _internal_cloudex():
         from sima_cli.auth.auth0 import clear_external_login_state
         clear_external_login_state()
@@ -1459,12 +1460,27 @@ def _device_inventory_rows(inventory):
     return rows
 
 
-@cloudex_group.command("devices", hidden=True)
-@click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
-@click.option("--json", "json_output", is_flag=True, help="Print a JSON document with a devices array; missing values are null.")
-@click.option("--available-only", is_flag=True, help="List only devices that are available, in table or JSON output.")
-@_vulcan_only
+@cloudex_group.command("devices")
+@_environment_option
+@click.option("--json", "json_output", is_flag=True,
+              help="Print a JSON document with a devices array; missing values are null (requires -i).")
+@click.option("--available-only", is_flag=True,
+              help="List only devices that are available, in table or JSON output (requires -i).")
 def devices_command(environment, json_output, available_only):
+    """Show your DevKit requests and their state; with -i, NeatOps availability."""
+    environment = _select_environment(environment)
+    if _internal_cloudex():
+        _show_vulcan_devices(environment, json_output, available_only)
+        return
+    if json_output or available_only:
+        raise click.UsageError("--json and --available-only list the NeatOps inventory and require -i.")
+    try:
+        _show_arthas_requests(environment)
+    except CloudExError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+def _show_vulcan_devices(environment, json_output, available_only):
     """Show NeatOps device availability, locations, and your allocation IDs."""
     try:
         # Automatic browser login must leave stdout parseable for automation.
@@ -1487,14 +1503,116 @@ def devices_command(environment, json_output, available_only):
         raise click.ClickException(str(exc)) from exc
 
 
-@cloudex_group.command("request", hidden=True)
-@click.option("--device", help="Device ID or exact name; otherwise choose interactively.")
-@click.option("--cluster", help="Appliance ID, to disambiguate devices.")
-@click.option("--duration", type=click.Choice(list(DURATIONS)), default="1h", show_default=True)
-@click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
-@click.option("--verbose", is_flag=True, help="Print sanitized connection stages.")
-@_vulcan_only
-def request_command(device, cluster, duration, environment, verbose):
+# The words for why a request is over, beside `ended`; anything Arthas adds
+# later is shown as it sends it.
+END_REASONS = {
+    "withdrawn": "withdrawn",
+    "expired": "expired unanswered",
+    "term": "term over",
+    "released_by_you": "released by you",
+    "released_by_operator": "released by an operator",
+    "interrupted": "interrupted",
+}
+
+
+def _request_state_text(row):
+    state = row.get("state")
+    reason = row.get("end_reason")
+    if not isinstance(state, str) or not state:
+        return "unknown"
+    if isinstance(reason, str) and reason:
+        return "{} ({})".format(state, END_REASONS.get(reason, reason.replace("_", " ")))
+    return state
+
+
+def _utc_text(value):
+    instant = _instant(value)
+    if instant is None:
+        return "—"
+    return datetime.fromtimestamp(instant, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _request_days(row):
+    days = row.get("approved_period_days")
+    if isinstance(days, bool) or not isinstance(days, int):
+        days = row.get("period_days")
+    return days if isinstance(days, int) and not isinstance(days, bool) else None
+
+
+def _requests_table(rows):
+    """One row per DevKit request: waiting, granted and over alike, newest first."""
+    table = Table("Request", "DevKit", "State", "Days", "Requested", "Ends", "Note",
+                  title="Your DevKit requests", header_style="bold cyan",
+                  border_style="bright_black")
+    for row in rows:
+        ends = _expiry_text(_instant(row.get("ends_at"))) if row.get("ends_at") else "—"
+        table.add_row(
+            _short(row.get("id")),
+            _cell(row.get("profile_name"), "Unknown"),
+            _cell(_request_state_text(row)),
+            _cell(_request_days(row)),
+            _utc_text(row.get("requested_at")),
+            ends,
+            _cell(row.get("decline_note")),
+        )
+    return table
+
+
+PARTIAL_LISTING = ("[yellow]Showing your most recent DevKit requests only; older ones were "
+                   "not read.[/yellow]")
+
+
+def _show_arthas_requests(environment):
+    api = _arthas_api()
+    api.authenticate()
+    rows, complete = api.devkits()
+    if not complete:
+        console.print(PARTIAL_LISTING, soft_wrap=True)
+    if not rows:
+        console.print("You have not asked for a DevKit yet. Ask for one with sima-cli cloudex "
+                      "request{}.".format(_environment_suffix(environment)),
+                      markup=False, soft_wrap=True)
+        return
+    console.print(_requests_table(rows))
+    if any(row.get("state") in CONNECTABLE_STATES for row in rows):
+        console.print("Connect with sima-cli cloudex connect{}.".format(
+            _environment_suffix(environment)), markup=False, soft_wrap=True)
+
+
+@cloudex_group.command("request")
+@click.option("--profile", help="Profile name or ID to ask for; otherwise choose among those offered.")
+@click.option("--days", type=click.IntRange(min=1),
+              help="Days to ask for, up to your account's maximum; otherwise asked, or 3.")
+@click.option("--device", help="Device ID or exact name; otherwise choose interactively (requires -i).")
+@click.option("--cluster", help="Appliance ID, to disambiguate devices (requires -i).")
+@click.option("--duration", type=click.Choice(list(DURATIONS)),
+              help="Lease duration, 1h unless given (requires -i).")
+@_environment_option
+@click.option("--verbose", is_flag=True, help="Print sanitized connection stages (requires -i).")
+def request_command(profile, days, device, cluster, duration, environment, verbose):
+    """Ask for a DevKit; with -i, lease a NeatOps device and connect to it.
+
+    Without -i this asks Arthas for a DevKit of one of the profiles offered to
+    you, for a number of days. An operator approves the request and names the
+    board; follow it with sima-cli cloudex devices and connect with sima-cli
+    cloudex connect once it is ready.
+    """
+    environment = _select_environment(environment)
+    if _internal_cloudex():
+        if profile or days is not None:
+            raise click.UsageError("--profile and --days ask Arthas for a DevKit and cannot be used with -i.")
+        _request_vulcan_devkit(device, cluster, duration or "1h", environment, verbose)
+        return
+    if device or cluster or duration or verbose:
+        raise click.UsageError("--device, --cluster, --duration and --verbose lease a NeatOps device "
+                               "and require -i.")
+    try:
+        _request_arthas_devkit(profile, days, environment)
+    except CloudExError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+def _request_vulcan_devkit(device, cluster, duration, environment, verbose):
     """Request a NeatOps device, wait for preparation, and connect automatically."""
     allocation_id = None
     try:
@@ -1539,6 +1657,135 @@ def request_command(device, cluster, duration, environment, verbose):
         raise click.ClickException(str(exc)) from exc
 
 
+# Arthas's own default where a request names no period.
+DEFAULT_PERIOD_DAYS = 3
+CHOOSE_PROFILE_WITHOUT_TERMINAL = (
+    "Several profiles are offered to you and there is no terminal to choose in. "
+    "Pass --profile NAME."
+)
+
+
+def _offered_profiles(allowance):
+    profiles = allowance.get("permitted_profiles")
+    if not isinstance(profiles, list):
+        return []
+    return [profile for profile in profiles
+            if isinstance(profile, dict) and isinstance(profile.get("id"), str) and profile["id"]]
+
+
+def _refuse_unrequestable(allowance, profiles):
+    """Say why nothing can be asked for, before asking the developer to choose anything.
+
+    Worded as Arthas words the same refusals, which a request would get anyway:
+    these only spare a choice that could not succeed.
+    """
+    if not allowance.get("entitled"):
+        raise CloudExError("Your account can't request a DevKit yet. Ask your SiMa contact to "
+                           "set up access.")
+    if not allowance.get("device_access"):
+        raise CloudExError("Your account doesn't include DevKit access, so a DevKit can't be "
+                           "requested. Ask your SiMa contact if you need one.")
+    if not profiles:
+        raise CloudExError("No DevKit profile is offered to your account right now, so a DevKit "
+                           "can't be requested. Ask your SiMa contact.")
+    held, limit = allowance.get("counted"), allowance.get("max_at_once")
+    if (isinstance(held, int) and isinstance(limit, int)
+            and not isinstance(held, bool) and not isinstance(limit, bool) and held >= limit):
+        raise CloudExError(
+            "You already have {} of the {} DevKits your account allows at once, counting "
+            "requests still waiting. Release one with sima-cli cloudex release before asking "
+            "for another.".format(held, limit))
+
+
+def _profile_table(profiles):
+    table = Table("#", "Profile", "Hardware", "ID", title="DevKit profiles offered to you",
+                  header_style="bold cyan", border_style="bright_black")
+    for index, profile in enumerate(profiles, 1):
+        table.add_row(str(index), _cell(profile.get("name"), "Unknown"),
+                      _cell(profile.get("hardware_type")), _cell(profile.get("id")))
+    return table
+
+
+def _choose_profile(profiles, selector):
+    """The profile named by --profile, the only one offered, or the developer's choice."""
+    if selector:
+        wanted = selector.strip().lower()
+        matches = [profile for profile in profiles
+                   if profile["id"].lower() == wanted
+                   or str(profile.get("name") or "").strip().lower() == wanted]
+        if not matches:
+            raise CloudExError("No profile offered to you is called {}. Offered: {}.".format(
+                selector, ", ".join(str(profile.get("name") or profile["id"])
+                                    for profile in profiles)))
+        if len(matches) > 1:
+            raise CloudExError("Several profiles offered to you are called {}; pass its ID "
+                               "with --profile instead.".format(selector))
+        return matches[0]
+    if len(profiles) == 1:
+        return profiles[0]
+    console.print(_profile_table(profiles))
+    if not _interactive_session_selection_available():
+        raise CloudExError(CHOOSE_PROFILE_WITHOUT_TERMINAL)
+    return profiles[click.prompt("Choose a profile", type=click.IntRange(1, len(profiles))) - 1]
+
+
+def _choose_days(days, max_days):
+    """--days, checked against the account's maximum; otherwise asked, or the default."""
+    if isinstance(max_days, bool) or not isinstance(max_days, int) or max_days < 1:
+        # Arthas did not say; it decides, and words any refusal itself.
+        return days if days is not None else DEFAULT_PERIOD_DAYS
+    if days is not None:
+        if days > max_days:
+            raise CloudExError("You asked for {} days; your account allows at most {}. Ask for "
+                               "{} days or fewer.".format(days, max_days, max_days))
+        return days
+    default = min(DEFAULT_PERIOD_DAYS, max_days)
+    if not _interactive_session_selection_available():
+        return default
+    return click.prompt("Days (1-{})".format(max_days), type=click.IntRange(1, max_days),
+                        default=default)
+
+
+def _request_arthas_devkit(selector, days, environment):
+    api = _arthas_api()
+    # Sign-in prints a URL and waits for a browser, so it comes before anything else.
+    api.authenticate()
+    allowance = api.allowance()
+    profiles = _offered_profiles(allowance)
+    _refuse_unrequestable(allowance, profiles)
+    profile = _choose_profile(profiles, selector)
+    days = _choose_days(days, allowance.get("max_days"))
+    created = api.request_devkit(profile["id"], days)
+    _report_request(created, profile, days, environment)
+
+
+def _report_request(created, profile, days, environment):
+    """Say what Arthas says the request now is, and nothing it does not.
+
+    A request that was sent is not a DevKit that is ready: only a `ready` state
+    from Arthas says that, and only then is connecting suggested.
+    """
+    suffix = _environment_suffix(environment)
+    name = created.get("profile_name") or profile.get("name") or profile["id"]
+    state = created.get("state")
+    summary = "{} for {} day{} (request {})".format(
+        name, days, "" if days == 1 else "s", _short(created.get("id")))
+    if state in CONNECTABLE_STATES:
+        console.print("[bold green]✓[/bold green] DevKit ready: " + escape(summary))
+        console.print("Connect to it with sima-cli cloudex connect{}.".format(suffix),
+                      markup=False, soft_wrap=True)
+        return
+    if state == WAITING_STATE:
+        console.print("[bold green]✓[/bold green] Request sent: " + escape(summary))
+        console.print(
+            "It is waiting for an operator to approve it; you will be emailed when the DevKit is "
+            "ready. Follow it with sima-cli cloudex devices{0}, then connect with sima-cli "
+            "cloudex connect{0}.".format(suffix), markup=False, soft_wrap=True)
+        return
+    console.print("Request sent: {}. Arthas reads it as {}; check sima-cli cloudex devices{}.".format(
+        summary, _request_state_text(created), suffix), markup=False, soft_wrap=True)
+
+
 def _choose_allocations_to_release(api):
     inventory = api.call("GET", "/devkits")
     allocations = inventory.get("allocations", [])
@@ -1566,9 +1813,10 @@ def _choose_allocations_to_release(api):
     return [allocation["session_id"] for allocation in allocations if allocation["session_id"] in selected]
 
 
-def _release_allocation(allocation_id, store, get_api):
+def _disconnect_allocation_sessions(allocation_id, store):
+    """Stop every local tunnel to one allocation; the failures, and whether one still runs."""
     failures = []
-    local_cleanup_blocked = False
+    blocked = False
     for session in store.list():
         if session.get("allocation_id") == allocation_id:
             try:
@@ -1579,7 +1827,12 @@ def _release_allocation(allocation_id, store, get_api):
                     disconnect_session(session, store, progress, authorize=False)
             except CloudExError as exc:
                 failures.append("Tunnel cleanup failed: {}. Local retry state retained; retry sima-cli cloudex disconnect.".format(exc))
-                local_cleanup_blocked |= disconnect_requires_admin(session)
+                blocked |= disconnect_requires_admin(session)
+    return failures, blocked
+
+
+def _release_allocation(allocation_id, store, get_api):
+    failures, local_cleanup_blocked = _disconnect_allocation_sessions(allocation_id, store)
     if local_cleanup_blocked:
         failures.append("Lease release skipped because its local CloudEx tunnel is still running.")
         return failures
@@ -1592,15 +1845,150 @@ def _release_allocation(allocation_id, store, get_api):
     return failures
 
 
-@cloudex_group.command("release", hidden=True)
-@click.argument("allocation_id", required=False)
-@click.option("--environment", type=click.Choice(["production", "staging"]), default="production", show_default=True, help="Vulcan environment (requires -i).")
-@_vulcan_only
-def release_command(allocation_id, environment):
-    """Disconnect local CloudEx sessions and release their NeatOps allocations.
+@cloudex_group.command("release")
+@click.argument("request_id", metavar="[ID]", required=False)
+@_environment_option
+def release_command(request_id, environment):
+    """Give back a DevKit or withdraw a request; with -i, release NeatOps allocations.
 
-    Omit ALLOCATION_ID in an interactive terminal to select allocations.
+    ID is a request ID, or a unique prefix of one, from sima-cli cloudex
+    devices; with -i it is an allocation ID. Omit it in an interactive terminal
+    to choose. Local CloudEx tunnels to the DevKit are disconnected first.
     """
+    environment = _select_environment(environment)
+    if not _internal_cloudex():
+        try:
+            _release_arthas(request_id, environment)
+        except CloudExError as exc:
+            raise click.ClickException(str(exc)) from exc
+        return
+    _release_vulcan(request_id, environment)
+
+
+def _match_request(rows, selector, complete):
+    """The request an ID or a unique prefix of one names among the developer's own."""
+    wanted = selector.strip().lower()
+    matches = [row for row in rows
+               if isinstance(row.get("id"), str) and row["id"].lower().startswith(wanted)]
+    exact = [row for row in matches if row["id"].lower() == wanted]
+    if exact:
+        return exact[0]
+    if len(matches) > 1:
+        raise CloudExError("Request prefix '{}' is ambiguous; use more of its ID.".format(selector))
+    if matches:
+        return matches[0]
+    if not complete and re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", wanted):
+        # Older than the listing reached: Arthas decides whether it is theirs.
+        return {"id": wanted}
+    raise CloudExError("No DevKit request of yours matches '{}'; see sima-cli cloudex "
+                       "devices.".format(selector))
+
+
+def _request_choice_label(row):
+    return "{} · {} · {} · request {}".format(
+        row.get("profile_name") or "Unknown", _request_state_text(row),
+        _expiry_text(_instant(row.get("ends_at"))).replace("\n", " · ") if row.get("ends_at")
+        else "waiting", _short(row.get("id")))
+
+
+def _choose_requests_to_release(rows):
+    choices = [{"name": _request_choice_label(row), "value": row["id"]} for row in rows]
+    selected = _select_checkboxes(
+        choices,
+        message="Select DevKits to give back:",
+        instruction="Space to select, Enter to give back the selected DevKits",
+        mandatory=False,
+    )
+    return [row for row in rows if row["id"] in selected]
+
+
+def _local_allocation(api, row):
+    """The allocation a granted DevKit's key names, which local tunnels are recorded under.
+
+    Read from the key rather than the request: the two identifiers differ, and
+    a tunnel connected with --key-file is found the same way as one connected
+    from the listing. None where the request has no key and so no tunnel -- one
+    never granted, or a grant that can no longer be connected to. A request the
+    listing did not reach has no state yet, so it is read before deciding.
+
+    Raises CloudExError where a key should be there and could not be read: that
+    is not knowing which tunnel is this DevKit's, which is not the same as there
+    being none, and the caller must not release on it.
+    """
+    state = row.get("state")
+    if state is not None and state not in CONNECTABLE_STATES:
+        return None
+    current = api.devkit(row["id"])
+    if current.get("state") not in CONNECTABLE_STATES:
+        return None
+    key = current.get("key")
+    if not isinstance(key, str) or not key:
+        raise CloudExError("Arthas served no connection key for it")
+    return decode_key(key)["allocation_id"]
+
+
+def _release_arthas_request(api, row, store):
+    try:
+        allocation_id = _local_allocation(api, row)
+    except CloudExError as exc:
+        if store.list():
+            # Fail closed, as the Vulcan release does: giving the board back
+            # while a tunnel to it may still run leaves a forwarder pointed at
+            # hardware that is no longer the developer's.
+            return ["Release skipped: could not tell which local CloudEx tunnel is this DevKit's "
+                    "({}). Retry, or disconnect it first with sima-cli cloudex disconnect.".format(exc)]
+        allocation_id = None  # No tunnel is recorded at all, so none can be this one's.
+    failures = []
+    if allocation_id:
+        failures, blocked = _disconnect_allocation_sessions(allocation_id, store)
+        if blocked:
+            failures.append("Release skipped because its local CloudEx tunnel is still running.")
+            return failures
+    try:
+        released = api.release(row["id"])
+    except CloudExError as exc:
+        failures.append("Release failed: {}".format(exc))
+        return failures
+    label = released.get("profile_name") or row.get("profile_name") or "DevKit"
+    console.print("{} (request {}): Arthas now reads it as {}.".format(
+        label, _short(released.get("id") or row["id"]), _request_state_text(released)),
+        markup=False, soft_wrap=True)
+    return failures
+
+
+def _release_arthas(selector, environment):
+    api = _arthas_api()
+    api.authenticate()
+    rows, complete = api.devkits()
+    if selector:
+        chosen = [_match_request(rows, selector, complete)]
+    else:
+        releasable = [row for row in rows if row.get("state") in RELEASABLE_STATES
+                      and isinstance(row.get("id"), str)]
+        if not releasable:
+            console.print("You have no DevKit or waiting request to give back.")
+            return
+        if not _interactive_session_selection_available():
+            raise click.UsageError("Provide a request ID when running without an interactive "
+                                   "terminal. Use sima-cli cloudex devices{} to find it.".format(
+                                       _environment_suffix(environment)))
+        chosen = _choose_requests_to_release(releasable)
+        if not chosen:
+            console.print("[dim]No DevKits selected.[/dim]")
+            return
+    store = _store()
+    failures = []
+    batch = len(chosen) > 1
+    for row in chosen:
+        errors = _release_arthas_request(api, row, store)
+        failures.extend("{}: {}".format(_short(row["id"]), error) if batch else error
+                        for error in errors)
+    if failures:
+        raise CloudExError("; ".join(failures))
+
+
+def _release_vulcan(allocation_id, environment):
+    """Disconnect local CloudEx sessions and release their NeatOps allocations."""
     try:
         api = None
         if allocation_id is None:

@@ -1,10 +1,12 @@
-"""Arthas developer API: the DevKits already granted to the signed-in developer.
+"""Arthas developer API: the signed-in developer's own DevKit requests and grants.
 
 On Arthas a developer does not pick a board and cannot bring one into being.
-They ask the Developer Portal for a profile and a number of days, an operator
-approves and names the board, and from then on the grant is theirs for its
-term. So this module only ever *reads* what they already hold -- there is no
-"request a device" here, which is NeatOps' vocabulary and would be wrong.
+They ask for a profile and a number of days -- in the Developer Portal or with
+sima-cli cloudex request -- an operator approves and names the board, and from
+then on the grant is theirs for its term, until it ends or they give it back.
+So a request here is a request for a *profile*, never for a board: choosing a
+board is NeatOps' vocabulary and would be wrong. Sending one says nothing about
+when a DevKit will be ready; only the state Arthas reports says that.
 
 **Nothing in this module writes to disk.** The Developer Portal sign-in owns
 the only credential file this process keeps, and it is the one ``cloudex
@@ -47,6 +49,14 @@ MAX_PAGES = 20
 # it. Separated because the two call for opposite things from the developer:
 # wait, or stop waiting and go and have the audience enabled.
 TRANSIENT_TOKEN_STATUSES = frozenset((429, 500, 502, 503, 504))
+# The refusals Arthas words for the developer itself: a request the account may
+# not make (quota, access, period, profile) and a service that cannot act right
+# now. Its error envelope carries a stable code and a message written for this
+# reader, which is shown as it stands rather than paraphrased into ours.
+WORDED_REFUSAL_STATUSES = frozenset((409, 422, 503))
+# Every state a developer can still give back: a request still waiting is
+# withdrawn, a grant is released.
+RELEASABLE_STATES = (WAITING_STATE,) + CONNECTABLE_STATES
 # Enough to cover a connection attempt without re-asking Auth0 mid-command,
 # and short enough that a long-lived process does not hold a stale token.
 TOKEN_SAFETY_MARGIN_SECONDS = 60
@@ -123,7 +133,7 @@ def _published_audience(api_url, sign_in_domain, on_warning=None):
             and domain.rstrip("/") != sign_in_domain.rstrip("/")):
         on_warning(
             "The DevKit service at {} accepts sign-ins from {}, but this sima-cli signs in to "
-            "{}. If it refuses you, check USE_STAGING_DEV_PORTAL.".format(
+            "{}. If it refuses you, check --environment and USE_STAGING_DEV_PORTAL.".format(
                 api_url, domain, sign_in_domain))
     return audience
 
@@ -206,8 +216,22 @@ def _rewrite_portal_tokens(tokens):
             os.unlink(temporary)
 
 
+def _refusal_message(payload):
+    """Arthas's own words for a refusal, out of its error envelope, or None.
+
+    Only the envelope's message is read, never the rest of a body: an error
+    envelope holds a code and a sentence and nothing else, so this is the one
+    piece of a failed response safe to print.
+    """
+    error = payload.get("error") if isinstance(payload, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    if isinstance(message, str) and message.strip():
+        return message.strip()
+    return None
+
+
 class Arthas:
-    """Read-only client for the developer's own DevKit grants.
+    """Client for the developer's own DevKit requests and grants.
 
     The token lives in this instance and nowhere else, so one command's sign-in
     is not inherited by the next invocation of sima-cli -- the Developer Portal
@@ -391,14 +415,17 @@ class Arthas:
         except LoginRequired:
             return self._authenticate()
 
-    def call(self, method, path, params=None):
+    def call(self, method, path, params=None, body=None):
         config = self.configuration()
         token = self.authenticate()
+        options = {"params": params}
+        if body is not None:
+            options["json"] = body
 
         def request(access_token):
             return _json_request(method, config["api_url"] + API_PATH + path,
                                  headers={"Authorization": "Bearer " + access_token},
-                                 params=params)
+                                 **options)
 
         status, payload = request(token)
         # A 401 is the authorizer refusing the token and has no side effects, so
@@ -414,6 +441,8 @@ class Arthas:
                                "check your account in the SiMa Developer Portal")
         if status == 404:
             raise CloudExError("That DevKit is not one of yours, or no longer exists")
+        if status in WORDED_REFUSAL_STATUSES and _refusal_message(payload):
+            raise CloudExError(_refusal_message(payload))
         if not 200 <= status < 300:
             # Do not print backend response bodies, which could carry a key.
             raise CloudExError(
@@ -452,9 +481,13 @@ class Arthas:
         waiting = sum(1 for row in rows if row.get("state") == WAITING_STATE)
         return ready, waiting, complete
 
+    def devkit(self, request_id):
+        """One request as it stands now, with its key only while its grant may be used."""
+        return self.call("GET", "/devkit-requests/" + str(request_id))
+
     def key(self, request_id):
         """The CloudEx key for one grant, served only while that grant may be used."""
-        payload = self.call("GET", "/devkit-requests/" + str(request_id))
+        payload = self.devkit(request_id)
         key = payload.get("key")
         if not isinstance(key, str) or not key:
             state = payload.get("state")
@@ -465,3 +498,27 @@ class Arthas:
                 "or request one in the SiMa Developer Portal".format(state)
             )
         return key
+
+    def allowance(self):
+        """What the developer may ask for now: profiles offered, limits and the count held."""
+        return self.call("GET", "/device-allowance")
+
+    def request_devkit(self, profile_id, days):
+        """Ask for a DevKit of one profile for a number of days; the request as it now stands.
+
+        A 401 is retried after sign-in like any other call: it is the
+        authorizer refusing the token before the request is made. Arthas answers `requested` where it waits for an operator and
+        `ready` where a board was granted at once -- and nothing else here may
+        decide which of the two it is.
+        """
+        return self.call("POST", "/devkit-requests",
+                         body={"environment_profile_id": str(profile_id), "period_days": days})
+
+    def release(self, request_id):
+        """Withdraw a waiting request, or give back a granted DevKit; the request as it stands.
+
+        The body is required and empty: Arthas refuses a bodyless POST, the one
+        shape a cross-site form can send. Releasing what has already ended is not
+        an error there, it returns the request as it is.
+        """
+        return self.call("POST", "/devkit-requests/{}/release".format(request_id), body={})

@@ -1187,3 +1187,391 @@ def test_a_logout_mid_flight_is_not_retried_around(api, monkeypatch, portal_toke
         api.access_token()
     assert attempts == [REFRESH]
     assert not portal_tokens.exists()
+
+
+# Asking for, listing and giving back a DevKit (#491) -----------------------
+
+PROFILE_ID = "0b8c7a40-1111-4222-8333-944444444444"
+OTHER_PROFILE_ID = "0b8c7a40-5555-4666-8777-988888888888"
+
+
+def _allowance(**extra):
+    allowance = {"entitled": True, "device_access": True, "max_at_once": 2, "max_days": 7,
+                 "permitted_profile_ids": [PROFILE_ID],
+                 "permitted_profiles": [{"id": PROFILE_ID, "name": "Standard",
+                                         "hardware_type": "16 GB"}],
+                 "counted": 0}
+    allowance.update(extra)
+    return allowance
+
+
+def test_a_request_posts_the_profile_and_period_as_arthas_takes_them(api, exchanged):
+    request = exchanged((201, _grant(state="requested")))
+
+    created = api.request_devkit(PROFILE_ID, 5)
+
+    assert created["state"] == "requested"
+    assert request.call_args.args == ("POST", API_URL + "/v1/developer/devkit-requests")
+    assert request.call_args.kwargs["json"] == {"environment_profile_id": PROFILE_ID,
+                                                "period_days": 5}
+
+
+def test_a_release_posts_an_empty_body_which_arthas_requires(api, exchanged):
+    request = exchanged((200, _grant(state="ended", end_reason="released_by_you")))
+
+    api.release(GRANT)
+
+    assert request.call_args.args == (
+        "POST", API_URL + "/v1/developer/devkit-requests/{}/release".format(GRANT))
+    assert request.call_args.kwargs["json"] == {}
+
+
+def test_a_read_sends_no_body(api, exchanged):
+    request = exchanged((200, _allowance()))
+
+    api.allowance()
+
+    assert request.call_args.args == ("GET", API_URL + "/v1/developer/device-allowance")
+    assert "json" not in request.call_args.kwargs
+
+
+@pytest.mark.parametrize("status,code,message", [
+    (409, "device_quota_reached", "You already have 2 of the 2 DevKits your account allows at "
+                                  "once, counting requests still waiting. Release one before "
+                                  "asking for another."),
+    (409, "device_access_not_granted", "Your account doesn't include DevKit access, so this "
+                                       "request can't be sent."),
+    (409, "entitlement_profile_not_permitted", "Your account doesn't include that profile."),
+    (422, "validation_failed", "A DevKit period is between 1 and 7 days."),
+    (503, "sdk_command_not_published", "This DevKit can't be released right now."),
+])
+def test_a_refusal_is_shown_in_arthas_own_words(api, exchanged, status, code, message):
+    exchanged((status, {"error": {"code": code, "message": message}}))
+
+    with pytest.raises(CloudExError) as failure:
+        api.request_devkit(PROFILE_ID, 3)
+
+    assert str(failure.value) == message
+
+
+def test_a_refusal_without_an_envelope_stays_generic(api, exchanged):
+    exchanged((409, {"detail": "something else", "key": KEY}))
+
+    with pytest.raises(CloudExError) as failure:
+        api.request_devkit(PROFILE_ID, 3)
+
+    assert "HTTP 409" in str(failure.value)
+    assert KEY not in str(failure.value)
+
+
+@pytest.fixture
+def leasing(portal, monkeypatch):
+    """The command surface over a signed-in client that offers one profile."""
+    monkeypatch.setenv("COLUMNS", "200")
+    portal.allowance.return_value = _allowance()
+    portal.request_devkit.return_value = _grant(state="requested", period_days=3,
+                                                id=GRANT)
+    portal.devkits.return_value = ([], True)
+    monkeypatch.setattr(commands, "NeatOps",
+                        Mock(side_effect=AssertionError("An external command reached Vulcan")))
+    monkeypatch.setattr(commands, "_interactive_session_selection_available", lambda: False)
+    return portal
+
+
+def test_request_asks_arthas_for_the_only_profile_and_says_it_waits(leasing):
+    result = _invoke(["request"])
+
+    assert result.exit_code == 0, result.output
+    leasing.authenticate.assert_called_once_with()
+    leasing.request_devkit.assert_called_once_with(PROFILE_ID, 3)
+    assert "Request sent" in result.output
+    assert "waiting for an operator" in result.output
+    # Sent is not ready: nothing here may claim a DevKit before Arthas does.
+    assert "DevKit ready" not in result.output
+
+
+def test_request_against_staging_points_every_suggestion_at_staging(leasing, monkeypatch):
+    monkeypatch.delenv("USE_STAGING_DEV_PORTAL", raising=False)
+
+    result = _invoke(["request", "--environment", "staging", "--days", "2"])
+
+    assert result.exit_code == 0, result.output
+    assert os.environ["USE_STAGING_DEV_PORTAL"] == "true"
+    leasing.request_devkit.assert_called_once_with(PROFILE_ID, 2)
+    assert "sima-cli cloudex devices --environment staging" in result.output
+    assert "sima-cli cloudex connect --environment staging" in result.output
+
+
+def test_a_request_granted_at_once_suggests_connecting_and_does_not_connect(leasing, connect):
+    leasing.request_devkit.return_value = _grant(state="ready")
+
+    result = _invoke(["request"])
+
+    assert result.exit_code == 0, result.output
+    assert "DevKit ready" in result.output
+    assert "sima-cli cloudex connect" in result.output
+    connect.assert_not_called()
+
+
+def test_request_chooses_a_named_profile_case_blind(leasing):
+    leasing.allowance.return_value = _allowance(permitted_profiles=[
+        {"id": PROFILE_ID, "name": "Standard", "hardware_type": "16 GB"},
+        {"id": OTHER_PROFILE_ID, "name": "Large", "hardware_type": "32 GB"},
+    ])
+
+    result = _invoke(["request", "--profile", "large", "--days", "1"])
+
+    assert result.exit_code == 0, result.output
+    leasing.request_devkit.assert_called_once_with(OTHER_PROFILE_ID, 1)
+
+
+def test_request_prompts_for_a_profile_and_days_in_a_terminal(leasing, monkeypatch):
+    leasing.allowance.return_value = _allowance(max_days=4, permitted_profiles=[
+        {"id": PROFILE_ID, "name": "Standard", "hardware_type": "16 GB"},
+        {"id": OTHER_PROFILE_ID, "name": "Large", "hardware_type": "32 GB"},
+    ])
+    monkeypatch.setattr(commands, "_interactive_session_selection_available", lambda: True)
+
+    result = _invoke(["request"], input="2\n4\n")
+
+    assert result.exit_code == 0, result.output
+    assert "Large" in result.output and "Standard" in result.output
+    leasing.request_devkit.assert_called_once_with(OTHER_PROFILE_ID, 4)
+
+
+def test_request_without_a_terminal_and_several_profiles_asks_for_profile(leasing):
+    leasing.allowance.return_value = _allowance(permitted_profiles=[
+        {"id": PROFILE_ID, "name": "Standard", "hardware_type": "16 GB"},
+        {"id": OTHER_PROFILE_ID, "name": "Large", "hardware_type": "32 GB"},
+    ])
+
+    result = _invoke(["request"])
+
+    assert result.exit_code != 0
+    assert "--profile" in result.output
+    leasing.request_devkit.assert_not_called()
+
+
+@pytest.mark.parametrize("allowance,arguments,words", [
+    (_allowance(entitled=False, device_access=False, permitted_profiles=[], max_days=0,
+                max_at_once=0), [], "can't request a DevKit yet"),
+    (_allowance(device_access=False), [], "doesn't include DevKit access"),
+    (_allowance(permitted_profiles=[]), [], "No DevKit profile is offered"),
+    (_allowance(counted=2), [], "You already have 2 of the 2 DevKits"),
+    (_allowance(max_days=3), ["--days", "5"], "allows at most 3"),
+    (_allowance(), ["--profile", "Huge"], "No profile offered to you is called Huge"),
+])
+def test_request_refuses_in_words_before_asking_arthas(leasing, allowance, arguments, words):
+    leasing.allowance.return_value = allowance
+
+    result = _invoke(["request"] + arguments)
+
+    assert result.exit_code != 0
+    assert words in result.output
+    leasing.request_devkit.assert_not_called()
+
+
+def test_request_shows_arthas_refusal_as_it_stands(leasing):
+    leasing.request_devkit.side_effect = CloudExError("Arthas's own sentence.")
+
+    result = _invoke(["request"])
+
+    assert result.exit_code != 0
+    assert "Arthas's own sentence." in result.output
+
+
+def test_request_refuses_vulcan_options_without_internal_and_arthas_options_with_it(leasing):
+    external = _invoke(["request", "--device", "x"])
+    internal = _invoke(["request", "--profile", "Standard"], internal=True)
+
+    assert external.exit_code != 0 and "require -i" in external.output
+    assert internal.exit_code != 0 and "cannot be used with -i" in internal.output
+    leasing.request_devkit.assert_not_called()
+
+
+def test_devices_lists_waiting_granted_and_ended_requests(leasing):
+    leasing.devkits.return_value = ([
+        _grant(state="requested", id="aaaaaaaa-0000-0000-0000-000000000000"),
+        _grant(state="ready", id="bbbbbbbb-0000-0000-0000-000000000000",
+               approved_period_days=5),
+        _grant(state="ended", end_reason="released_by_you",
+               id="cccccccc-0000-0000-0000-000000000000"),
+        _grant(state="declined", decline_note="No [boards] this week",
+               id="dddddddd-0000-0000-0000-000000000000"),
+    ], True)
+
+    result = _invoke(["devices"])
+
+    assert result.exit_code == 0, result.output
+    for prefix in ("aaaaaaaa", "bbbbbbbb", "cccccccc", "dddddddd"):
+        assert prefix in result.output
+    assert "requested" in result.output
+    assert "released by you" in result.output
+    assert "No [boards] this week" in result.output
+    assert "sima-cli cloudex connect" in result.output
+
+
+def test_devices_says_plainly_when_nothing_was_asked(leasing):
+    result = _invoke(["devices"])
+
+    assert result.exit_code == 0, result.output
+    assert "You have not asked for a DevKit yet" in result.output
+
+
+def test_release_by_prefix_disconnects_the_local_tunnel_first(leasing, monkeypatch):
+    leasing.devkits.return_value = ([_grant(state="connected")], True)
+    leasing.release.return_value = _grant(state="ended", end_reason="released_by_you")
+    order = []
+    monkeypatch.setattr(commands, "decode_key", Mock(return_value=PROFILE))
+    store = Mock()
+    store.list.return_value = [{"session_id": "s" * 32, "allocation_id": "a" * 32},
+                               {"session_id": "t" * 32, "allocation_id": "b" * 32}]
+    monkeypatch.setattr(commands, "_store", Mock(return_value=store))
+    monkeypatch.setattr(commands, "_authorize_tunnel_cleanup", Mock())
+    monkeypatch.setattr(commands, "disconnect_session",
+                        Mock(side_effect=lambda session, *_a, **_k: order.append(session["session_id"])))
+    leasing.release.side_effect = lambda request_id: order.append(request_id) or _grant(
+        state="ended", end_reason="released_by_you")
+
+    leasing.devkit.return_value = _grant(state="connected", key=KEY)
+
+    result = _invoke(["release", GRANT[:8]])
+
+    assert result.exit_code == 0, result.output
+    leasing.devkit.assert_called_once_with(GRANT)
+    assert order == ["s" * 32, GRANT]
+    assert "ended (released by you)" in result.output
+
+
+def test_release_withdraws_a_waiting_request_without_reading_a_key(leasing, monkeypatch):
+    leasing.devkits.return_value = ([_grant(state="requested")], True)
+    leasing.release.return_value = _grant(state="ended", end_reason="withdrawn")
+    monkeypatch.setattr(commands, "_store", Mock(return_value=Mock(list=Mock(return_value=[]))))
+
+    result = _invoke(["release", GRANT])
+
+    assert result.exit_code == 0, result.output
+    leasing.devkit.assert_not_called()
+    leasing.release.assert_called_once_with(GRANT)
+    assert "ended (withdrawn)" in result.output
+
+
+def test_release_keeps_the_devkit_while_its_tunnel_cannot_be_stopped(leasing, monkeypatch):
+    leasing.devkits.return_value = ([_grant(state="connected")], True)
+    leasing.devkit.return_value = _grant(state="connected", key=KEY)
+    monkeypatch.setattr(commands, "decode_key", Mock(return_value=PROFILE))
+    store = Mock()
+    store.list.return_value = [{"session_id": "s" * 32, "allocation_id": "a" * 32}]
+    monkeypatch.setattr(commands, "_store", Mock(return_value=store))
+    monkeypatch.setattr(commands, "_authorize_tunnel_cleanup", Mock())
+    monkeypatch.setattr(commands, "disconnect_session", Mock(side_effect=CloudExError("sudo")))
+    monkeypatch.setattr(commands, "disconnect_requires_admin", Mock(return_value=True))
+
+    result = _invoke(["release", GRANT])
+
+    assert result.exit_code != 0
+    assert "still running" in result.output
+    leasing.release.assert_not_called()
+
+
+def test_release_refuses_an_unknown_or_ambiguous_prefix(leasing):
+    leasing.devkits.return_value = ([_grant(), _grant(GRANT[:8] + "-ffff-ffff-ffff-ffffffffffff")], True)
+
+    unknown = _invoke(["release", "deadbeef"])
+    ambiguous = _invoke(["release", GRANT[:8]])
+
+    assert unknown.exit_code != 0 and "No DevKit request of yours matches" in unknown.output
+    assert ambiguous.exit_code != 0 and "ambiguous" in ambiguous.output
+    leasing.release.assert_not_called()
+
+
+def test_release_without_an_id_or_a_terminal_asks_for_one(leasing):
+    leasing.devkits.return_value = ([_grant()], True)
+
+    result = _invoke(["release"])
+
+    assert result.exit_code != 0
+    assert "Provide a request ID" in result.output
+    leasing.release.assert_not_called()
+
+
+def test_release_offers_only_what_can_still_be_given_back(leasing, monkeypatch):
+    leasing.devkits.return_value = ([
+        _grant(state="ended", end_reason="term", id="cccccccc-0000-0000-0000-000000000000"),
+        _grant(state="requested"),
+    ], True)
+    leasing.release.return_value = _grant(state="ended", end_reason="withdrawn")
+    monkeypatch.setattr(commands, "_interactive_session_selection_available", lambda: True)
+    monkeypatch.setattr(commands, "_store", Mock(return_value=Mock(list=Mock(return_value=[]))))
+    offered = []
+
+    def choose(choices, **_kwargs):
+        offered.extend(choice["value"] for choice in choices)
+        return set(offered)
+
+    monkeypatch.setattr(commands, "_select_checkboxes", choose)
+
+    result = _invoke(["release"])
+
+    assert result.exit_code == 0, result.output
+    assert offered == [GRANT]
+    leasing.release.assert_called_once_with(GRANT)
+
+
+@pytest.mark.parametrize("answer", [
+    CloudExError("Arthas request failed (HTTP 503)"),
+    _grant(state="connected"),  # granted, yet served without its key
+])
+def test_release_is_skipped_when_the_devkits_tunnel_cannot_be_identified(leasing, monkeypatch,
+                                                                         answer):
+    """Not knowing which tunnel is the DevKit's is not knowing there is none."""
+    leasing.devkits.return_value = ([_grant(state="connected")], True)
+    if isinstance(answer, Exception):
+        leasing.devkit.side_effect = answer
+    else:
+        leasing.devkit.return_value = answer
+    store = Mock()
+    store.list.return_value = [{"session_id": "s" * 32, "allocation_id": "a" * 32}]
+    monkeypatch.setattr(commands, "_store", Mock(return_value=store))
+    disconnect = Mock()
+    monkeypatch.setattr(commands, "disconnect_session", disconnect)
+
+    result = _invoke(["release", GRANT])
+
+    assert result.exit_code != 0
+    assert "Release skipped" in result.output
+    leasing.release.assert_not_called()
+    disconnect.assert_not_called()
+
+
+def test_release_goes_ahead_when_no_tunnel_is_recorded_at_all(leasing, monkeypatch):
+    leasing.devkits.return_value = ([_grant(state="connected")], True)
+    leasing.devkit.side_effect = CloudExError("Arthas request failed (HTTP 503)")
+    leasing.release.return_value = _grant(state="ended", end_reason="released_by_you")
+    monkeypatch.setattr(commands, "_store", Mock(return_value=Mock(list=Mock(return_value=[]))))
+
+    result = _invoke(["release", GRANT])
+
+    assert result.exit_code == 0, result.output
+    leasing.release.assert_called_once_with(GRANT)
+
+
+def test_release_of_a_request_beyond_the_listing_reads_it_before_deciding(leasing, monkeypatch):
+    """A full ID the capped listing did not reach has no state until it is read."""
+    leasing.devkits.return_value = ([_grant(OTHER_GRANT)], False)
+    leasing.devkit.return_value = _grant(state="connected", key=KEY)
+    leasing.release.return_value = _grant(state="ended", end_reason="released_by_you")
+    monkeypatch.setattr(commands, "decode_key", Mock(return_value=PROFILE))
+    store = Mock()
+    store.list.return_value = [{"session_id": "s" * 32, "allocation_id": "a" * 32}]
+    monkeypatch.setattr(commands, "_store", Mock(return_value=store))
+    monkeypatch.setattr(commands, "_authorize_tunnel_cleanup", Mock())
+    disconnect = Mock()
+    monkeypatch.setattr(commands, "disconnect_session", disconnect)
+
+    result = _invoke(["release", GRANT])
+
+    assert result.exit_code == 0, result.output
+    leasing.devkit.assert_called_once_with(GRANT)
+    assert disconnect.call_count == 1
+    leasing.release.assert_called_once_with(GRANT)

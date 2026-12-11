@@ -14,7 +14,7 @@ sima-cli cloudex login [OPTIONS]
 
 | Name | Description |
 | --- | --- |
-| `--environment` | Vulcan environment (requires -i). (default: production) |
+| `--environment` | Deployment to use: production (default) or staging. Selects the Developer Portal and Arthas, or Vulcan with -i. |
 
 ## Arguments
 
@@ -29,7 +29,8 @@ Usage: sima-cli cloudex login [OPTIONS]
 
 Options:
   --environment [production|staging]
-                                  Vulcan environment (requires -i).  [default:
-                                  production]
+                                  Deployment to use: production (default) or
+                                  staging. Selects the Developer Portal and
+                                  Arthas, or Vulcan with -i.
   --help                          Show this message and exit.
 ```

@@ -92,7 +92,7 @@ pip install sima-cli
 | --- | --- |
 | [`sima-cli appzoo`](commands/sima-cli-appzoo.md) | Access sample apps from the App Zoo. |
 | [`sima-cli bootimg`](commands/sima-cli-bootimg.md) | Prepare a bootable image for the SiMa DevKit. |
-| [`sima-cli cloudex`](commands/sima-cli-cloudex.md) | Connect to a DevKit allocated to you over an encrypted tunnel. |
+| [`sima-cli cloudex`](commands/sima-cli-cloudex.md) | Ask for a DevKit and connect to it over an encrypted tunnel. |
 | [`sima-cli device`](commands/sima-cli-device.md) | Discover nearby SiMa.ai devices on the local network. |
 | [`sima-cli download`](commands/sima-cli-download.md) | Download a file or a whole folder from a given URL. |
 | [`sima-cli install`](commands/sima-cli-install.md) | Install SiMa packages. |
@@ -145,11 +145,14 @@ pip install sima-cli
 - [`sima-cli appzoo get`](commands/sima-cli-appzoo-get.md)
 - [`sima-cli appzoo list`](commands/sima-cli-appzoo-list.md)
 - [`sima-cli cloudex connect`](commands/sima-cli-cloudex-connect.md)
+- [`sima-cli cloudex devices`](commands/sima-cli-cloudex-devices.md)
 - [`sima-cli cloudex disconnect`](commands/sima-cli-cloudex-disconnect.md)
 - [`sima-cli cloudex list`](commands/sima-cli-cloudex-list.md)
 - [`sima-cli cloudex login`](commands/sima-cli-cloudex-login.md)
 - [`sima-cli cloudex logout`](commands/sima-cli-cloudex-logout.md)
 - [`sima-cli cloudex power-cycle`](commands/sima-cli-cloudex-power-cycle.md)
+- [`sima-cli cloudex release`](commands/sima-cli-cloudex-release.md)
+- [`sima-cli cloudex request`](commands/sima-cli-cloudex-request.md)
 - [`sima-cli cloudex update`](commands/sima-cli-cloudex-update.md)
 - [`sima-cli device discover`](commands/sima-cli-device-discover.md)
 - [`sima-cli mla meminfo`](commands/sima-cli-mla-meminfo.md)

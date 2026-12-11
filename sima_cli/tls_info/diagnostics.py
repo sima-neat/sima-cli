@@ -8,6 +8,7 @@ reported when this Python can read it (``SSLSocket.group``, new in Python
 
 import os
 import platform
+import re
 import socket
 import ssl
 import sys
@@ -61,14 +62,15 @@ def _package_version(module_name):
     return getattr(module, "__version__", None)
 
 
-def _environment_values(names):
-    values = {}
-    for name in names:
-        for candidate in (name, name.lower()):
-            value = os.environ.get(candidate)
-            if value:
-                values[candidate] = value
-    return values
+def _environment_values(names, environ=None):
+    """The set variables among ``names``, in any case, each under the name it is actually set as.
+
+    Walking the environment rather than looking names up keeps Windows, whose
+    variable names are case-insensitive, from reporting one variable twice.
+    """
+    wanted = {name.upper() for name in names}
+    environ = os.environ if environ is None else environ
+    return {key: value for key, value in sorted(environ.items()) if value and key.upper() in wanted}
 
 
 def runtime_identity():
@@ -116,14 +118,24 @@ def _ca_bundle():
             or DEFAULT_CA_BUNDLE_PATH)
 
 
+# Classical (EC)DHE groups as OpenSSL and IANA name them; only these read as "classical".
+_CLASSICAL_GROUP = re.compile(r"(X25519|X448|SECP\d+R1|PRIME256V1|P\d{3}|FFDHE\d+|BRAINPOOLP\d+R1(TLS13)?)")
+
+
 def _post_quantum(group):
+    """Post-quantum status read from the group name alone; an unfamiliar name is not guessed at."""
     if not group:
         return UNKNOWN
     name = group.upper().replace("-", "").replace("_", "")
-    if "MLKEM" not in name:
+    if "MLKEM" in name:
+        # X25519MLKEM768, SecP256r1MLKEM768: a classical group combined with ML-KEM.
+        return "post-quantum only" if name.startswith("MLKEM") else "hybrid"
+    if "KYBER" in name:
+        # X25519Kyber768Draft00: the pre-standard draft that ML-KEM replaced.
+        return "hybrid (pre-standard Kyber)"
+    if _CLASSICAL_GROUP.fullmatch(name):
         return "classical"
-    # X25519MLKEM768, SecP256r1MLKEM768: a classical group combined with ML-KEM.
-    return "post-quantum only" if name.startswith("MLKEM") else "hybrid"
+    return "unrecognized group"
 
 
 def _certificate_summary(der):
@@ -169,6 +181,10 @@ def _classify(exc):
         if any(marker in reason for marker in ("PROTOCOL_VERSION", "UNSUPPORTED_PROTOCOL",
                                                "WRONG_VERSION_NUMBER", "NO_PROTOCOLS_AVAILABLE")):
             return "protocol_version", exc.reason or str(exc)
+        # The kind follows what the TLS library reports. A server that refuses
+        # every offered version may answer with a generic handshake_failure
+        # alert (OpenSSL 1.1.1 surfaces it that way), which cannot be told
+        # apart from other handshake failures, so it stays handshake_failed.
         return "handshake_failed", exc.reason or str(exc)
     if isinstance(exc, socket.timeout):
         return "timeout", "no answer within the timeout"

@@ -45,13 +45,29 @@ class TLSPolicyAdapter(HTTPAdapter):
     Each adapter owns one context. urllib3 loads the request's CA bundle into
     it, so an adapter must not be shared between sessions that verify against
     different bundles.
+
+    ``verify=False`` behaves as in plain requests: no certificate or hostname
+    checks, still at least TLS 1.2. Those requests get a second, unverified
+    context in pools of their own, so they never weaken the verified context
+    that other requests on the same adapter use.
     """
 
     def init_poolmanager(self, *args, **kwargs):
         # HTTPAdapter.__init__ and __setstate__ both come through here.
         self._tls_context = client_context()
+        self._unverified_context = client_context()
+        self._unverified_context.check_hostname = False
+        self._unverified_context.verify_mode = ssl.CERT_NONE
         kwargs.setdefault("ssl_context", self._tls_context)
         super().init_poolmanager(*args, **kwargs)
+
+    def build_connection_pool_key_attributes(self, request, verify, cert=None):
+        # urllib3 refuses to switch a context with check_hostname on to
+        # CERT_NONE, and switching the shared one would unverify every pool.
+        host_params, pool_kwargs = super().build_connection_pool_key_attributes(request, verify, cert)
+        if verify is False:
+            pool_kwargs["ssl_context"] = self._unverified_context
+        return host_params, pool_kwargs
 
     def cert_verify(self, conn, url, verify, cert):
         # requests 2.32.0-2.32.4 load no CA bundle for verify=True, relying on

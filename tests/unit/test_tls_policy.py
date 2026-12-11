@@ -205,6 +205,31 @@ def test_policy_session_still_verifies_the_hostname(tls_server, pki):
         session.get("https://127.0.0.1:{}/".format(port), verify=str(pki / "ca.pem"), timeout=5)
 
 
+def test_verify_false_skips_checks_like_plain_requests(tls_server):
+    port = tls_server(*TLS12)
+    url = "https://127.0.0.1:{}/".format(port)  # untrusted CA and a hostname mismatch
+    assert tls.request("GET", url, verify=False, timeout=5).text == "hello"
+
+
+def test_verify_false_does_not_unverify_other_requests_on_the_session(tls_server):
+    port = tls_server(*TLS12)
+    url = "https://localhost:{}/".format(port)
+    with tls.new_session() as session:
+        assert session.get(url, verify=False, timeout=5).text == "hello"
+        with pytest.raises(requests.exceptions.SSLError):
+            session.get(url, timeout=5)
+        assert session.get(url, verify=False, timeout=5).text == "hello"
+
+
+def test_verify_false_still_refuses_tls_1_1(tls_server):
+    try:
+        port = tls_server(ssl.TLSVersion.TLSv1_1, ssl.TLSVersion.TLSv1_1, ciphers="DEFAULT:@SECLEVEL=0")
+    except ssl.SSLError:
+        pytest.skip("this TLS library cannot serve TLS 1.1")
+    with pytest.raises(requests.exceptions.SSLError):
+        tls.request("GET", "https://localhost:{}/".format(port), verify=False, timeout=5)
+
+
 def test_policy_session_verifies_against_the_default_bundle_without_verify(tls_server, pki, monkeypatch):
     # requests 2.32.0-2.32.4 load no bundle for verify=True into an adapter's own context.
     for name in ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
@@ -346,7 +371,9 @@ class _no_group:
 
 @pytest.mark.parametrize("group,expected", [
     ("X25519MLKEM768", "hybrid"), ("SecP256r1MLKEM768", "hybrid"), ("MLKEM768", "post-quantum only"),
-    ("x25519", "classical"), (None, "unknown"),
+    ("X25519Kyber768Draft00", "hybrid (pre-standard Kyber)"),
+    ("x25519", "classical"), ("secp384r1", "classical"), ("prime256v1", "classical"), ("ffdhe2048", "classical"),
+    ("brainpoolP256r1tls13", "classical"), ("SomeFutureGroup", "unrecognized group"), (None, "unknown"),
 ])
 def test_post_quantum_status_comes_from_the_group_name_only(group, expected):
     assert diagnostics._post_quantum(group) == expected
@@ -463,6 +490,29 @@ def test_runtime_identity_reports_libraries_policy_and_redacted_proxies(monkeypa
     assert identity["trust"]["overrides"]["REQUESTS_CA_BUNDLE"] == "/etc/ssl/corp.pem"
     assert "SSL_CERT_FILE" not in identity["trust"]["overrides"]
     assert "secret" not in json.dumps(identity)
+
+
+class _WindowsEnviron(dict):
+    """Like os.environ on Windows: names stored upper-case, looked up case-insensitively."""
+
+    def __init__(self, values):
+        super().__init__({key.upper(): value for key, value in values.items()})
+
+    def get(self, key, default=None):
+        return super().get(key.upper(), default)
+
+
+def test_environment_values_reports_a_windows_variable_once():
+    environ = _WindowsEnviron({"REQUESTS_CA_BUNDLE": "C:\\corp.pem", "HTTPS_PROXY": "http://proxy:3128"})
+    assert diagnostics._environment_values(diagnostics.CA_BUNDLE_VARIABLES, environ) == {
+        "REQUESTS_CA_BUNDLE": "C:\\corp.pem"}
+    assert list(diagnostics._environment_values(diagnostics.PROXY_VARIABLES, environ)) == ["HTTPS_PROXY"]
+
+
+def test_environment_values_reports_both_spellings_where_both_are_set():
+    environ = {"https_proxy": "http://a:1", "HTTPS_PROXY": "http://b:2", "PATH": "/bin"}
+    assert diagnostics._environment_values(diagnostics.PROXY_VARIABLES, environ) == {
+        "HTTPS_PROXY": "http://b:2", "https_proxy": "http://a:1"}
 
 
 def test_tls_info_json_and_exit_status(tls_server, pki, monkeypatch):

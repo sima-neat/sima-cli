@@ -23,6 +23,8 @@ from sima_cli.update.staging import SPACE_MARGIN, expand_tmpfs, check_tmpfs_memo
 from sima_cli.update.rootfs import ROOT_DEVICE_SCRIPT
 from sima_cli.update.swu_certificate import load_certificate, certificate_source
 
+ELXR_3_CONVERSION_DOC_URL = "https://developer.sima.ai/hardware/reference/tech-notes/convert-2-1-3-to-3-0-0"
+
 
 BOARD_CA = '/etc/swupdate/swupdate.crt'
 
@@ -769,7 +771,7 @@ def handle_update(requested, ip=None, passwd='edgeai', internal=False, auto_conf
             raise click.ClickException(
                 f'This DevKit is running eLxr {version.strip()}; this firmware version does not support '
                 'the SWUpdate command. SWUpdate requires eLxr 3.0+ with the A/B layout. '
-                'Use recovery/provisioning to install eLxr 3.0+ first.'
+                f'To convert it to eLxr 3.0, follow {ELXR_3_CONVERSION_DOC_URL}'
             )
         if reboot or signing_cert is not None:
             raise click.ClickException('--reboot and --signing-cert require the eLxr 3.0+ SWUpdate flow.')

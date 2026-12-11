@@ -248,7 +248,11 @@ add_elxr_sdk_env_source() {
     fi
 }
 
-if [[ "$(basename "${SHELL:-}")" == "zsh" ]]; then
+if $is_palette_sdk || $is_elxr; then
+    RC_FILE="$HOME/.bash_profile"
+elif $is_devkit; then
+    RC_FILE="$HOME/.bashrc"
+elif [[ "$(basename "${SHELL:-}")" == "zsh" ]]; then
     RC_FILE="$HOME/.zshrc"
 elif [[ "${OSTYPE:-}" == "darwin"* ]]; then
     # A Bash login shell reads only the first of these that exists, so reuse it.
@@ -260,17 +264,11 @@ elif [[ "${OSTYPE:-}" == "darwin"* ]]; then
         fi
     done
 else
-    if $is_palette_sdk || $is_elxr; then
+    distro_id="$(awk -F= '/^ID=/{print $2}' /etc/os-release 2>/dev/null | tr -d '"')"
+    if [[ "$distro_id" == "debian" ]]; then
         RC_FILE="$HOME/.bash_profile"
-    elif $is_devkit; then
-        RC_FILE="$HOME/.bashrc"
     else
-        distro_id="$(awk -F= '/^ID=/{print $2}' /etc/os-release 2>/dev/null | tr -d '"')"
-        if [[ "$distro_id" == "debian" ]]; then
-            RC_FILE="$HOME/.bash_profile"
-        else
-            RC_FILE="$HOME/.bashrc"
-        fi
+        RC_FILE="$HOME/.bashrc"
     fi
 fi
 

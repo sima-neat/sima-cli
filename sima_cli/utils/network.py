@@ -1,11 +1,12 @@
 import requests
+from sima_cli.utils import tls
 
 # This module wraps common network calls like GET and HEAD
 # to centralize error handling, auth injection, and logging if needed.
 
 def get(url, headers=None, timeout=10):
     """
-    Wrapper around requests.get() with built-in error checking.
+    Wrapper around a GET under the sima-cli TLS policy, with built-in error checking.
     
     Args:
         url (str): The target URL.
@@ -18,13 +19,13 @@ def get(url, headers=None, timeout=10):
     Raises:
         HTTPError: If the response contains an HTTP error status.
     """
-    response = requests.get(url, headers=headers, timeout=timeout)
+    response = tls.request("GET", url, headers=headers, timeout=timeout)
     response.raise_for_status()
     return response
 
 def head(url, headers=None, timeout=10):
     """
-    Wrapper around requests.head() with built-in error checking.
+    Wrapper around a HEAD (redirects not followed) under the sima-cli TLS policy, with built-in error checking.
     
     Args:
         url (str): The target URL.
@@ -37,6 +38,6 @@ def head(url, headers=None, timeout=10):
     Raises:
         HTTPError: If the response contains an HTTP error status.
     """
-    response = requests.head(url, headers=headers, timeout=timeout)
+    response = tls.request("HEAD", url, headers=headers, timeout=timeout, allow_redirects=False)
     response.raise_for_status()
     return response

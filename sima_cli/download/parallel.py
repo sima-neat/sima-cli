@@ -9,9 +9,9 @@ import re
 import tempfile
 from threading import Event, BoundedSemaphore, Lock
 
-import requests
 from tqdm import tqdm
 
+from sima_cli.utils import tls
 from sima_cli.utils.streaming import DOWNLOAD_CHUNK_SIZE, publish_partial
 
 PARALLEL_MIN_SIZE = 64 * 1024 * 1024
@@ -36,7 +36,7 @@ def connection_slot(cancellation=None):
 @contextmanager
 def worker_session(session):
     if session is None:
-        with requests.Session() as client:
+        with tls.new_session() as client:
             client.trust_env = False
             yield client
     else:

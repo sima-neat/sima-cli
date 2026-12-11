@@ -112,6 +112,7 @@ pip install sima-cli
 | [`sima-cli sdk`](../../../sima-cli/commands/sima-cli-sdk.md) | 管理並啟動 SiMa SDK 容器環境。 |
 | [`sima-cli selfupdate`](../../../sima-cli/commands/sima-cli-selfupdate.md) | 手動從 PyPI 或直接的 wheel URL 更新 sima-cli。 |
 | [`sima-cli serial`](../../../sima-cli/commands/sima-cli-serial.md) | 連接到 DevKit 的 UART 序列埠控制台。 |
+| [`sima-cli tls-info`](../../../sima-cli/commands/sima-cli-tls-info.md) | 顯示 sima-cli 使用的 TLS 程式庫，以及 HTTPS 端點協商的結果。 |
 | [`sima-cli update`](../../../sima-cli/commands/sima-cli-update.md) | 更新 SiMa DevKit、遠端裝置或 Linux PCIe 主機。 |
 
 ## 完整指令清單
@@ -139,6 +140,7 @@ pip install sima-cli
 - [`sima-cli sdk`](../../../sima-cli/commands/sima-cli-sdk.md)
 - [`sima-cli selfupdate`](../../../sima-cli/commands/sima-cli-selfupdate.md)
 - [`sima-cli serial`](../../../sima-cli/commands/sima-cli-serial.md)
+- [`sima-cli tls-info`](../../../sima-cli/commands/sima-cli-tls-info.md)
 - [`sima-cli update`](../../../sima-cli/commands/sima-cli-update.md)
 - [`sima-cli appzoo clone`](../../../sima-cli/commands/sima-cli-appzoo-clone.md)
 - [`sima-cli appzoo describe`](../../../sima-cli/commands/sima-cli-appzoo-describe.md)

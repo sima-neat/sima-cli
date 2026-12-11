@@ -6,6 +6,7 @@ import yaml
 import zipfile
 import tempfile
 import requests
+from sima_cli.utils import tls
 import click
 from urllib.parse import urlparse
 from rich import print
@@ -27,6 +28,7 @@ ARTIFACTORY_BASE_URL = artifactory_url() + "/artifactory"
 
 def _internal_session():
     session = requests.Session()
+    tls.apply_policy(session)
     session.trust_env = False  # Ignore .netrc and other env-based config
     return session
 

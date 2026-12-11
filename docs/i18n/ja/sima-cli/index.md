@@ -112,6 +112,7 @@ pip install sima-cli
 | [`sima-cli sdk`](../../../sima-cli/commands/sima-cli-sdk.md) | SiMa SDK のコンテナ環境を管理および起動します。 |
 | [`sima-cli selfupdate`](../../../sima-cli/commands/sima-cli-selfupdate.md) | sima-cli を手動で、PyPI または直接的な wheel URL から更新してください。 |
 | [`sima-cli serial`](../../../sima-cli/commands/sima-cli-serial.md) | DevKit の UART シリアルコンソールに接続します。 |
+| [`sima-cli tls-info`](../../../sima-cli/commands/sima-cli-tls-info.md) | sima-cli が使用する TLS ライブラリと、HTTPS エンドポイントとのネゴシエーション結果を表示します。 |
 | [`sima-cli update`](../../../sima-cli/commands/sima-cli-update.md) | SiMa DevKit、リモートデバイス、または Linux PCIe ホストを更新します。 |
 
 ## コマンド一覧（完全版）
@@ -139,6 +140,7 @@ pip install sima-cli
 - [`sima-cli sdk`](../../../sima-cli/commands/sima-cli-sdk.md)
 - [`sima-cli selfupdate`](../../../sima-cli/commands/sima-cli-selfupdate.md)
 - [`sima-cli serial`](../../../sima-cli/commands/sima-cli-serial.md)
+- [`sima-cli tls-info`](../../../sima-cli/commands/sima-cli-tls-info.md)
 - [`sima-cli update`](../../../sima-cli/commands/sima-cli-update.md)
 - [`sima-cli appzoo clone`](../../../sima-cli/commands/sima-cli-appzoo-clone.md)
 - [`sima-cli appzoo describe`](../../../sima-cli/commands/sima-cli-appzoo-describe.md)

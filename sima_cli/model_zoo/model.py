@@ -1,6 +1,7 @@
 # model_zoo/models.py
 
 import requests
+from sima_cli.utils import tls
 import click
 import os
 import yaml
@@ -207,6 +208,7 @@ def _describe_model_internal(ver: str, boardtype: str, model_name: str):
     }
 
     session = requests.Session()
+    tls.apply_policy(session)
     session.trust_env = False
     response = session.post(
         f"{ARTIFACTORY_BASE_URL}/api/search/aql",
@@ -291,6 +293,7 @@ def _describe_model_internal(ver: str, boardtype: str, model_name: str):
     )
 
     session = requests.Session()
+    tls.apply_policy(session)
     session.trust_env = False  # Ignore .netrc and other env-based config
     r = session.get(
         yaml_url,
@@ -337,6 +340,7 @@ def _download_model_internal(ver: str, boardtype: str, model_name: str):
     }
 
     session = requests.Session()
+    tls.apply_policy(session)
     session.trust_env = False
     response = session.post(
         f"{ARTIFACTORY_BASE_URL}/api/search/aql",
@@ -487,6 +491,7 @@ def _list_available_models_internal(version: str, boardtype: str):
     }
 
     session = requests.Session()
+    tls.apply_policy(session)
     session.trust_env = False 
     response = session.post(aql_url, data=aql_query, headers=headers)
     if response.status_code != 200:

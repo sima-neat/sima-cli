@@ -16,6 +16,10 @@ class _FakeSession:
         self.cookies = _FakeCookies()
         self._response = response
         self.name = name
+        self.adapters = {}
+
+    def mount(self, prefix, adapter):
+        self.adapters[prefix] = adapter
 
     def get(self, *args, **kwargs):
         return self._response
@@ -94,7 +98,7 @@ class TestDevportalLogin(unittest.TestCase):
              patch.object(devportal, "access_token_has_latest_eula", return_value=True) as has_latest_eula, \
              patch.object(devportal, "_logout_external_credentials") as logout_external_credentials, \
              patch.object(devportal.click, "prompt") as prompt, \
-             patch.object(devportal.requests, "post", post), \
+             patch.object(devportal.tls, "request", post), \
              patch.object(devportal, "login_external") as login_external:
             session, valid = devportal.validate_session()
 
@@ -102,6 +106,7 @@ class TestDevportalLogin(unittest.TestCase):
         self.assertFalse(valid)
         login_external.assert_not_called()
         post.assert_called_once_with(
+            "POST",
             devportal.ACCESS_REQUEST_FORM_URL,
             data={
                 "message": "sima-cli sign up request",
@@ -139,7 +144,7 @@ class TestDevportalLogin(unittest.TestCase):
              patch.object(devportal, "access_token_has_latest_eula", return_value=False) as has_latest_eula, \
              patch.object(devportal, "_logout_external_credentials") as logout_external_credentials, \
              patch.object(devportal.click, "prompt") as prompt, \
-             patch.object(devportal.requests, "post", post), \
+             patch.object(devportal.tls, "request", post), \
              patch.object(devportal, "login_external") as login_external:
             session, valid = devportal.validate_session()
 

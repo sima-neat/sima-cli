@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 import requests
 
 from sima_cli.__version__ import __version__
+from sima_cli.utils import tls
 
 
 DEFAULT_ROOT = Path.home() / ".sima-cli" / "cloudex"
@@ -92,7 +93,7 @@ def json_request(method, url, service, *, timeout=20, **kwargs):
     empty, so a caller branches on the status rather than on a type.
     """
     try:
-        response = requests.request(method, url, timeout=timeout, allow_redirects=False, **kwargs)
+        response = tls.request(method, url, timeout=timeout, allow_redirects=False, **kwargs)
     except requests.RequestException:
         raise CloudExError(
             "{} is unavailable; check your connection and retry".format(service)) from None
@@ -253,7 +254,7 @@ class CloudExAPI:
                 "x-p2p-allocation-id": self.allocation_id,
             }
             try:
-                response = requests.request(
+                response = tls.request(
                     method,
                     self.url + path,
                     data=body or None,

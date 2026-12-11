@@ -330,6 +330,35 @@ jobs:
             "$GITHUB_WORKSPACE/tests/unit/test_cloudex_power.py" -q --import-mode=importlib \
             -k 'forwarder_rfc3339nano_report or immediate_api_failures_keep_their_classification or fresh_live_recovery or only_live_explicit_recovery_failure or creation_deadline_with_already_active or network_failure_cause or stopping_legacy_forwarder'
 
+  unit-tests:
+    # The build job runs the unit suite on 3.12. Python 3.13 and later change behaviour the suite
+    # depends on, such as strict X.509 verification in default SSL contexts, so run it there too.
+    name: Unit tests Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version:
+          - "3.13"
+          - "3.14"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run unit tests
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install -r dev-requirements.txt
+          python -m pip install .
+          scripts/run-tests.sh unit
+
   docs-translations:
     name: Check documentation translations
     runs-on: ubuntu-latest

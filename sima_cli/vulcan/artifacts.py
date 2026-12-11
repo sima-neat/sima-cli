@@ -12,6 +12,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import requests
 from sima_cli.download.parallel import PARALLEL_MIN_SIZE, download_parallel, connection_slot
+from sima_cli.utils import tls
 from sima_cli.utils.streaming import DOWNLOAD_CHUNK_SIZE, write_stream
 from InquirerPy import inquirer
 
@@ -68,7 +69,7 @@ class InstallMetadataResult:
 
 class ArtifactClient:
     def __init__(self, session: Optional[requests.Session] = None) -> None:
-        self.session = session or requests.Session()
+        self.session = session or tls.new_session()
 
     def read_bytes(self, url: str, headers: Optional[Dict[str, str]] = None) -> bytes:
         try:

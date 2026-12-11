@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import re
 from urllib.parse import quote, urljoin
 import requests
+from sima_cli.utils import tls
 from sima_cli.utils.config_loader import load_resource_config, artifactory_url
 from sima_cli.utils.config import get_auth_token
 
@@ -22,6 +23,7 @@ def resolve_elxr_palette_image(palette_url: str, board: str) -> str:
         raise ValueError("Palette directory is outside the configured Artifactory")
     path = palette_url[len(prefix):].rstrip('/')
     session = requests.Session()
+    tls.apply_policy(session)
     session.trust_env = False
     response = session.get(
         f"{prefix}api/storage/{path}",
@@ -89,6 +91,7 @@ def _list_available_firmware_versions_internal(board: str, match_keyword: str = 
     }
 
     session = requests.Session()
+    tls.apply_policy(session)
     session.trust_env = False
     response = session.post(aql_url, data=aql_query, headers=headers, timeout=30)
     if strict:

@@ -25,13 +25,28 @@ def _name(common_name):
 
 
 def _certificate(subject, issuer, key, signing_key, *, ca, dns_names=(), days=2):
+    """A certificate that passes VERIFY_X509_STRICT, which Python 3.13+ sets in its default contexts.
+
+    Strict checking wants key identifiers on both sides and a KeyUsage that fits the role, as every
+    real certificate has.
+    """
     now = datetime.datetime.now(datetime.timezone.utc)
     builder = (x509.CertificateBuilder()
                .subject_name(_name(subject)).issuer_name(_name(issuer))
                .public_key(key.public_key()).serial_number(x509.random_serial_number())
                .not_valid_before(now - datetime.timedelta(minutes=5))
                .not_valid_after(now + datetime.timedelta(days=days))
-               .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True))
+               .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
+               .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+               .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(signing_key.public_key()),
+                              critical=False)
+               .add_extension(x509.KeyUsage(
+                   digital_signature=not ca, content_commitment=False, key_encipherment=False,
+                   data_encipherment=False, key_agreement=False, key_cert_sign=ca, crl_sign=ca,
+                   encipher_only=False, decipher_only=False), critical=True))
+    if not ca:
+        builder = builder.add_extension(
+            x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
     if dns_names:
         builder = builder.add_extension(
             x509.SubjectAlternativeName([x509.DNSName(name) for name in dns_names]), critical=False)
@@ -287,6 +302,15 @@ def _verifying_context(pki):
     return context
 
 
+def test_fixture_certificates_pass_the_strict_checks_python_3_13_enables(tls_server, pki):
+    # CI runs the unit tests on 3.12; set the 3.13+ default flags here so it catches weak fixtures too.
+    port = tls_server(*TLS12)
+    context = _verifying_context(pki)
+    context.verify_flags |= ssl.VERIFY_X509_STRICT | getattr(ssl, "VERIFY_X509_PARTIAL_CHAIN", 0)
+    result = diagnostics.probe("https://localhost:{}/".format(port), context=context)
+    assert result["ok"] is True, result
+
+
 def test_probe_reports_protocol_cipher_and_certificate(tls_server, pki):
     port = tls_server(*TLS12)
     result = diagnostics.probe("https://localhost:{}/some/path?token=secret".format(port),
@@ -308,7 +332,7 @@ def test_probe_never_infers_post_quantum_without_a_group(tls_server, pki):
 
 
 class _no_group:
-    """Hide SSLSocket.group, as on Python < 3.13, for the duration of a block."""
+    """Hide SSLSocket.group, as on Python < 3.15, for the duration of a block."""
 
     def __enter__(self):
         self.saved = ssl.SSLSocket.__dict__.get("group")
@@ -321,7 +345,8 @@ class _no_group:
 
 
 @pytest.mark.parametrize("group,expected", [
-    ("X25519MLKEM768", "hybrid"), ("SecP256r1MLKEM768", "hybrid"), ("x25519", "classical"), (None, "unknown"),
+    ("X25519MLKEM768", "hybrid"), ("SecP256r1MLKEM768", "hybrid"), ("MLKEM768", "post-quantum only"),
+    ("x25519", "classical"), (None, "unknown"),
 ])
 def test_post_quantum_status_comes_from_the_group_name_only(group, expected):
     assert diagnostics._post_quantum(group) == expected
@@ -436,6 +461,7 @@ def test_runtime_identity_reports_libraries_policy_and_redacted_proxies(monkeypa
     assert identity["http"]["requests"] == requests.__version__
     assert identity["policy"]["minimum_tls"] == "TLS 1.2"
     assert identity["trust"]["overrides"]["REQUESTS_CA_BUNDLE"] == "/etc/ssl/corp.pem"
+    assert "SSL_CERT_FILE" not in identity["trust"]["overrides"]
     assert "secret" not in json.dumps(identity)
 
 
@@ -461,6 +487,15 @@ def test_tls_info_text_explains_an_unknown_group(tls_server, pki, monkeypatch):
     assert result.exit_code == 0, result.output
     assert "Post-quantum  unknown" in result.output
     assert "does not imply post-quantum" in result.output
+
+
+def test_tls_info_text_explains_a_failed_direct_probe_behind_a_proxy(monkeypatch):
+    _clear_proxy_environment(monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    with patch.object(diagnostics.socket, "create_connection", side_effect=OSError("refused")):
+        result = CliRunner().invoke(commands.tls_info, ["--probe", "https://example.invalid"])
+    assert result.exit_code == 1
+    assert "The probe connects directly" in result.output
 
 
 def test_tls_info_rejects_a_non_https_probe():

@@ -2,8 +2,8 @@
 
 Everything reported here is observed, never inferred. TLS 1.3 or an AES cipher
 says nothing about post-quantum key exchange; the key-exchange group is only
-reported when this Python can read it (``SSLSocket.group``, Python 3.13+ with
-OpenSSL 3.2+). Otherwise it is "unknown", and so is the post-quantum status.
+reported when this Python can read it (``SSLSocket.group``, new in Python
+3.15). Otherwise it is "unknown", and so is the post-quantum status.
 """
 
 import os
@@ -21,7 +21,9 @@ from sima_cli.__version__ import __version__
 from sima_cli.utils import tls
 
 UNKNOWN = "unknown"
-CA_BUNDLE_VARIABLES = ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR")
+# requests honors these two; the OpenSSL ones below change urllib, pip and git, not requests.
+CA_BUNDLE_VARIABLES = ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
+OPENSSL_TRUST_VARIABLES = ("SSL_CERT_FILE", "SSL_CERT_DIR")
 PROXY_VARIABLES = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY")
 
 
@@ -101,6 +103,7 @@ def runtime_identity():
         "trust": {
             "default_ca_bundle": DEFAULT_CA_BUNDLE_PATH,
             "overrides": _environment_values(CA_BUNDLE_VARIABLES),
+            "ignored_by_requests": _environment_values(OPENSSL_TRUST_VARIABLES),
         },
         "proxies": proxies,
     }
@@ -116,7 +119,11 @@ def _ca_bundle():
 def _post_quantum(group):
     if not group:
         return UNKNOWN
-    return "hybrid" if "MLKEM" in group.upper().replace("-", "") else "classical"
+    name = group.upper().replace("-", "").replace("_", "")
+    if "MLKEM" not in name:
+        return "classical"
+    # X25519MLKEM768, SecP256r1MLKEM768: a classical group combined with ML-KEM.
+    return "post-quantum only" if name.startswith("MLKEM") else "hybrid"
 
 
 def _certificate_summary(der):

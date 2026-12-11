@@ -29,7 +29,7 @@ separately qualified step.
 `sima-cli tls-info [--probe URL] [--json]` reports the runtime identity (Python, TLS library,
 requests/urllib3/certifi, CA bundle and overrides, proxies with credentials redacted) and, per probe, the
 negotiated protocol, cipher, certificate key and signature algorithm. It reports the key-exchange group
-only where Python can read it (Python 3.13+ with OpenSSL 3.2+); elsewhere the group and the post-quantum
+only where Python can read it (`SSLSocket.group`, Python 3.15+); elsewhere the group and the post-quantum
 status are `unknown`. A probe connects directly and says when sima-cli's own traffic to that host would
 go through a proxy instead.
 

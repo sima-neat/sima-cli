@@ -7,7 +7,7 @@ import click
 
 from .diagnostics import UNKNOWN, probe, runtime_identity
 
-GROUP_NOTE = ("Key-exchange group is unknown: this Python cannot report it (needs Python 3.13+ with OpenSSL 3.2+). "
+GROUP_NOTE = ("Key-exchange group is unknown: this Python cannot report it (SSLSocket.group needs Python 3.15+). "
               "TLS 1.3 or an AES cipher does not imply post-quantum key exchange.")
 
 
@@ -26,6 +26,8 @@ def _echo_identity(identity):
     click.echo("CA bundle       {}".format(identity["trust"]["default_ca_bundle"]))
     for name, value in identity["trust"]["overrides"].items():
         click.echo("  {}={}".format(name, value))
+    for name, value in identity["trust"]["ignored_by_requests"].items():
+        click.echo("  {}={} (ignored by requests; used by urllib, pip and git)".format(name, value))
     if identity["proxies"]:
         click.echo("Proxies")
         for name, value in identity["proxies"].items():
@@ -40,6 +42,9 @@ def _echo_probe(result):
                    "the session through it may be terminated by the proxy.".format(result["proxy"]))
     if not result["ok"]:
         click.echo("  Failed ({}): {}".format(result["error"]["kind"], result["error"]["message"]))
+        if result["proxy"] and result["error"]["kind"] in ("connection_failed", "timeout", "name_resolution"):
+            click.echo("  The probe connects directly; sima-cli itself goes through the proxy above "
+                       "and may still reach this host.")
         return
     click.echo("  Protocol      {}".format(result["tls_version"]))
     click.echo("  Cipher        {}".format(result["cipher"]))

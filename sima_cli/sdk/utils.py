@@ -3060,6 +3060,14 @@ def _configure_container_registry_environment(container_name: str, devkit_env: d
         )
 
 
+def _devkit_version_check_failed_message(container_name: str) -> str:
+    return (
+        f"DevKit/SDK version check failed in SDK container '{container_name}'. "
+        "See the DevKit and SDK versions reported above. Update the DevKit to the SDK "
+        "platform version, or install the SDK release that matches the DevKit, then rerun SDK setup."
+    )
+
+
 def bootstrap_devkit_container(container_name: str, devkit_env: dict):
     """
     One-time best-effort bootstrap:
@@ -3131,13 +3139,18 @@ else
     fi
   fi
   if [ "$BOOTSTRAP_RC" -eq 0 ]; then
+    unset _DEVKIT_COMPAT_STATUS
     source /usr/local/bin/devkit.sh {shlex.quote(devkit_ip)} {shlex.quote(devkit_user)} {devkit_port}
     SRC_RC=$?
   else
     SRC_RC=$BOOTSTRAP_RC
   fi
   if [ "$SRC_RC" -ne 0 ]; then
-    if [ "$BOOTSTRAP_STATUS" != credential_setup_failed ] && [ "$BOOTSTRAP_STATUS" != missing_sshpass ]; then
+    # devkit.sh records its DevKit/SDK version check result here before it stops.
+    if [ "${{_DEVKIT_COMPAT_STATUS:-0}}" != 0 ]; then
+      BOOTSTRAP_STATUS=version_check_failed
+      SRC_RC=42
+    elif [ "$BOOTSTRAP_STATUS" != credential_setup_failed ] && [ "$BOOTSTRAP_STATUS" != missing_sshpass ]; then
       BOOTSTRAP_STATUS=source_failed
     fi
     BOOTSTRAP_RC=$SRC_RC
@@ -3147,7 +3160,7 @@ else
     BOOTSTRAP_STATUS=sourced_no_dk
   fi
 fi
-if [ "$DEVKIT_HOST_NFS_AVAILABLE" = 0 ] && [ "$BOOTSTRAP_STATUS" != source_failed ] && [ "$BOOTSTRAP_STATUS" != credential_setup_failed ] && [ "$BOOTSTRAP_STATUS" != missing_sshpass ] && [ "${{DEVKIT_SYNC_METHOD:-none}}" != rsync ]; then
+if [ "$DEVKIT_HOST_NFS_AVAILABLE" = 0 ] && [ "$BOOTSTRAP_STATUS" != source_failed ] && [ "$BOOTSTRAP_STATUS" != credential_setup_failed ] && [ "$BOOTSTRAP_STATUS" != missing_sshpass ] && [ "$BOOTSTRAP_STATUS" != version_check_failed ] && [ "${{DEVKIT_SYNC_METHOD:-none}}" != rsync ]; then
   BOOTSTRAP_STATUS=rsync_fallback_failed
   BOOTSTRAP_RC=1
 fi
@@ -3188,6 +3201,8 @@ exit "$BOOTSTRAP_RC"
                 }
             )
             return bootstrap_devkit_container(container_name, retry_env)
+        if proc.returncode == 42:
+            raise RuntimeError(_devkit_version_check_failed_message(container_name))
         raise RuntimeError(
             f"DevKit pairing failed in SDK container '{container_name}'. "
             "Check the DevKit username and password, and any SSH host-key mismatch, then rerun SDK setup. "
@@ -3269,6 +3284,14 @@ exit "$BOOTSTRAP_RC"
             f"⚠️ DevKit bootstrap interactive retry failed in container '{container_name}' "
             f"(exit={interactive_proc.returncode})."
         )
+
+    if status == "version_check_failed":
+        for line in (proc.stdout or "").splitlines():
+            if not line.startswith("__SIMA_DEVKIT_BOOTSTRAP_STATUS="):
+                print(line)
+        if proc.stderr.strip():
+            print(proc.stderr.strip(), file=sys.stderr)
+        raise RuntimeError(_devkit_version_check_failed_message(container_name))
 
     if status == "credential_setup_failed":
         raise RuntimeError(

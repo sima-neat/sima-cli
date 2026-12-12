@@ -1198,10 +1198,26 @@ def setup_and_start(
     no_container_registry: bool = False,
     container_registry_port: Optional[int] = None,
     code_server_without_password: bool = False,
+    enable_cloudex_inside_sdk: bool = False,
 ):
     """Main entry for SDK setup and container start."""
 
     console = Console()
+
+    if enable_cloudex_inside_sdk:
+        console.print(Panel(
+            "--enable-cloudex-inside-sdk grants NET_ADMIN and access to /dev/net/tun "
+            "so CloudEx can create encrypted tunnel interfaces inside the Neat SDK. "
+            "Processes with this capability can change network interfaces, routes, and "
+            "firewall rules, potentially redirecting or disrupting container traffic. "
+            "With host networking, changes can affect the Docker host. "
+            "Enable only for trusted SDK workloads that need CloudEx inside the container. "
+            "These permissions are disabled by default for new Neat SDK containers. "
+            "Existing containers must be recreated to apply this option.",
+            title="Warning: CloudEx network permissions",
+            border_style="yellow",
+            expand=False,
+        ))
 
     if not 1 <= insight_video_channels <= MAX_INSIGHT_VIDEO_CHANNELS:
         raise RuntimeError(
@@ -1232,6 +1248,9 @@ def setup_and_start(
         selected_images = filter_images_by_selector(images, image_selectors)
     else:
         selected_images = prompt_image_selection(images, noninteractive)
+
+    if enable_cloudex_inside_sdk and not any(is_neat_sdk_image(img) for img in selected_images):
+        raise RuntimeError("--enable-cloudex-inside-sdk requires a Neat SDK image.")
 
     if not start_only:
         _reject_if_windows_native_neat_sdk(selected_images, console)
@@ -1416,8 +1435,16 @@ def setup_and_start(
                 all_extensions=all_extensions,
                 container_build=container_build,
                 code_server_without_password=code_server_without_password,
+                enable_cloudex_inside_sdk=enable_cloudex_inside_sdk,
             )
         else:
+            if enable_cloudex_inside_sdk and is_neat_sdk_image(img):
+                raise RuntimeError(
+                    "Cannot apply --enable-cloudex-inside-sdk to an existing Neat SDK "
+                    "container. Docker capabilities and device access are fixed at creation. "
+                    "Back up files stored only inside the container, then rerun setup with "
+                    "this flag and choose to recreate the container when prompted."
+                )
             if code_server_without_password and is_neat_sdk_image(img):
                 from sima_cli.sdk.utils import _existing_container_has_code_server
 

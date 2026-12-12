@@ -118,6 +118,80 @@ class TestSdkImageDetection(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_sdk_setup_cloudex_option_is_explicit(self):
+        for options, expected in (([], False), (["--enable-cloudex-inside-sdk"], True)):
+            with self.subTest(options=options), \
+                 patch("sima_cli.sdk.commands.check_and_start_docker"), \
+                 patch("sima_cli.sdk.commands.setup_and_start") as setup_start:
+                result = CliRunner().invoke(sdk, ["setup", "-y", "-n"] + options)
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertIs(setup_start.call_args.kwargs["enable_cloudex_inside_sdk"], expected)
+
+    def test_setup_cloudex_warns_only_when_requested_and_forwards_option(self):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), patch("sima_cli.sdk.install.Console.print") as output:
+                start = self._run_setup_for_studio(
+                    noninteractive=True, enable_cloudex_inside_sdk=enabled,
+                )
+            self.assertIs(start.call_args.kwargs["enable_cloudex_inside_sdk"], enabled)
+            warnings = [call.args[0] for call in output.call_args_list
+                        if getattr(call.args[0], "title", "") == "Warning: CloudEx network permissions"]
+            self.assertEqual(len(warnings), int(enabled))
+            if enabled:
+                message = str(warnings[0].renderable)
+                for text in ("NET_ADMIN", "/dev/net/tun", "encrypted tunnel", "firewall",
+                             "redirecting or disrupting", "Docker host", "disabled by default", "recreated"):
+                    self.assertIn(text, message)
+
+    def test_cloudex_docker_permissions_are_opt_in_and_neat_only(self):
+        for image, enabled, expected in (
+            ("ghcr.io/sima-neat/sdk:latest", False, False),
+            ("ghcr.io/sima-neat/sdk:latest", True, True),
+            ("ghcr.io/sima-neat/yocto:latest", True, False),
+            ("ghcr.io/sima-vertical-solutions/ros2-sdk:latest", True, False),
+        ):
+            with self.subTest(image=image, enabled=enabled), TemporaryDirectory() as workspace:
+                with patch("sima_cli.sdk.utils.platform.system", return_value="Linux"), \
+                     patch("sima_cli.sdk.utils.platform.machine", return_value="x86_64"), \
+                     patch("sima_cli.sdk.utils.configure_container"), \
+                     patch("sima_cli.sdk.utils.detect_current_user", return_value=("devuser", 1000, 1000)), \
+                     patch("sima_cli.sdk.neat.print_neat_setup_summary"), \
+                     patch("sima_cli.sdk.utils.subprocess.run", return_value=Mock(returncode=0, stdout="id", stderr="")) as run:
+                    start_docker_container(
+                        uid=1000, gid=1000, port=0, workspace=workspace, image=image,
+                        minimal=True, enable_cloudex_inside_sdk=enabled,
+                    )
+                command = _last_docker_run_command(run)
+                self.assertEqual("--cap-add=NET_ADMIN" in command, expected)
+                self.assertEqual("--device=/dev/net/tun:/dev/net/tun" in command, expected)
+                self.assertNotIn("--privileged", command)
+                self.assertNotIn("--cap-add=NET_RAW", command)
+
+    def test_setup_cloudex_refuses_existing_container(self):
+        image = "ghcr.io/sima-neat/sdk:latest"
+        with patch("sima_cli.sdk.install.ensure_simasdkbridge_network"), \
+             patch("sima_cli.sdk.install.syscheck"), \
+             patch("sima_cli.sdk.install.get_local_sima_images", return_value=[image]), \
+             patch("sima_cli.sdk.install.prompt_image_selection", return_value=[image]), \
+             patch("sima_cli.sdk.install.ensure_colima_resources_for_neat_sdk"), \
+             patch("sima_cli.sdk.install.get_container_status", return_value={}), \
+             patch("sima_cli.sdk.install.get_workspace", return_value="/tmp/workspace"), \
+             patch("sima_cli.sdk.install._setup_devkit_share", return_value=None), \
+             patch("sima_cli.sdk.install._setup_sdk_extensions", return_value=None), \
+             patch("sima_cli.sdk.install.confirm_to_remove_exiting_container", return_value="sdk-existing"), \
+             patch("sima_cli.sdk.install.start_docker_container") as start:
+            with self.assertRaisesRegex(RuntimeError, "Cannot apply --enable-cloudex-inside-sdk.*recreate"):
+                setup_and_start(enable_cloudex_inside_sdk=True, noninteractive=True)
+        start.assert_not_called()
+
+    def test_setup_cloudex_rejects_selection_without_neat(self):
+        with patch("sima_cli.sdk.install.ensure_simasdkbridge_network"), \
+             patch("sima_cli.sdk.install.syscheck"), \
+             patch("sima_cli.sdk.install.get_local_sima_images", return_value=[]), \
+             patch("sima_cli.sdk.install.prompt_image_selection", return_value=["ghcr.io/sima-neat/yocto:latest"]):
+            with self.assertRaisesRegex(RuntimeError, "requires a Neat SDK image"):
+                setup_and_start(enable_cloudex_inside_sdk=True, noninteractive=True)
+
     def test_sdk_platform_version_uses_image_label(self):
         result = Mock(returncode=0, stdout="3.0.0~git20261006\n")
         with patch("sima_cli.sdk.utils.subprocess.run", return_value=result):

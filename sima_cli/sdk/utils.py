@@ -2741,6 +2741,7 @@ def start_docker_container(
     container_build=False,
     code_server_without_password=False,
     prompt_edgematic_studio=False,
+    enable_cloudex_inside_sdk=False,
 ):
     """
     Start a Docker container using an image pulled from either JFrog or AWS ECR.
@@ -2824,6 +2825,11 @@ def start_docker_container(
     # ─────────────────────────────────────────────
     if privileged:
         docker_cmd.extend(["--privileged", "--cap-add=NET_RAW", "--cap-add=NET_ADMIN"])
+
+    if enable_cloudex_inside_sdk and neat_sdk_image:
+        if not privileged:
+            docker_cmd.append("--cap-add=NET_ADMIN")
+        docker_cmd.append("--device=/dev/net/tun:/dev/net/tun")
 
     if port_mapping_required:
         docker_cmd.extend(["-p", f"{port}:8084"])

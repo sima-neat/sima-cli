@@ -18,6 +18,7 @@ sima-cli sdk setup [OPTIONS]
 | `-y, --yes` | Accept setup defaults; install Model Compiler from a local ZIP if available, otherwise online. |
 | `--devkit` | Configure DevKit integration for setup. Use '--devkit <IP>'. |
 | `--code-server-without-password` | Disable code-server password authentication and bind editor ports to 127.0.0.1 for an authenticated gateway. Requires container recreation. |
+| `--enable-cloudex-inside-sdk` | Allow CloudEx tunnels inside Neat SDK with NET_ADMIN and /dev/net/tun. Off by default; existing containers require recreation. |
 | `--no-insight` | Start Neat SDK without Insight UI/video/WebRTC port mappings. |
 | `--insight-video-channels` | Number of Insight video channels to configure (four exposed ports per channel). (default: 4) |
 | `--no-model-compiler, --no-model-sdk` | Skip Model Compiler extension setup. --no-model-sdk is kept for compatibility. |
@@ -28,6 +29,30 @@ sima-cli sdk setup [OPTIONS]
 | `--no-container-registry` | Skip the local registry that lets a configured DevKit download images built in the SDK. |
 | `--container-registry-port` | Use this host port for the local DevKit container registry. Existing stored images are kept. |
 | `--image` | Start only the SDK image matching this repository:tag or tag (e.g. 'ghcr.io/sima-neat/sdk:latest' or 'latest'). Repeatable; skips the selection prompt. |
+
+## CloudEx inside the SDK
+
+Tunnel permissions are disabled by default for new Neat SDK containers. To run
+CloudEx from inside the SDK, explicitly opt in:
+
+```bash
+sima-cli sdk setup --enable-cloudex-inside-sdk --image ghcr.io/sima-neat/sdk:latest
+```
+
+This adds `--cap-add=NET_ADMIN` and `--device=/dev/net/tun:/dev/net/tun` to the
+Neat SDK container without enabling `--privileged`. Setup prints a warning:
+processes with this capability can change interfaces, routes, and firewall
+rules, potentially redirecting or disrupting container traffic. With host
+networking, changes can affect the Docker host. Enable it only for trusted SDK
+workloads that need to create CloudEx tunnel interfaces inside the container.
+It does not connect a CloudEx session automatically.
+
+For an existing container, back up files stored only inside the container and
+choose to recreate it when setup prompts. Restarting or keeping the existing
+container cannot apply these Docker permissions. Omitting the flag does not
+revoke permissions on an existing container; recreate it without the flag to
+return to the default permissions. The flag applies only to Neat SDK images;
+legacy SDK and ROS 2 containers receive no additional permissions.
 
 ## Arguments
 
@@ -65,6 +90,9 @@ Options:
                                   and bind editor ports to 127.0.0.1 for an
                                   authenticated gateway. Requires container
                                   recreation.
+  --enable-cloudex-inside-sdk     Allow CloudEx tunnels inside Neat SDK with
+                                  NET_ADMIN and /dev/net/tun. Off by default;
+                                  existing containers require recreation.
   --no-insight                    Start Neat SDK without Insight
                                   UI/video/WebRTC port mappings.
   --insight-video-channels INTEGER RANGE

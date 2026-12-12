@@ -343,6 +343,11 @@ def launch_sdk_tool(tool: str, cmd, ctx, recover_unavailable: bool = False):
     help="Disable code-server password authentication and bind editor ports to 127.0.0.1 for an authenticated gateway. Requires container recreation.",
 )
 @click.option(
+    "--enable-cloudex-inside-sdk",
+    is_flag=True,
+    help="Allow CloudEx tunnels inside Neat SDK with NET_ADMIN and /dev/net/tun. Off by default; existing containers require recreation.",
+)
+@click.option(
     "--no-insight",
     is_flag=True,
     help="Start Neat SDK without Insight UI/video/WebRTC port mappings.",
@@ -431,6 +436,7 @@ def setup(
     noninteractive,
     devkit,
     code_server_without_password,
+    enable_cloudex_inside_sdk,
     no_insight,
     insight_video_channels,
     no_model_sdk,
@@ -480,6 +486,7 @@ def setup(
             devkit_user=devkit_user,
             devkit_password=devkit_password,
             code_server_without_password=code_server_without_password,
+            enable_cloudex_inside_sdk=enable_cloudex_inside_sdk,
             no_insight=no_insight,
             insight_video_channels=insight_video_channels,
             no_model_sdk=no_model_sdk,

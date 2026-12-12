@@ -18,7 +18,6 @@ sima-cli sdk setup [OPTIONS]
 | `-y, --yes` | Accept setup defaults; install Model Compiler from a local ZIP if available, otherwise online. |
 | `--devkit` | Configure DevKit integration for setup. Use '--devkit <IP>'. |
 | `--code-server-without-password` | Disable code-server password authentication and bind editor ports to 127.0.0.1 for an authenticated gateway. Requires container recreation. |
-| `--enable-cloudex-inside-sdk` | Allow CloudEx tunnels inside Neat SDK with NET_ADMIN and /dev/net/tun. Off by default; containers missing these permissions require recreation. |
 | `--no-insight` | Start Neat SDK without Insight UI/video/WebRTC port mappings. |
 | `--insight-video-channels` | Number of Insight video channels to configure (four exposed ports per channel). (default: 4) |
 | `--no-model-compiler, --no-model-sdk` | Skip Model Compiler extension setup. --no-model-sdk is kept for compatibility. |
@@ -65,10 +64,6 @@ Options:
   --code-server-without-password  Disable code-server password authentication
                                   and bind editor ports to 127.0.0.1 for an
                                   authenticated gateway. Requires container
-                                  recreation.
-  --enable-cloudex-inside-sdk     Allow CloudEx tunnels inside Neat SDK with
-                                  NET_ADMIN and /dev/net/tun. Off by default;
-                                  containers missing these permissions require
                                   recreation.
   --no-insight                    Start Neat SDK without Insight
                                   UI/video/WebRTC port mappings.

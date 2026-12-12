@@ -4,20 +4,6 @@
 
 命令參考：[`sima-cli sdk setup`](../../../../sima-cli/commands/sima-cli-sdk-setup.md)
 
-## 在 SDK 內使用 CloudEx
-
-新的 Neat SDK 容器預設會停用通道權限。若要在 SDK 內執行 CloudEx，請明確啟用：
-
-```bash
-sima-cli sdk setup --enable-cloudex-inside-sdk --image ghcr.io/sima-neat/sdk:latest
-```
-
-此選項會將 `--cap-add=NET_ADMIN` 與 `--device=/dev/net/tun:/dev/net/tun` 加入 Neat SDK 容器，但不會啟用 `--privileged`。設定會顯示警告：具備此權限的處理程序可以變更介面、路由和防火牆規則，可能會重新導向或中斷容器流量。使用主機網路時，變更可能會影響 Docker 主機。請僅針對需要在容器內建立 CloudEx 通道介面且受信任的 SDK 工作負載啟用此選項。此選項不會自動連線 CloudEx 工作階段。
-
-設定會檢查您選擇保留之容器的權限，包括已停止的容器。如果容器已具備 `NET_ADMIN` 與 TUN 裝置存取權限，設定會重複使用該容器。否則，請先備份僅儲存在容器內的檔案，再選擇重新建立容器。在移除任何選取的容器之前，設定會驗證所有保留或重新建立的選擇，並檢查使用中 Docker 常駐程式的 TUN 裝置。當 Docker 在 Linux VM 或遠端主機上執行時，此裝置檢查同樣有效。
-
-`sima-cli sdk start` 會保留現有已啟用容器的 CloudEx 存取權限，並顯示保留通知；以互動方式或使用 `-y`/`-n` 重新建立該容器時也是如此。它不會將 CloudEx 存取權限授予新容器或先前受限的容器。若要移除此權限，請使用不含此旗標的 `sima-cli sdk setup` 重新建立容器。省略此旗標不會撤銷您所保留容器的權限。此旗標僅適用於 Neat SDK 映像檔；其他類型的 SDK 不會獲得額外權限。
-
 ## 建置與分享容器映像檔
 
 使用 DevKit 設定 SDK 3.0 或更新版本時，sima-cli 會提供建立小型本機容器登錄庫的選項。登錄庫會將映像檔儲存在主機上，因此即使 SDK 容器被替換，映像檔仍可繼續使用。

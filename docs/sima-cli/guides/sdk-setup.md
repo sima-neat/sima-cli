@@ -4,38 +4,6 @@ Choose optional SDK services, browser VS Code extensions, and the Model Compiler
 
 Command reference: [`sima-cli sdk setup`](../commands/sima-cli-sdk-setup.md)
 
-## CloudEx inside the SDK
-
-Tunnel permissions are disabled by default for new Neat SDK containers. To run
-CloudEx from inside the SDK, explicitly opt in:
-
-```bash
-sima-cli sdk setup --enable-cloudex-inside-sdk --image ghcr.io/sima-neat/sdk:latest
-```
-
-This adds `--cap-add=NET_ADMIN` and `--device=/dev/net/tun:/dev/net/tun` to the
-Neat SDK container without enabling `--privileged`. Setup prints a warning:
-processes with this capability can change interfaces, routes, and firewall
-rules, potentially redirecting or disrupting container traffic. With host
-networking, changes can affect the Docker host. Enable it only for trusted SDK
-workloads that need to create CloudEx tunnel interfaces inside the container.
-It does not connect a CloudEx session automatically.
-
-Setup inspects the permissions of a container you choose to keep, including a
-stopped container. If it already has `NET_ADMIN` and TUN device access, setup
-reuses it. Otherwise, back up files stored only inside the container and choose
-to recreate it. Setup validates all keep/recreate choices and checks the active
-Docker daemon's TUN device before removing any selected container. The device
-check also works when Docker runs in a Linux VM or on a remote host.
-
-`sima-cli sdk start` preserves CloudEx access from an existing enabled container,
-including when it recreates that container interactively or with `-y`/`-n`, and
-prints a preservation notice. It does not grant CloudEx access to a new or
-previously restricted container. To remove the permission, recreate the container
-using `sima-cli sdk setup` without the flag. Omitting the flag does not revoke
-permissions on a container you keep. The flag applies only to Neat SDK images;
-other SDK types receive no additional permissions.
-
 ## Build and share a container image
 
 When you set up an SDK 3.0 or newer with a DevKit, sima-cli offers to create a

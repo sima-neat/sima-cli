@@ -21,6 +21,7 @@ from sima_cli.sdk.preinstall import (
     syscheck,
     warn_if_colima_devkit_network_may_need_bridged,
 )
+from sima_cli.sdk.cloudex import container_has_cloudex_permissions, validate_cloudex_tun_device
 from sima_cli.sdk.config import IMAGE_CONFIG
 from sima_cli.sdk.container_registry import (
     ensure_container_registry,
@@ -1198,10 +1199,12 @@ def setup_and_start(
     no_container_registry: bool = False,
     container_registry_port: Optional[int] = None,
     code_server_without_password: bool = False,
+    enable_cloudex_inside_sdk: bool = False,
 ):
     """Main entry for SDK setup and container start."""
 
     console = Console()
+
 
     if not 1 <= insight_video_channels <= MAX_INSIGHT_VIDEO_CHANNELS:
         raise RuntimeError(
@@ -1232,6 +1235,9 @@ def setup_and_start(
         selected_images = filter_images_by_selector(images, image_selectors)
     else:
         selected_images = prompt_image_selection(images, noninteractive)
+
+    if enable_cloudex_inside_sdk and not any(is_neat_sdk_image(img) for img in selected_images):
+        raise RuntimeError("--enable-cloudex-inside-sdk requires a Neat SDK image.")
 
     if not start_only:
         _reject_if_windows_native_neat_sdk(selected_images, console)
@@ -1341,6 +1347,53 @@ def setup_and_start(
     if minimal and any(is_neat_sdk_image(img) for img in selected_images):
         click.echo("ℹ️  Skipping Insight setup because --minimal was specified.")
 
+    # Resolve CloudEx intent and all keep/recreate choices before removing any container.
+    cloudex_images = set()
+    for img in selected_images:
+        if not is_neat_sdk_image(img):
+            continue
+        if enable_cloudex_inside_sdk:
+            cloudex_images.add(img)
+        elif start_only:
+            name = sanitize_container_name(img)
+            if _container_exists(name) and container_has_cloudex_permissions(name):
+                cloudex_images.add(img)
+                click.echo(f"Preserving CloudEx inside SDK permissions for '{name}'.")
+
+    container_choices = {}
+    if cloudex_images:
+        for img in selected_images:
+            name = sanitize_container_name(img)
+            kept = confirm_to_remove_exiting_container(
+                name, yes_to_all=(yes_to_all or noninteractive), decision_only=True,
+            )
+            container_choices[img] = kept
+            if img in cloudex_images and kept and not container_has_cloudex_permissions(kept):
+                raise RuntimeError(
+                    "Cannot apply --enable-cloudex-inside-sdk to the kept Neat SDK "
+                    f"container '{kept}': NET_ADMIN and /dev/net/tun access are required. "
+                    "Back up container-only files and choose to recreate it when prompted. "
+                    "No selected containers have been removed."
+                )
+        replacements = [img for img in cloudex_images if container_choices[img] is None]
+        if replacements:
+            validate_cloudex_tun_device(replacements[0])
+
+    if cloudex_images:
+        console.print(Panel(
+            "CloudEx inside the SDK (--enable-cloudex-inside-sdk) uses NET_ADMIN and access to /dev/net/tun "
+            "so CloudEx can create encrypted tunnel interfaces inside the Neat SDK. "
+            "Processes with this capability can change network interfaces, routes, and "
+            "firewall rules, potentially redirecting or disrupting container traffic. "
+            "With host networking, changes can affect the Docker host. "
+            "Enable only for trusted SDK workloads that need CloudEx inside the container. "
+            "These permissions are disabled by default for new Neat SDK containers. "
+            "Containers missing these permissions must be recreated to apply this option.",
+            title="Warning: CloudEx network permissions",
+            border_style="yellow",
+            expand=False,
+        ))
+
     for img in selected_images:
         container_build = img in container_build_images
         container_name = sanitize_container_name(img)
@@ -1367,11 +1420,15 @@ def setup_and_start(
                          for user in _container_session_owners(name, owner)]
                 return all(saved)
 
-        existing_container = confirm_to_remove_exiting_container(
-            container_name,
-            yes_to_all=(yes_to_all or noninteractive),
-            before_remove=before_remove,
-        )
+        if img in container_choices and container_choices[img] is not None:
+            existing_container = container_choices[img]
+        else:
+            existing_container = confirm_to_remove_exiting_container(
+                container_name,
+                yes_to_all=(yes_to_all or noninteractive),
+                before_remove=before_remove,
+                **({"recreate": True} if img in container_choices else {}),
+            )
 
         if existing_container == None:
             # Get image configuration
@@ -1416,8 +1473,17 @@ def setup_and_start(
                 all_extensions=all_extensions,
                 container_build=container_build,
                 code_server_without_password=code_server_without_password,
+                enable_cloudex_inside_sdk=img in cloudex_images,
             )
         else:
+            # A failed session rescue can change a planned recreation into keeping it.
+            if (img in cloudex_images and existing_container != container_choices.get(img)
+                    and not container_has_cloudex_permissions(existing_container)):
+                raise RuntimeError(
+                    "Cannot apply --enable-cloudex-inside-sdk: the container kept after "
+                    "session recovery lacks NET_ADMIN or /dev/net/tun. Back up its files "
+                    "and recreate it to enable CloudEx inside the SDK."
+                )
             if code_server_without_password and is_neat_sdk_image(img):
                 from sima_cli.sdk.utils import _existing_container_has_code_server
 

@@ -184,11 +184,12 @@ def _read_allocation_profile(key_file=None, key_stdin=False):
     """Decode a key from a protected file, stdin, or a hidden prompt; never argv."""
     if key_file:
         key = _read_key_file(key_file)
-    elif key_stdin:
+    elif key_stdin and not sys.stdin.isatty():
         key = sys.stdin.readline().strip()
         if not key:
             raise CloudExError("standard input did not contain a CloudEx allocation key")
     else:
+        # --key-stdin at a terminal lands here too: a plain read would echo the pasted key.
         key = click.prompt("CloudEx allocation key", hide_input=True).strip()
     return decode_key(key)
 

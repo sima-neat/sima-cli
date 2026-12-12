@@ -18,7 +18,7 @@ sima-cli cloudex connect [OPTIONS]
 | `--key-stdin` | Read the allocation key from standard input for automation. |
 | `--key-prompt` | Ask for an allocation key at a hidden prompt instead of listing your DevKits. |
 | `--allocation` | Connect to an internal allocation ID without copying a key (requires -i). |
-| `--environment` | Vulcan environment (requires -i). (default: production) |
+| `--environment` | Deployment to use: production (default) or staging. Selects the Developer Portal and Arthas, or Vulcan with -i. |
 | `--verbose` | Print each sanitized connection stage for troubleshooting. |
 
 ## Arguments
@@ -47,8 +47,9 @@ Options:
   --allocation TEXT               Connect to an internal allocation ID without
                                   copying a key (requires -i).
   --environment [production|staging]
-                                  Vulcan environment (requires -i).  [default:
-                                  production]
+                                  Deployment to use: production (default) or
+                                  staging. Selects the Developer Portal and
+                                  Arthas, or Vulcan with -i.
   --verbose                       Print each sanitized connection stage for
                                   troubleshooting.
   --help                          Show this message and exit.

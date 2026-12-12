@@ -37,36 +37,48 @@ SNAP_SIMA_DOCKER_CONFIG_DIR = os.path.join(os.path.expanduser("~"), "snap", "doc
 HOST_DOCKER_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".docker", "config.json")
 HOST_DOCKER_CONTEXTS_DIR = os.path.join(os.path.expanduser("~"), ".docker", "contexts")
 
-# Base URLs depending on environment
-# Detect staging or production environment
+# Base URLs depending on environment: staging or production, chosen by
+# USE_STAGING_DEV_PORTAL. Read once at import and again by
+# configure_portal_environment(), so a command that selects the environment
+# itself (sima-cli cloudex --environment) moves the whole sign-in with it rather
+# than signing in to one tenant and validating against the other's portal.
 is_staging = False
-if os.getenv("USE_STAGING_DEV_PORTAL", "false").lower() in ("1", "true", "yes"):
-    DEV_PORTAL = "https://community-dev.sima.ai"
-    DOCS_PORTAL = "https://docs-dev.sima.ai"
-    is_staging = True
-else:
-    DEV_PORTAL = "https://community.sima.ai"
-    DOCS_PORTAL = "https://docs.sima.ai"
+DEV_PORTAL = DOCS_PORTAL = DEV_PORTAL_LOGIN_URL = DUMMY_CHECK_URL = None
+HEADERS = {}
 
-# Derived endpoints
-DEV_PORTAL_LOGIN_URL = f"{DEV_PORTAL}/login"
-DUMMY_CHECK_URL = f"{DOCS_PORTAL}/pkg_downloads/validation"
+
+def configure_portal_environment():
+    """Point the portal endpoints at the environment USE_STAGING_DEV_PORTAL names now."""
+    global is_staging, DEV_PORTAL, DOCS_PORTAL, DEV_PORTAL_LOGIN_URL, DUMMY_CHECK_URL, HEADERS
+    is_staging = os.getenv("USE_STAGING_DEV_PORTAL", "false").lower() in ("1", "true", "yes")
+    if is_staging:
+        DEV_PORTAL = "https://community-dev.sima.ai"
+        DOCS_PORTAL = "https://docs-dev.sima.ai"
+    else:
+        DEV_PORTAL = "https://community.sima.ai"
+        DOCS_PORTAL = "https://docs.sima.ai"
+
+    # Derived endpoints
+    DEV_PORTAL_LOGIN_URL = f"{DEV_PORTAL}/login"
+    DUMMY_CHECK_URL = f"{DOCS_PORTAL}/pkg_downloads/validation"
+    HEADERS = {
+        "User-Agent": f"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) sima-cli/{__version__} Chrome/137.0.0.0 Safari/537.36",
+        "X-Requested-With": "XMLHttpRequest",
+        "Referer": f"{DEV_PORTAL}/login",
+        "Origin": f"{DEV_PORTAL}",
+        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+        "sec-ch-ua": '"Google Chrome";v="137", "Chromium";v="137", "Not/A)Brand";v="24"',
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": '"macOS"',
+    }
+
+
+configure_portal_environment()
+
 ACCESS_REQUEST_FORM_URL = "https://www2.sima.ai/l/1041271/2025-05-05/37bndg"
 USER_INFO_CLAIM = "https://auth.sima.ai/user_info"
 _ACCESS_REQUEST_HANDLED = False
 console = Console()
-
-
-HEADERS = {
-    "User-Agent": f"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) sima-cli/{__version__} Chrome/137.0.0.0 Safari/537.36",
-    "X-Requested-With": "XMLHttpRequest",
-    "Referer": f"{DEV_PORTAL}/login",
-    "Origin": f"{DEV_PORTAL}",
-    "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-    "sec-ch-ua": '"Google Chrome";v="137", "Chromium";v="137", "Not/A)Brand";v="24"',
-    "sec-ch-ua-mobile": "?0",
-    "sec-ch-ua-platform": '"macOS"',
-}
 
 
 def _prompt_manual_developer_portal_login(confirm_completion: bool = False) -> bool:

@@ -18,6 +18,14 @@ sima-cli sdk start [OPTIONS]
 | `-y, --yes` | Skip confirmation before starting the container. |
 | `--image` | Start only the SDK image matching this repository:tag or tag (e.g. 'ghcr.io/sima-neat/sdk:latest' or 'latest'). Repeatable; skips the selection prompt. |
 
+## CloudEx permissions
+
+When an existing Neat SDK container has CloudEx tunnel permissions, `sdk start`
+preserves them if the container is recreated, including with `-y` or `-n`, and
+prints a preservation notice and network-permissions warning. New containers and
+containers without those permissions remain restricted by default. To explicitly
+enable or remove CloudEx permissions, use [`sdk setup`](./sima-cli-sdk-setup.md).
+
 ## Arguments
 
 None.

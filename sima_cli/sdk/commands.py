@@ -345,7 +345,7 @@ def launch_sdk_tool(tool: str, cmd, ctx, recover_unavailable: bool = False):
 @click.option(
     "--enable-cloudex-inside-sdk",
     is_flag=True,
-    help="Allow CloudEx tunnels inside Neat SDK with NET_ADMIN and /dev/net/tun. Off by default; existing containers require recreation.",
+    help="Allow CloudEx tunnels inside Neat SDK with NET_ADMIN and /dev/net/tun. Off by default; containers missing these permissions require recreation.",
 )
 @click.option(
     "--no-insight",

@@ -3917,12 +3917,15 @@ def filter_images_by_selector(images, selectors):
     return result
 
 
-def confirm_to_remove_exiting_container(image, yes_to_all=False, before_remove=None):
+def confirm_to_remove_exiting_container(
+    image, yes_to_all=False, before_remove=None, decision_only=False, recreate=False,
+):
     """Start a container for the given SDK image.
 
     before_remove, when given, runs on the container just before it is removed and returns
     False when it could not save something; interactively the user then decides whether to
-    remove the container anyway or keep it.
+    remove the container anyway or keep it. decision_only collects the choice without
+    callbacks or removal; recreate applies that choice without repeating the first prompt.
     """
     container_name = image.split("/")[-1].replace(":", "_")
 
@@ -3934,6 +3937,11 @@ def confirm_to_remove_exiting_container(image, yes_to_all=False, before_remove=N
 
     if container_name in existing:
         console.print(f"[yellow]⚠️  Container '{container_name}' already exists.[/yellow]")
+        if decision_only:
+            if yes_to_all:
+                return None
+            response = input("🗑️  Remove and recreate it? [Y/n]: ").strip().lower()
+            return None if response in {"", "y", "yes"} else container_name
         if yes_to_all:
             console.print(f"[cyan]Auto-removing '{container_name}' (yes_to_all=True).[/cyan]")
             if before_remove is not None and before_remove(container_name) is False:
@@ -3944,7 +3952,7 @@ def confirm_to_remove_exiting_container(image, yes_to_all=False, before_remove=N
             subprocess.run(["docker", "rm", "-f", container_name], check=False)
             console.print(f"✅ Removed old container '{container_name}'.", style="green")
         else:
-            resp = input("🗑️  Remove and recreate it? [Y/n]: ").strip().lower()
+            resp = "y" if recreate else input("🗑️  Remove and recreate it? [Y/n]: ").strip().lower()
             if resp in {"", "y", "yes"}:
                 if before_remove is not None and before_remove(container_name) is False:
                     keep = input("⚠️  Remove it anyway? [y/N]: ").strip().lower()

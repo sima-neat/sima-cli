@@ -179,6 +179,7 @@ class TestSdkImageDetection(unittest.TestCase):
              patch("sima_cli.sdk.install._setup_devkit_share", return_value=None), \
              patch("sima_cli.sdk.install._setup_sdk_extensions", return_value=None), \
              patch("sima_cli.sdk.install.confirm_to_remove_exiting_container", return_value="sdk-existing"), \
+             patch("sima_cli.sdk.install.container_has_cloudex_permissions", return_value=False), \
              patch("sima_cli.sdk.install.start_docker_container") as start:
             with self.assertRaisesRegex(RuntimeError, "Cannot apply --enable-cloudex-inside-sdk.*recreate"):
                 setup_and_start(enable_cloudex_inside_sdk=True, noninteractive=True)
@@ -3391,6 +3392,7 @@ table ip6 nm-shared-enx6c1ff720d573 {
              patch("sima_cli.sdk.install._setup_sdk_extensions", return_value="/home/u/sima-sdk-extensions"), \
              patch("sima_cli.sdk.install.confirm_to_remove_exiting_container", return_value=None), \
              patch("sima_cli.sdk.utils.platform.machine", return_value="x86_64"), \
+             patch("sima_cli.sdk.install.validate_cloudex_tun_device"), \
              patch("sima_cli.sdk.install.start_docker_container") as start_container:
             setup_and_start(**kwargs)
         self._ensure_colima = ensure_colima

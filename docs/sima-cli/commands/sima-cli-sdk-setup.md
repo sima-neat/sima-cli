@@ -18,7 +18,7 @@ sima-cli sdk setup [OPTIONS]
 | `-y, --yes` | Accept setup defaults; install Model Compiler from a local ZIP if available, otherwise online. |
 | `--devkit` | Configure DevKit integration for setup. Use '--devkit <IP>'. |
 | `--code-server-without-password` | Disable code-server password authentication and bind editor ports to 127.0.0.1 for an authenticated gateway. Requires container recreation. |
-| `--enable-cloudex-inside-sdk` | Allow CloudEx tunnels inside Neat SDK with NET_ADMIN and /dev/net/tun. Off by default; existing containers require recreation. |
+| `--enable-cloudex-inside-sdk` | Allow CloudEx tunnels inside Neat SDK with NET_ADMIN and /dev/net/tun. Off by default; containers missing these permissions require recreation. |
 | `--no-insight` | Start Neat SDK without Insight UI/video/WebRTC port mappings. |
 | `--insight-video-channels` | Number of Insight video channels to configure (four exposed ports per channel). (default: 4) |
 | `--no-model-compiler, --no-model-sdk` | Skip Model Compiler extension setup. --no-model-sdk is kept for compatibility. |
@@ -47,12 +47,20 @@ networking, changes can affect the Docker host. Enable it only for trusted SDK
 workloads that need to create CloudEx tunnel interfaces inside the container.
 It does not connect a CloudEx session automatically.
 
-For an existing container, back up files stored only inside the container and
-choose to recreate it when setup prompts. Restarting or keeping the existing
-container cannot apply these Docker permissions. Omitting the flag does not
-revoke permissions on an existing container; recreate it without the flag to
-return to the default permissions. The flag applies only to Neat SDK images;
-legacy SDK and ROS 2 containers receive no additional permissions.
+Setup inspects the permissions of a container you choose to keep, including a
+stopped container. If it already has `NET_ADMIN` and TUN device access, setup
+reuses it. Otherwise, back up files stored only inside the container and choose
+to recreate it. Setup validates all keep/recreate choices and checks the active
+Docker daemon's TUN device before removing any selected container. The device
+check also works when Docker runs in a Linux VM or on a remote host.
+
+`sima-cli sdk start` preserves CloudEx access from an existing enabled container,
+including when it recreates that container interactively or with `-y`/`-n`, and
+prints a preservation notice. It does not grant CloudEx access to a new or
+previously restricted container. To remove the permission, recreate the container
+using `sima-cli sdk setup` without the flag. Omitting the flag does not revoke
+permissions on a container you keep. The flag applies only to Neat SDK images;
+other SDK types receive no additional permissions.
 
 ## Arguments
 
@@ -92,7 +100,8 @@ Options:
                                   recreation.
   --enable-cloudex-inside-sdk     Allow CloudEx tunnels inside Neat SDK with
                                   NET_ADMIN and /dev/net/tun. Off by default;
-                                  existing containers require recreation.
+                                  containers missing these permissions require
+                                  recreation.
   --no-insight                    Start Neat SDK without Insight
                                   UI/video/WebRTC port mappings.
   --insight-video-channels INTEGER RANGE

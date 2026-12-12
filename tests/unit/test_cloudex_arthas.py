@@ -1693,3 +1693,16 @@ def test_devices_shows_full_ids_when_release_needs_them(leasing, complete):
     assert result.exit_code == 0, result.output
     assert (GRANT in result.output) is not complete
     assert GRANT[:8] in result.output
+
+
+def test_devices_full_ids_leave_the_table_readable_in_80_columns(leasing, monkeypatch):
+    # The full IDs follow the table rather than widening its first column,
+    # which would squeeze every other column down to an ellipsis.
+    monkeypatch.setenv("COLUMNS", "80")
+    leasing.devkits.return_value = ([_grant(state="requested")], False)
+
+    result = _invoke(["devices"])
+
+    assert result.exit_code == 0, result.output
+    assert "Standard" in result.output and "requested" in result.output
+    assert any(line.split()[:1] == [GRANT] for line in result.output.splitlines())

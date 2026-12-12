@@ -1570,20 +1570,14 @@ def _request_end_text(row):
     return "—"
 
 
-def _requests_table(rows, full_ids=False):
-    """One row per DevKit request: waiting, granted and over alike, newest first.
-
-    With full_ids each request's whole ID is shown, unwrapped so it can be
-    copied: where the listing is incomplete, release accepts nothing shorter.
-    """
+def _requests_table(rows):
+    """One row per DevKit request: waiting, granted and over alike, newest first."""
     table = Table("Request", "DevKit", "State", "Days", "Requested", "Ends", "Note",
                   title="Your DevKit requests", header_style="bold cyan",
                   border_style="bright_black")
-    table.columns[0].no_wrap = True
     for row in rows:
-        request_id = row.get("id")
         table.add_row(
-            request_id if full_ids and isinstance(request_id, str) else _short(request_id),
+            _short(row.get("id")),
             _cell(row.get("profile_name"), "Unknown"),
             _cell(_request_state_text(row)),
             _cell(_request_days(row)),
@@ -1609,7 +1603,15 @@ def _show_arthas_requests(environment):
                       "request{}.".format(_environment_suffix(environment)),
                       markup=False, soft_wrap=True)
         return
-    console.print(_requests_table(rows, full_ids=not complete))
+    console.print(_requests_table(rows))
+    if not complete:
+        # Release takes only a full ID here, and a 36-character column would
+        # squeeze the table unreadable, so the full IDs follow it one per line.
+        console.print("Full request IDs, for sima-cli cloudex release:", markup=False)
+        for row in rows:
+            if isinstance(row.get("id"), str):
+                console.print("  {}  {}".format(row["id"], row.get("profile_name") or "Unknown"),
+                              markup=False, soft_wrap=True)
     if any(row.get("state") in CONNECTABLE_STATES for row in rows):
         console.print("Connect with sima-cli cloudex connect{}.".format(
             _environment_suffix(environment)), markup=False, soft_wrap=True)

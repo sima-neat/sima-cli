@@ -1680,3 +1680,16 @@ def test_release_by_full_id_still_works_when_the_listing_is_incomplete(leasing, 
 
     assert result.exit_code == 0, result.output
     leasing.release.assert_called_once_with(GRANT)
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_devices_shows_full_ids_when_release_needs_them(leasing, complete):
+    # With an incomplete listing release takes only a full ID, so devices must
+    # show one; a complete listing keeps the short prefix release accepts.
+    leasing.devkits.return_value = ([_grant()], complete)
+
+    result = _invoke(["devices"])
+
+    assert result.exit_code == 0, result.output
+    assert (GRANT in result.output) is not complete
+    assert GRANT[:8] in result.output

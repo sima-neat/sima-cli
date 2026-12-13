@@ -92,7 +92,7 @@ pip install sima-cli
 | --- | --- |
 | [`sima-cli appzoo`](../../../sima-cli/commands/sima-cli-appzoo.md) | Отримайте доступ до прикладів програм із App Zoo. |
 | [`sima-cli bootimg`](../../../sima-cli/commands/sima-cli-bootimg.md) | Підготуйте завантажувальний образ для SiMa DevKit. |
-| [`sima-cli cloudex`](../../../sima-cli/commands/sima-cli-cloudex.md) | Підключіться до DevKit, виділеного вам, через зашифрований тунель. |
+| [`sima-cli cloudex`](../../../sima-cli/commands/sima-cli-cloudex.md) | Запросіть DevKit і підключіться до нього через зашифрований тунель. |
 | [`sima-cli device`](../../../sima-cli/commands/sima-cli-device.md) | Знайдіть пристрої, розташовані поблизу, в локальній мережі SiMa.ai. |
 | [`sima-cli download`](../../../sima-cli/commands/sima-cli-download.md) | Завантажте файл або цілу папку за вказаним URL-адресою. |
 | [`sima-cli install`](../../../sima-cli/commands/sima-cli-install.md) | Встановіть пакети SiMa. |
@@ -145,11 +145,14 @@ pip install sima-cli
 - [`sima-cli appzoo get`](../../../sima-cli/commands/sima-cli-appzoo-get.md)
 - [`sima-cli appzoo list`](../../../sima-cli/commands/sima-cli-appzoo-list.md)
 - [`sima-cli cloudex connect`](../../../sima-cli/commands/sima-cli-cloudex-connect.md)
+- [`sima-cli cloudex devices`](../../../sima-cli/commands/sima-cli-cloudex-devices.md)
 - [`sima-cli cloudex disconnect`](../../../sima-cli/commands/sima-cli-cloudex-disconnect.md)
 - [`sima-cli cloudex list`](../../../sima-cli/commands/sima-cli-cloudex-list.md)
 - [`sima-cli cloudex login`](../../../sima-cli/commands/sima-cli-cloudex-login.md)
 - [`sima-cli cloudex logout`](../../../sima-cli/commands/sima-cli-cloudex-logout.md)
 - [`sima-cli cloudex power-cycle`](../../../sima-cli/commands/sima-cli-cloudex-power-cycle.md)
+- [`sima-cli cloudex release`](../../../sima-cli/commands/sima-cli-cloudex-release.md)
+- [`sima-cli cloudex request`](../../../sima-cli/commands/sima-cli-cloudex-request.md)
 - [`sima-cli cloudex update`](../../../sima-cli/commands/sima-cli-cloudex-update.md)
 - [`sima-cli device discover`](../../../sima-cli/commands/sima-cli-device-discover.md)
 - [`sima-cli mla meminfo`](../../../sima-cli/commands/sima-cli-mla-meminfo.md)

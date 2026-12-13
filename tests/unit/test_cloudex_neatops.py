@@ -631,8 +631,10 @@ def test_command_api_enables_automatic_browser_login(monkeypatch):
 
 
 @pytest.mark.parametrize("arguments", [
-    ["request"], ["devices"], ["connect", "--allocation", AID], ["release", AID],
-    ["request", "--environment", "production"], ["devices", "--environment", "staging"],
+    ["connect", "--allocation", AID],
+    ["request", "--device", "device-id"], ["request", "--duration", "4h"],
+    ["request", "--cluster", "c"], ["request", "--verbose"],
+    ["devices", "--json"], ["devices", "--available-only"],
 ])
 def test_vulcan_lease_operations_require_internal_and_never_touch_vulcan(monkeypatch, arguments):
     api = Mock(side_effect=AssertionError("External command reached Vulcan"))
@@ -643,9 +645,7 @@ def test_vulcan_lease_operations_require_internal_and_never_touch_vulcan(monkeyp
     monkeypatch.setattr(commands, "_authorize_supported_host", authorize)
     result = CliRunner().invoke(commands.cloudex_group, arguments, env={"SIMA_CLI_INTERNAL": "0"})
     assert result.exit_code != 0
-    assert "requires -i" in result.output
-    # The refusal points at the external path, which is now bare connect (#444).
-    assert "sima-cli cloudex connect." in result.output
+    assert "requires -i" in result.output or "require -i" in result.output
     api.assert_not_called()
     store.assert_not_called()
     authorize.assert_not_called()
@@ -677,15 +677,26 @@ def test_key_based_operations_run_without_internal_and_never_touch_vulcan(monkey
 
 @pytest.mark.parametrize("arguments", [
     ["connect", "--environment", "staging"], ["login", "--environment", "staging"],
-    ["logout", "--environment", "staging"],
+    ["logout", "--environment", "staging"], ["devices", "--environment", "staging"],
+    ["request", "--environment", "staging"], ["release", "--environment", "staging"],
 ])
-def test_external_commands_cannot_select_a_vulcan_environment(monkeypatch, arguments):
+def test_external_environment_selects_arthas_and_never_vulcan(monkeypatch, arguments):
+    """Without -i, --environment picks the Developer Portal and Arthas pair (#491)."""
     api = Mock(side_effect=AssertionError("External command reached Vulcan"))
     monkeypatch.setattr(commands, "NeatOps", api)
-    monkeypatch.setattr(commands, "connect", Mock(side_effect=AssertionError("Unexpected connection")))
-    result = CliRunner().invoke(commands.cloudex_group, arguments, env={"SIMA_CLI_INTERNAL": "0"})
-    assert result.exit_code != 0
-    assert "requires -i" in result.output
+    monkeypatch.delenv("USE_STAGING_DEV_PORTAL", raising=False)
+    seen = []
+
+    def stop(*_args, **_kwargs):
+        from sima_cli.auth import devportal
+        seen.append((os.environ.get("USE_STAGING_DEV_PORTAL"), devportal.DEV_PORTAL))
+        raise CloudExError("stopped here")
+
+    monkeypatch.setattr(commands, "_arthas_api", stop)
+    monkeypatch.setattr("sima_cli.auth.devportal.login_external", stop)
+    monkeypatch.setattr("sima_cli.auth.auth0.clear_external_login_state", stop)
+    CliRunner().invoke(commands.cloudex_group, arguments, env={"SIMA_CLI_INTERNAL": "0"})
+    assert seen == [("true", "https://community-dev.sima.ai")]
     api.assert_not_called()
 
 
@@ -747,16 +758,26 @@ def test_external_cloudex_help_remains_available():
     assert "--duration" in result.output
 
 
-def test_external_login_cannot_select_internal_staging(monkeypatch):
+def test_external_production_contradicting_the_staging_variable_is_refused(monkeypatch):
     factory = Mock()
     portal_login = Mock()
     monkeypatch.setattr(commands, "NeatOps", factory)
     monkeypatch.setattr("sima_cli.auth.devportal.login_external", portal_login)
-    result = CliRunner().invoke(commands.cloudex_group, ["login", "--environment", "staging"], env={"SIMA_CLI_INTERNAL": "0"})
+    result = CliRunner().invoke(commands.cloudex_group, ["login", "--environment", "production"],
+                                env={"SIMA_CLI_INTERNAL": "0", "USE_STAGING_DEV_PORTAL": "true"})
     assert result.exit_code != 0
-    assert "requires -i" in result.output
+    assert "contradicts USE_STAGING_DEV_PORTAL" in result.output
     factory.assert_not_called()
     portal_login.assert_not_called()
+
+
+def test_external_staging_variable_alone_still_selects_staging(monkeypatch):
+    portal_login = Mock(return_value=object())
+    monkeypatch.setattr("sima_cli.auth.devportal.login_external", portal_login)
+    result = CliRunner().invoke(commands.cloudex_group, ["login", "--environment", "staging"],
+                                env={"SIMA_CLI_INTERNAL": "0", "USE_STAGING_DEV_PORTAL": "1"})
+    assert result.exit_code == 0, result.output
+    portal_login.assert_called_once_with(force=False, loginDocker=False)
 
 
 def test_internal_logout_preserves_developer_portal_credentials(monkeypatch):

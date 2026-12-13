@@ -1,5 +1,11 @@
 import base64
+import contextlib
 import json
+import os
+import select
+import signal
+import sys
+import time
 from unittest.mock import Mock, patch
 
 import pytest
@@ -170,6 +176,47 @@ def test_connect_reads_key_from_stdin_for_automation(monkeypatch):
 
     assert result.exit_code == 0, result.output
     decode.assert_called_once_with("encoded")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
+def test_key_stdin_at_a_terminal_does_not_echo_the_pasted_key():
+    import pty
+
+    script = (
+        "from sima_cli.cloudex import commands\n"
+        "commands.decode_key = lambda key: print('RECEIVED', len(key))\n"
+        "print('STARTED', flush=True)\n"
+        "commands._read_allocation_profile(key_stdin=True)\n"
+    )
+    pid, terminal = pty.fork()
+    if pid == 0:
+        os.execv(sys.executable, [sys.executable, "-c", script])
+    output = b""
+    pasted = False
+    deadline = time.monotonic() + 30
+    try:
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([terminal], [], [], 0.5)
+            if ready:
+                try:
+                    chunk = os.read(terminal, 4096)
+                except OSError:  # Linux reports a closed terminal this way.
+                    break
+                if not chunk:
+                    break
+                output += chunk
+            elif not pasted and b"STARTED" in output:
+                # Quiet after starting: the command is now waiting for the key.
+                os.write(terminal, b"pasted-secret-key\n")
+                pasted = True
+    finally:
+        os.close(terminal)
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+
+    assert b"RECEIVED 17" in output, output
+    assert b"pasted-secret-key" not in output
 
 
 def test_update_defaults_to_develop_and_reports_installed_version(monkeypatch):

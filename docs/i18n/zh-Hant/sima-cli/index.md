@@ -92,7 +92,7 @@ pip install sima-cli
 | --- | --- |
 | [`sima-cli appzoo`](../../../sima-cli/commands/sima-cli-appzoo.md) | 從 App Zoo 取得範例應用程式。 |
 | [`sima-cli bootimg`](../../../sima-cli/commands/sima-cli-bootimg.md) | 為 SiMa DevKit 準備一個可開機的映像檔。 |
-| [`sima-cli cloudex`](../../../sima-cli/commands/sima-cli-cloudex.md) | 透過加密通道連線到指派給您的 DevKit。 |
+| [`sima-cli cloudex`](../../../sima-cli/commands/sima-cli-cloudex.md) | 申請 DevKit，並透過加密通道連線。 |
 | [`sima-cli device`](../../../sima-cli/commands/sima-cli-device.md) | 在區域網路中搜尋附近的 SiMa.ai 裝置。 |
 | [`sima-cli download`](../../../sima-cli/commands/sima-cli-download.md) | 從指定的網址下載檔案或整個資料夾。 |
 | [`sima-cli install`](../../../sima-cli/commands/sima-cli-install.md) | 安裝 SiMa 套件。 |
@@ -147,11 +147,14 @@ pip install sima-cli
 - [`sima-cli appzoo get`](../../../sima-cli/commands/sima-cli-appzoo-get.md)
 - [`sima-cli appzoo list`](../../../sima-cli/commands/sima-cli-appzoo-list.md)
 - [`sima-cli cloudex connect`](../../../sima-cli/commands/sima-cli-cloudex-connect.md)
+- [`sima-cli cloudex devices`](../../../sima-cli/commands/sima-cli-cloudex-devices.md)
 - [`sima-cli cloudex disconnect`](../../../sima-cli/commands/sima-cli-cloudex-disconnect.md)
 - [`sima-cli cloudex list`](../../../sima-cli/commands/sima-cli-cloudex-list.md)
 - [`sima-cli cloudex login`](../../../sima-cli/commands/sima-cli-cloudex-login.md)
 - [`sima-cli cloudex logout`](../../../sima-cli/commands/sima-cli-cloudex-logout.md)
 - [`sima-cli cloudex power-cycle`](../../../sima-cli/commands/sima-cli-cloudex-power-cycle.md)
+- [`sima-cli cloudex release`](../../../sima-cli/commands/sima-cli-cloudex-release.md)
+- [`sima-cli cloudex request`](../../../sima-cli/commands/sima-cli-cloudex-request.md)
 - [`sima-cli cloudex update`](../../../sima-cli/commands/sima-cli-cloudex-update.md)
 - [`sima-cli device discover`](../../../sima-cli/commands/sima-cli-device-discover.md)
 - [`sima-cli mla meminfo`](../../../sima-cli/commands/sima-cli-mla-meminfo.md)

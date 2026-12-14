@@ -30,6 +30,7 @@ None.
 - [`sima-cli install`](./sima-cli-install.md): Install SiMa packages.
 - [`sima-cli login`](./sima-cli-login.md): Authenticate with the SiMa Developer Portal.
 - [`sima-cli logout`](./sima-cli-logout.md): Log out by deleting cached credentials and config files.
+- [`sima-cli media`](./sima-cli-media.md): List and download videos from the public Insight media catalog.
 - [`sima-cli mla`](./sima-cli-mla.md): Machine Learning Accelerator Utilities.
 - [`sima-cli models`](./sima-cli-models.md): Browse and download Model Registry artifacts from production by default.
 - [`sima-cli modelzoo`](./sima-cli-modelzoo.md): Access models from the Model Zoo.
@@ -71,6 +72,7 @@ Commands:
   install      Install SiMa packages.
   login        Authenticate with the SiMa Developer Portal.
   logout       Log out by deleting cached credentials and config files.
+  media        List and download videos from the Insight media catalog.
   mla          Machine Learning Accelerator Utilities.
   modelzoo     Access models from the Model Zoo.
   neat         Discover, download, and install Neat build artifacts.

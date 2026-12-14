@@ -98,6 +98,7 @@ pip install sima-cli
 | [`sima-cli install`](commands/sima-cli-install.md) | Install SiMa packages. |
 | [`sima-cli login`](commands/sima-cli-login.md) | Authenticate with the SiMa Developer Portal. |
 | [`sima-cli logout`](commands/sima-cli-logout.md) | Log out by deleting cached credentials and config files. |
+| [`sima-cli media`](commands/sima-cli-media.md) | List and download videos from the public Insight media catalog. |
 | [`sima-cli mla`](commands/sima-cli-mla.md) | Machine Learning Accelerator Utilities. |
 | [`sima-cli models`](commands/sima-cli-models.md) | Browse and download Model Registry artifacts from production by default. |
 | [`sima-cli modelzoo`](commands/sima-cli-modelzoo.md) | Access models from the Model Zoo. |
@@ -125,6 +126,7 @@ pip install sima-cli
 - [`sima-cli install`](commands/sima-cli-install.md)
 - [`sima-cli login`](commands/sima-cli-login.md)
 - [`sima-cli logout`](commands/sima-cli-logout.md)
+- [`sima-cli media`](commands/sima-cli-media.md)
 - [`sima-cli mla`](commands/sima-cli-mla.md)
 - [`sima-cli models`](commands/sima-cli-models.md)
 - [`sima-cli modelzoo`](commands/sima-cli-modelzoo.md)
@@ -155,6 +157,8 @@ pip install sima-cli
 - [`sima-cli cloudex request`](commands/sima-cli-cloudex-request.md)
 - [`sima-cli cloudex update`](commands/sima-cli-cloudex-update.md)
 - [`sima-cli device discover`](commands/sima-cli-device-discover.md)
+- [`sima-cli media get`](commands/sima-cli-media-get.md)
+- [`sima-cli media list`](commands/sima-cli-media-list.md)
 - [`sima-cli mla meminfo`](commands/sima-cli-mla-meminfo.md)
 - [`sima-cli models branches`](commands/sima-cli-models-branches.md)
 - [`sima-cli models download`](commands/sima-cli-models-download.md)

@@ -45,6 +45,7 @@ from sima_cli.vulcan import register_vulcan_commands
 from sima_cli.models import register_models_commands
 from sima_cli.peripherals import register_peripherals_commands
 from sima_cli.cloudex import register_cloudex_commands
+from sima_cli.media import register_media_commands
 from sima_cli.vulcan.commands import (
     ENV_METAVAR,
     _environment_shortcut_options,
@@ -111,7 +112,7 @@ def _rerun_current_command() -> None:
 
 
 # Command groups whose stdout is a machine-readable document: root diagnostics go to stderr for them.
-QUIET_STDOUT_SUBCOMMANDS = ("models", "peripherals")
+QUIET_STDOUT_SUBCOMMANDS = ("models", "peripherals", "media")
 # Command groups that only read the DevKit they run on: no PyPI update check and no Artifactory
 # gate before them, so they work offline and never prompt or exit early.
 LOCAL_ONLY_SUBCOMMANDS = ("peripherals",)
@@ -235,6 +236,7 @@ register_vulcan_commands(main)
 register_models_commands(main)
 register_peripherals_commands(main)
 register_cloudex_commands(main)
+register_media_commands(main)
 
 
 # ----------------------

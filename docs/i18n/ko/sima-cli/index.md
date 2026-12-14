@@ -98,6 +98,7 @@ pip install sima-cli
 | [`sima-cli install`](../../../sima-cli/commands/sima-cli-install.md) | SiMa 패키지를 설치합니다. |
 | [`sima-cli login`](../../../sima-cli/commands/sima-cli-login.md) | SiMa 개발자 포털을 통해 인증하세요. |
 | [`sima-cli logout`](../../../sima-cli/commands/sima-cli-logout.md) | 캐시된 자격 증명과 구성 파일을 삭제하여 로그아웃합니다. |
+| [`sima-cli media`](../../../sima-cli/commands/sima-cli-media.md) | 공개 Insight 미디어 카탈로그의 동영상을 나열하고 다운로드합니다. |
 | [`sima-cli mla`](../../../sima-cli/commands/sima-cli-mla.md) | 머신 러닝 가속기 유틸리티. |
 | [`sima-cli models`](../../../sima-cli/commands/sima-cli-models.md) | 기본적으로 프로덕션 Model Registry 아티팩트를 탐색하고 다운로드합니다. |
 | [`sima-cli modelzoo`](../../../sima-cli/commands/sima-cli-modelzoo.md) | Model Zoo에서 모델에 접근하세요. |
@@ -125,6 +126,7 @@ pip install sima-cli
 - [`sima-cli install`](../../../sima-cli/commands/sima-cli-install.md)
 - [`sima-cli login`](../../../sima-cli/commands/sima-cli-login.md)
 - [`sima-cli logout`](../../../sima-cli/commands/sima-cli-logout.md)
+- [`sima-cli media`](../../../sima-cli/commands/sima-cli-media.md)
 - [`sima-cli mla`](../../../sima-cli/commands/sima-cli-mla.md)
 - [`sima-cli models`](../../../sima-cli/commands/sima-cli-models.md)
 - [`sima-cli modelzoo`](../../../sima-cli/commands/sima-cli-modelzoo.md)
@@ -155,6 +157,8 @@ pip install sima-cli
 - [`sima-cli cloudex request`](../../../sima-cli/commands/sima-cli-cloudex-request.md)
 - [`sima-cli cloudex update`](../../../sima-cli/commands/sima-cli-cloudex-update.md)
 - [`sima-cli device discover`](../../../sima-cli/commands/sima-cli-device-discover.md)
+- [`sima-cli media get`](../../../sima-cli/commands/sima-cli-media-get.md)
+- [`sima-cli media list`](../../../sima-cli/commands/sima-cli-media-list.md)
 - [`sima-cli mla meminfo`](../../../sima-cli/commands/sima-cli-mla-meminfo.md)
 - [`sima-cli models branches`](../../../sima-cli/commands/sima-cli-models-branches.md)
 - [`sima-cli models download`](../../../sima-cli/commands/sima-cli-models-download.md)

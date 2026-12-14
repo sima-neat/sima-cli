@@ -207,10 +207,10 @@ sima-cli cloudex connect          # choose among your own DevKits
 sima-cli -i cloudex connect       # the same choice over your Vulcan allocations
 ```
 
-On Arthas you do not pick a board and cannot bring one into being: you ask the
-Developer Portal for a profile and a number of days, an operator approves it and
-names the board. So the list is a choice among what you already hold, never a
-search for a free board — `request` is Vulcan's, and stays behind `-i`. Each row
+On Arthas you do not pick a board and do not ask for one: an operator assigns
+you a DevKit, a board is booked for it at once, and you are emailed when it is
+ready. So the list is a choice among what you already hold, never a search for a
+free board — `request` is Vulcan's, and stays behind `-i`. Each row
 shows the profile, the granted board's hardware type and DevKit software release
 where the service reports them, the grant's state and when its term ends. Only
 `ready` and `connected` grants are listed; with none, the command says so and

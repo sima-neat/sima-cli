@@ -1,6 +1,6 @@
 import io
 import zipfile
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from click.testing import CliRunner
 
@@ -82,10 +82,10 @@ def test_update_from_vulcan_downloads_package_and_installs_wheel(tmp_path):
 
     wheel = tmp_path / "package" / "sima_cli-2.1.7-py3-none-any.whl"
     assert wheel.read_bytes() == b"wheel"
-    run.assert_called_once_with(
-        ["/usr/bin/python3", "-m", "pip", "install", "--force-reinstall", str(wheel)],
-        check=True,
-    )
+    assert run.call_args_list == [
+        call(["/usr/bin/python3", "-m", "pip", "install", "--upgrade", str(wheel)], check=True),
+        call(["/usr/bin/python3", "-m", "pip", "install", "--force-reinstall", "--no-deps", str(wheel)], check=True),
+    ]
     assert fake_client.urls == [
         "https://artifacts.neat.paconsultings.com/sima-cli/main/latest.tag",
         "https://artifacts.neat.paconsultings.com/sima-cli/main/abcdef123456/metadata.json",
@@ -208,3 +208,13 @@ class _FakeClient:
         if isinstance(value, dict):
             return value
         raise TypeError(f"Response for {url} is not JSON.")
+
+
+def test_update_from_pypi_installs_one_downloaded_release_for_both_steps():
+    with patch.object(selfupdate_module, "_is_windows", return_value=False), \
+         patch.object(selfupdate_module, "_download_wheel_from_pypi", return_value="/tmp/sima_cli-2.1.24-py3-none-any.whl") as download, \
+         patch.object(selfupdate_module, "_pip_install") as install:
+        selfupdate_module._update_from_pypi("/usr/bin/python3")
+
+    download.assert_called_once_with("/usr/bin/python3", version=None)
+    install.assert_called_once_with("/usr/bin/python3", "/tmp/sima_cli-2.1.24-py3-none-any.whl")

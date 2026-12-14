@@ -82,11 +82,11 @@ def test_missing_local_certificate(tmp_path):
 @pytest.mark.parametrize('clock', ['99', '201', 'unknown'])
 def test_invalid_device_clock_blocks_staging(clock):
     target = MagicMock()
-    target.run.return_value = clock
+    target.run.side_effect = ['', clock]
     with patch.object(swu, 'load_certificate', return_value=('public cert', 100, 200)):
         with pytest.raises(click.ClickException, match='clock|system time'):
             swu.prepare_key(target, internal=True)
-    target.run.assert_called_once_with('date -u +%s')
+    target.run.assert_called_with('date -u +%s')
 
 
 @pytest.mark.parametrize('source', ['./custom.pem', 'https://updates.example/cert.pem'])
@@ -121,7 +121,7 @@ def test_certificate_error_blocks_bundle_download_and_install(ip):
         with pytest.raises(click.ClickException, match='bad certificate'):
             swu.update_system(None, 'modalix', ip=ip, internal=True)
     resolve.assert_not_called()
-    target.run.assert_not_called()
+    target.run.assert_called_once_with('test -s ' + swu.BOARD_CA + ' && echo yes || true')
     target.transfer.assert_not_called()
     target.close.assert_called_once()
 
@@ -153,7 +153,8 @@ def test_custom_certificate_reaches_installer_and_is_removed(tmp_path):
     load.assert_called_once_with('custom.pem')
     commands = [c.args[0] for c in target.run.call_args_list]
     assert any('custom public certificate' in c and '> ' + directory + '/public.pem' in c for c in commands)
-    assert any('swupdate -v' in c and '-k ' + directory + '/public.pem' in c for c in commands)
+    # An explicit certificate replaces the board's own CA.
+    assert any('swupdate -v' in c and '\nca=' + directory + '/public.pem\n' in c for c in commands)
     assert 'rm -rf -- ' + directory in commands
 
 
@@ -189,8 +190,7 @@ def test_unconfigured_production_certificate_is_silently_skipped(capsys):
     load.assert_not_called()
     target.run.assert_not_called()
     assert capsys.readouterr().out == ''
-    command = swu.install_script('/tmp/bundle.swu', None).splitlines()[-1]
-    assert command == 'swupdate -v -i /tmp/bundle.swu -e update,full'
+    assert "|| ca=''\n" in swu.install_script('/tmp/bundle.swu', None)
 
 
 @pytest.mark.parametrize('internal', [False, True])

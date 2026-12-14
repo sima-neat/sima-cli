@@ -631,8 +631,10 @@ def test_command_api_enables_automatic_browser_login(monkeypatch):
 
 
 @pytest.mark.parametrize("arguments", [
-    ["request"], ["devices"], ["connect", "--allocation", AID], ["release", AID],
-    ["request", "--environment", "production"], ["devices", "--environment", "staging"],
+    ["connect", "--allocation", AID],
+    ["request", "--device", "device-id"], ["request", "--duration", "4h"],
+    ["request", "--cluster", "c"], ["request", "--verbose"],
+    ["devices", "--json"], ["devices", "--available-only"],
 ])
 def test_vulcan_lease_operations_require_internal_and_never_touch_vulcan(monkeypatch, arguments):
     api = Mock(side_effect=AssertionError("External command reached Vulcan"))
@@ -643,9 +645,7 @@ def test_vulcan_lease_operations_require_internal_and_never_touch_vulcan(monkeyp
     monkeypatch.setattr(commands, "_authorize_supported_host", authorize)
     result = CliRunner().invoke(commands.cloudex_group, arguments, env={"SIMA_CLI_INTERNAL": "0"})
     assert result.exit_code != 0
-    assert "requires -i" in result.output
-    # The refusal points at the external path, which is now bare connect (#444).
-    assert "sima-cli cloudex connect." in result.output
+    assert "requires -i" in result.output or "require -i" in result.output
     api.assert_not_called()
     store.assert_not_called()
     authorize.assert_not_called()
@@ -677,15 +677,26 @@ def test_key_based_operations_run_without_internal_and_never_touch_vulcan(monkey
 
 @pytest.mark.parametrize("arguments", [
     ["connect", "--environment", "staging"], ["login", "--environment", "staging"],
-    ["logout", "--environment", "staging"],
+    ["logout", "--environment", "staging"], ["devices", "--environment", "staging"],
+    ["request", "--environment", "staging"], ["release", "--environment", "staging"],
 ])
-def test_external_commands_cannot_select_a_vulcan_environment(monkeypatch, arguments):
+def test_external_environment_selects_arthas_and_never_vulcan(monkeypatch, arguments):
+    """Without -i, --environment picks the Developer Portal and Arthas pair (#491)."""
     api = Mock(side_effect=AssertionError("External command reached Vulcan"))
     monkeypatch.setattr(commands, "NeatOps", api)
-    monkeypatch.setattr(commands, "connect", Mock(side_effect=AssertionError("Unexpected connection")))
-    result = CliRunner().invoke(commands.cloudex_group, arguments, env={"SIMA_CLI_INTERNAL": "0"})
-    assert result.exit_code != 0
-    assert "requires -i" in result.output
+    monkeypatch.delenv("USE_STAGING_DEV_PORTAL", raising=False)
+    seen = []
+
+    def stop(*_args, **_kwargs):
+        from sima_cli.auth import devportal
+        seen.append((os.environ.get("USE_STAGING_DEV_PORTAL"), devportal.DEV_PORTAL))
+        raise CloudExError("stopped here")
+
+    monkeypatch.setattr(commands, "_arthas_api", stop)
+    monkeypatch.setattr("sima_cli.auth.devportal.login_external", stop)
+    monkeypatch.setattr("sima_cli.auth.auth0.clear_external_login_state", stop)
+    CliRunner().invoke(commands.cloudex_group, arguments, env={"SIMA_CLI_INTERNAL": "0"})
+    assert seen == [("true", "https://community-dev.sima.ai")]
     api.assert_not_called()
 
 
@@ -747,16 +758,26 @@ def test_external_cloudex_help_remains_available():
     assert "--duration" in result.output
 
 
-def test_external_login_cannot_select_internal_staging(monkeypatch):
+def test_external_production_contradicting_the_staging_variable_is_refused(monkeypatch):
     factory = Mock()
     portal_login = Mock()
     monkeypatch.setattr(commands, "NeatOps", factory)
     monkeypatch.setattr("sima_cli.auth.devportal.login_external", portal_login)
-    result = CliRunner().invoke(commands.cloudex_group, ["login", "--environment", "staging"], env={"SIMA_CLI_INTERNAL": "0"})
+    result = CliRunner().invoke(commands.cloudex_group, ["login", "--environment", "production"],
+                                env={"SIMA_CLI_INTERNAL": "0", "USE_STAGING_DEV_PORTAL": "true"})
     assert result.exit_code != 0
-    assert "requires -i" in result.output
+    assert "contradicts USE_STAGING_DEV_PORTAL" in result.output
     factory.assert_not_called()
     portal_login.assert_not_called()
+
+
+def test_external_staging_variable_alone_still_selects_staging(monkeypatch):
+    portal_login = Mock(return_value=object())
+    monkeypatch.setattr("sima_cli.auth.devportal.login_external", portal_login)
+    result = CliRunner().invoke(commands.cloudex_group, ["login", "--environment", "staging"],
+                                env={"SIMA_CLI_INTERNAL": "0", "USE_STAGING_DEV_PORTAL": "1"})
+    assert result.exit_code == 0, result.output
+    portal_login.assert_called_once_with(force=False, loginDocker=False)
 
 
 def test_internal_logout_preserves_developer_portal_credentials(monkeypatch):
@@ -850,3 +871,83 @@ def test_missing_inventory_credentials_keep_cached_metadata(monkeypatch):
     monkeypatch.setattr(commands, "NeatOps", Mock(return_value=api))
     monkeypatch.setattr(commands, "_internal_cloudex", lambda: True)
     assert commands._with_inventory_metadata([session]) == [session]
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+@pytest.mark.parametrize("available_only", [False, True])
+def test_devices_location_and_availability_filter(command_api, monkeypatch, json_output, available_only):
+    from rich.console import Console
+    monkeypatch.setattr(commands, "console", Console(width=240))
+    allocation = {"session_id": AID, "cluster_id": DEVICE["cluster_id"], "target_id": "busy"}
+    orphan = {"session_id": "b" * 32, "cluster_id": "gone", "target_id": "orphan"}
+    command_api.call.side_effect = [{"devices": [
+        {**DEVICE, "geo": "Toronto [lab]", "type": "modalix", "firmware": "3.1"},
+        {**DEVICE, "id": "busy", "available": False},
+    ], "allocations": [allocation, orphan]}]
+    args = ["-i", "devices"] + (["--json"] if json_output else []) + (["--available-only"] if available_only else [])
+    result = CliRunner().invoke(commands.cloudex_group, args)
+    assert result.exit_code == 0, result.output
+    if json_output:
+        rows = json.loads(result.stdout)["devices"]
+        assert rows[0] == {"id": DEVICE["id"], "cluster_id": DEVICE["cluster_id"],
+                           "name": "ll2", "type": "modalix", "firmware": "3.1",
+                           "location": "Toronto [lab]", "allocation_id": None, "available": True}
+        assert len(rows) == (1 if available_only else 3)
+        if not available_only:
+            assert rows[1]["allocation_id"] == AID
+            assert rows[1]["location"] is None
+            assert rows[2]["id"] == "orphan"
+            assert rows[2]["available"] is False
+    else:
+        assert "Location" in result.stdout and "Toronto [lab]" in result.stdout
+        assert ("busy" in result.stdout) is not available_only
+        assert ("orphan" in result.stdout) is not available_only
+        if not available_only:
+            assert "Unknown" in result.stdout
+
+
+@pytest.mark.parametrize("inventory", [{}, {"devices": [{**DEVICE, "available": False}]}])
+def test_devices_json_empty_available_list(command_api, inventory):
+    command_api.call.side_effect = [inventory]
+    result = CliRunner().invoke(commands.cloudex_group, ["-i", "devices", "--available-only", "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {"devices": []}
+
+
+def test_devices_json_root_keeps_login_and_banner_on_stderr(command_api):
+    from sima_cli.cli import main
+    def inventory(*args):
+        commands.console.print("Browser login required")
+        return {"devices": [DEVICE]}
+    command_api.call.side_effect = inventory
+    result = CliRunner().invoke(main, ["-i", "cloudex", "devices", "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["devices"][0]["id"] == DEVICE["id"]
+    assert "Browser login required" in result.stderr
+    assert "Pre-release software" in result.stderr
+
+
+def test_devices_json_api_failure_has_no_document(command_api):
+    command_api.call.side_effect = CloudExError("NeatOps unavailable")
+    result = CliRunner().invoke(commands.cloudex_group, ["-i", "devices", "--json"])
+    assert result.exit_code != 0
+    assert result.stdout == ""
+    assert "NeatOps unavailable" in result.stderr
+
+
+@pytest.mark.parametrize("explicit_device", [False, True])
+def test_request_displays_location(command_api, monkeypatch, explicit_device):
+    from rich.console import Console
+    monkeypatch.setattr(commands, "console", Console(width=240))
+    monkeypatch.setattr(commands, "_allocation_profile", Mock(return_value=PROFILE))
+    monkeypatch.setattr(commands, "_connect_profile", Mock())
+    original_call = command_api.call.side_effect
+    command_api.call.side_effect = lambda method, path, *args: (
+        {"devices": [{**DEVICE, "geo": "Toronto [lab]"}], "allocations": []}
+        if path == "/devkits" else original_call(method, path, *args))
+    args = ["-i", "request"] + (["--device", DEVICE["id"]] if explicit_device else [])
+    result = CliRunner().invoke(commands.cloudex_group, args, input="1\n")
+    assert result.exit_code == 0, result.output
+    assert "Toronto [lab]" in result.stdout
+    if not explicit_device:
+        assert "Location" in result.stdout

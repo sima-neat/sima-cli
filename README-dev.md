@@ -265,6 +265,8 @@ new login. `cloudex login` is also available explicitly. Examples:
 ```bash
 sima-cli -i cloudex login
 sima-cli -i cloudex devices
+sima-cli -i cloudex devices --available-only
+sima-cli -i cloudex devices --json --available-only
 sima-cli -i cloudex request --duration 4h
 # Or choose a specific available device:
 # sima-cli -i cloudex request --device DEVICE_ID --cluster APPLIANCE_ID --duration 1h
@@ -272,6 +274,18 @@ sima-cli -i cloudex connect --allocation ALLOCATION_ID
 sima-cli -i cloudex release ALLOCATION_ID
 sima-cli -i cloudex logout
 ```
+
+The `devices` table and interactive `request` selection include a Location
+column, with `Unknown` when the service supplies no location. The request
+allocation summary also includes location.
+
+`devices --json` writes one JSON document to stdout with a `devices` array.
+Each entry contains `id`, `cluster_id`, `name`, `type`, `firmware`, `location`,
+`allocation_id`, and boolean `available`; missing metadata and allocation IDs
+are `null`. Allocations whose devices disappeared from inventory remain listed
+with `available: false`. `--available-only` filters unavailable entries from
+both table and JSON output. An empty result is `{"devices": []}`. Login messages
+and the pre-release notice go to stderr, leaving stdout parseable.
 
 Use `-i` together with `--environment staging` to select Vulcan staging.
 Production and staging credentials are stored separately. Login opens the browser on the same computer as the CLI and

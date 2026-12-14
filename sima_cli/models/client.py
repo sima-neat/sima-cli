@@ -541,11 +541,6 @@ class RegistryClient:
             if isinstance(model, dict) and model.get("id")
             and (model_id is None or model["id"] == model_id)
         }
-        if for_download and model_id in definitions:
-            reason = download_block_reason(definitions[model_id].get("license"))
-            if reason:
-                raise ModelRegistryError(f"Model {model_id!r} is not downloadable: {reason}")
-
         query_terms = (query or "").strip().lower().split()
 
         def matches(model: Dict[str, Any], profile: str) -> bool:
@@ -574,6 +569,12 @@ class RegistryClient:
             and matches(model, package["build_profile_id"])
             and (model_id, package["build_profile_id"]) not in deployments
         ]
+        if for_download and model_id in definitions and (references or deployments):
+            reason = download_block_reason(definitions[model_id].get("license"))
+            if reason:
+                raise ModelRegistryError(
+                    f"Model {model_id!r} is not downloadable: {reason}", code="not_downloadable"
+                )
         for (model_id, profile), selection in deployments.items():
             roots = selection["artifacts"]
             packages = [root for root in roots if root.get("package_id")]

@@ -10,6 +10,7 @@ import requests
 from urllib.parse import urlparse
 from tqdm import tqdm
 from typing import List
+from sima_cli.utils import tls
 from sima_cli.utils.config import get_auth_token
 from sima_cli.auth.login import login
 from sima_cli.install.github_assets import download_github_asset
@@ -70,10 +71,11 @@ def _list_directory_files(url: str, internal: bool = False) -> List[str]:
 
         if internal:
             session = requests.Session()
+            tls.apply_policy(session)
             session.trust_env = False
             response = session.get(url, headers=headers, timeout=10)
         else:
-            response = requests.get(url, headers=headers, timeout=10)
+            response = tls.request("GET", url, headers=headers, timeout=10)
         response.raise_for_status()
 
         if "text/html" not in response.headers.get("Content-Type", ""):
@@ -127,6 +129,7 @@ def download_file_from_url(url: str, dest_folder: str = ".", internal: bool = Fa
             if auth_token:
                 headers["Authorization"] = f"Bearer {auth_token}"
             session = requests.Session()
+            tls.apply_policy(session)
             session.trust_env = False
             request_fn = session.get
             head_fn = session.head
@@ -139,6 +142,7 @@ def download_file_from_url(url: str, dest_folder: str = ".", internal: bool = Fa
             return download_github_asset(url, token=token)
         else:
             session = requests.Session()
+            tls.apply_policy(session)
             if parsed_url.hostname == 'artifacts.neat.sima.ai':
                 session.trust_env = False
             request_fn = session.get
@@ -258,6 +262,7 @@ def check_url_available(url: str, internal: bool = False) -> bool:
             if auth_token:
                 headers["Authorization"] = f"Bearer {auth_token}"
             session = requests.Session()
+            tls.apply_policy(session)
             session.trust_env = False  # Ignore .netrc and other env-based config
             head_fn = session.head
         elif 'https://docs.sima.ai' in url or 'https://docs-dev.sima.ai':
@@ -265,6 +270,7 @@ def check_url_available(url: str, internal: bool = False) -> bool:
             head_fn = session.head
         else:
             session = requests.Session()
+            tls.apply_policy(session)
             head_fn = session.head
 
         resp = head_fn(url, headers=headers, timeout=10, allow_redirects=True)

@@ -160,7 +160,7 @@ compatibility:
             f"https://codeload.github.com/sima-neat/sentinel/tar.gz/{sha}",
         )
 
-    @patch("sima_cli.playbooks.manager.requests.get")
+    @patch("sima_cli.playbooks.manager.tls.request")
     def test_repo_archive_download_uses_archive_extension(self, mock_get):
         response = MagicMock(status_code=200)
         response.iter_content.return_value = [b"archive"]

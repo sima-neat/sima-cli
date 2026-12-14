@@ -43,7 +43,7 @@ class TestAuth0AccessTokenRequirements(unittest.TestCase):
 
         with patch("sys.stderr", new_callable=io.StringIO) as stderr, \
              patch.object(auth0.time, "sleep", side_effect=first_sleep), \
-             patch.object(auth0.requests, "post", return_value=response), \
+             patch.object(auth0.tls, "request", return_value=response), \
              patch.object(auth0, "save_tokens"):
             tokens = auth0.poll_for_token(auth_cfg, "device-code", 5)
 
@@ -58,7 +58,7 @@ class TestAuth0AccessTokenRequirements(unittest.TestCase):
 
         with patch("sys.stderr", new_callable=io.StringIO) as stderr, \
              patch.object(auth0.time, "sleep"), \
-             patch.object(auth0.requests, "post",
+             patch.object(auth0.tls, "request",
                           side_effect=[requests.Timeout("read timed out"), authorized]) as post, \
              patch.object(auth0, "save_tokens"):
             tokens = auth0.poll_for_token(auth_cfg, "device-code", 5, expires_in=900)
@@ -76,7 +76,7 @@ class TestAuth0AccessTokenRequirements(unittest.TestCase):
         with patch("sys.stderr", new_callable=io.StringIO) as stderr, \
              patch.object(auth0.time, "sleep"), \
              patch.object(auth0.time, "monotonic", side_effect=lambda: next(clock)), \
-             patch.object(auth0.requests, "post",
+             patch.object(auth0.tls, "request",
                           side_effect=requests.ConnectionError("network is unreachable")) as post, \
              self.assertRaises(SystemExit):
             auth0.poll_for_token(auth_cfg, "device-code", 5, expires_in=900)
@@ -90,7 +90,7 @@ class TestAuth0AccessTokenRequirements(unittest.TestCase):
         response = Mock(status_code=200)
         response.json.return_value = {"device_code": "device-code"}
 
-        with patch.object(auth0.requests, "post", return_value=response) as post:
+        with patch.object(auth0.tls, "request", return_value=response) as post:
             self.assertEqual(auth0.request_device_code(auth_cfg), {"device_code": "device-code"})
 
         self.assertEqual(post.call_args.kwargs["timeout"], auth0.AUTH_HTTP_TIMEOUT)
@@ -100,7 +100,7 @@ class TestAuth0AccessTokenRequirements(unittest.TestCase):
                     "DEVICE_CODE_URL": "https://auth.example/device"}
 
         with patch("sys.stderr", new_callable=io.StringIO) as stderr, \
-             patch.object(auth0.requests, "post", side_effect=requests.ConnectTimeout("timed out")), \
+             patch.object(auth0.tls, "request", side_effect=requests.ConnectTimeout("timed out")), \
              self.assertRaises(requests.ConnectTimeout):
             auth0.request_device_code(auth_cfg)
 

@@ -35,17 +35,17 @@ def response_for(data):
 
 @pytest.mark.parametrize('source', [cert.INTERNAL_SIGNING_CERT_URL, cert.PRODUCTION_SIGNING_CERT_URL, 'https://updates.example/cert.pem', 'http://updates.example/cert.pem'])
 def test_default_and_custom_url(source, pem):
-    with patch.object(cert.requests, 'get', return_value=response_for(pem)) as get:
+    with patch.object(cert.tls, 'request', return_value=response_for(pem)) as get:
         text, before, after = cert.load_certificate(source)
     assert text.encode() == pem
     assert before < datetime.now(timezone.utc).timestamp() < after
-    get.assert_called_once_with(source, stream=True, timeout=(10, 30))
+    get.assert_called_once_with('GET', source, stream=True, timeout=(10, 30))
 
 
 def test_local_file_is_read_without_network(tmp_path, pem):
     path = tmp_path / 'my certificate.pem'
     path.write_bytes(pem)
-    with patch.object(cert.requests, 'get') as get:
+    with patch.object(cert.tls, 'request') as get:
         assert cert.load_certificate(str(path))[0].encode() == pem
     get.assert_not_called()
     assert path.read_bytes() == pem
@@ -54,21 +54,21 @@ def test_local_file_is_read_without_network(tmp_path, pem):
 @pytest.mark.parametrize('data', [b'', b'<html>not found</html>', b'-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----',
     b'-----BEGIN CERTIFICATE-----\ninvalid\n-----END CERTIFICATE-----', b'x' * (cert.MAX_CERTIFICATE_BYTES + 1)])
 def test_invalid_response_rejected(data):
-    with patch.object(cert.requests, 'get', return_value=response_for(data)):
+    with patch.object(cert.tls, 'request', return_value=response_for(data)):
         with pytest.raises(click.ClickException, match='Cannot load SWUpdate signing certificate'):
             cert.load_certificate(cert.INTERNAL_SIGNING_CERT_URL)
 
 
 def test_extra_certificates_or_private_keys_rejected(pem):
     for extra in (pem, b'-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----', b'junk'):
-        with patch.object(cert.requests, 'get', return_value=response_for(pem + extra)):
+        with patch.object(cert.tls, 'request', return_value=response_for(pem + extra)):
             with pytest.raises(click.ClickException):
                 cert.load_certificate(cert.INTERNAL_SIGNING_CERT_URL)
 
 
 @pytest.mark.parametrize('error', [requests.Timeout('timeout'), requests.HTTPError('403 Forbidden')])
 def test_failed_request_does_not_fall_back(error):
-    with patch.object(cert.requests, 'get', side_effect=error) as get:
+    with patch.object(cert.tls, 'request', side_effect=error) as get:
         with pytest.raises(click.ClickException, match='--signing-cert'):
             cert.load_certificate(cert.INTERNAL_SIGNING_CERT_URL)
     assert get.call_count == 1

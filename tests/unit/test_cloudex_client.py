@@ -142,7 +142,7 @@ def test_api_signs_allocation_scoped_request(monkeypatch, environment, restored)
     response = Mock(ok=True)
     response.json.return_value = {"status": "connected_direct"}
     request = Mock(return_value=response)
-    monkeypatch.setattr(client.requests, "request", request)
+    monkeypatch.setattr(client.tls, "request", request)
     profile = allocation_profile(environment)
     # Routing must use api_url, independently of the descriptive environment.
     profile["api_url"] = "https://independent-backend.example.test"
@@ -1475,7 +1475,7 @@ def test_transient_failures_preserve_an_unverified_link(tmp_path, monkeypatch, f
     monkeypatch.setattr(client, "_forwarder_running", lambda _: True)
     monkeypatch.setattr(client.time, "sleep", lambda _: None)
     if isinstance(failure, client.requests.RequestException):
-        monkeypatch.setattr(client.requests, "request", Mock(side_effect=failure))
+        monkeypatch.setattr(client.tls, "request", Mock(side_effect=failure))
     else:
         monkeypatch.setattr(client.CloudExAPI, "from_session", Mock(side_effect=failure))
     disconnect = Mock()
@@ -1677,7 +1677,7 @@ def test_reconnecting_api_check_stops_at_its_transport_deadline(tmp_path, monkey
         now[0] += 3
         raise client.requests.Timeout("timed out")
     request = Mock(side_effect=timeout)
-    monkeypatch.setattr(client.requests, "request", request)
+    monkeypatch.setattr(client.tls, "request", request)
     assert client._remote_status(session_record(), client.SessionStore(tmp_path / "cloudex"), deadline=now[0] + 3) == "unavailable"
     request.assert_called_once()
 
@@ -1715,7 +1715,7 @@ def test_http_status_failure_preserves_only_transient_control_plane_errors(tmp_p
     monkeypatch.setattr(client, "_forwarder_running", lambda _: True)
     monkeypatch.setattr(client.time, "sleep", lambda _: None)
     request = Mock(return_value=Mock(ok=False, status_code=http_status, text="service error"))
-    monkeypatch.setattr(client.requests, "request", request)
+    monkeypatch.setattr(client.tls, "request", request)
     disconnect = Mock()
     monkeypatch.setattr(client, "disconnect_session", disconnect)
 
@@ -1739,7 +1739,7 @@ def test_local_api_failures_do_not_claim_a_server_response(tmp_path, monkeypatch
     monkeypatch.setattr(client, "_forwarder_running", lambda _: True)
     monkeypatch.setattr(client.time, "sleep", lambda _: None)
     if isinstance(failure, client.requests.RequestException):
-        monkeypatch.setattr(client.requests, "request", Mock(side_effect=failure))
+        monkeypatch.setattr(client.tls, "request", Mock(side_effect=failure))
     else:
         monkeypatch.setattr(client.CloudExAPI, "from_session", Mock(side_effect=failure))
     result = client.inspect_session(session_record(), client.SessionStore(tmp_path / "cloudex"))
@@ -1790,7 +1790,7 @@ def test_immediate_api_failures_keep_their_classification_at_recovery_deadline(t
         request.side_effect = failure
     else:
         request.return_value = Mock(ok=False, status_code=failure, text="service error")
-    monkeypatch.setattr(client.requests, "request", request)
+    monkeypatch.setattr(client.tls, "request", request)
     store = client.SessionStore(tmp_path / "cloudex")
     session = session_record()
     store.write(session)
@@ -1844,7 +1844,7 @@ def test_creation_deadline_with_already_active_response_still_runs_cleanup(tmp_p
     request = Mock(return_value=Mock(ok=False, status_code=409, text=json.dumps({
         "error": "an ICE session is already active for this allocation",
     })))
-    monkeypatch.setattr(client.requests, "request", request)
+    monkeypatch.setattr(client.tls, "request", request)
     store = client.SessionStore(tmp_path / "cloudex")
     cleanup = Mock(side_effect=lambda session, *_args, **_kwargs: store.delete(session["session_id"]))
     monkeypatch.setattr(client, "disconnect_session", cleanup)
@@ -1866,7 +1866,7 @@ def test_network_failure_cause_survives_deadline_backoff(monkeypatch, preserve, 
     def fail(*_args, **_kwargs):
         now[0] += request_elapsed
         raise failure
-    monkeypatch.setattr(client.requests, "request", Mock(side_effect=fail))
+    monkeypatch.setattr(client.tls, "request", Mock(side_effect=fail))
     api = client.CloudExAPI.from_profile(allocation_profile())
     with pytest.raises(client.CloudExError) as exc:
         api.call("GET", "/v1/p2p/ice-sessions/" + "a" * 32,

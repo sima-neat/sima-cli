@@ -35,7 +35,10 @@ Usage: sima-cli tls-info [OPTIONS]
   support it. With --probe, connects directly to each endpoint and reports
   what was negotiated. The key-exchange group, and with it post-quantum
   status, is reported only when this Python can read it; otherwise it is
-  "unknown". Exits with status 1 when a probe fails.
+  "unknown". Some sima-cli clients ignore REQUESTS_CA_BUNDLE and the proxy
+  variables; when a CA bundle variable is set, each probe is also checked
+  against certifi alone, as those clients see it. Exits with status 1 when a
+  probe fails.
 
 Options:
   --probe URL            Handshake with this https:// URL and report the

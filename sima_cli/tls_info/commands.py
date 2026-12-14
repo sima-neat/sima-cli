@@ -5,7 +5,7 @@ import sys
 
 import click
 
-from .diagnostics import UNKNOWN, probe, runtime_identity
+from .diagnostics import TRUST_ENV_FALSE_CLIENTS, UNKNOWN, parse_probe_url, probe, runtime_identity
 
 GROUP_NOTE = ("Key-exchange group is unknown: this Python cannot report it (SSLSocket.group needs Python 3.15+). "
               "TLS 1.3 or an AES cipher does not imply post-quantum key exchange.")
@@ -34,17 +34,28 @@ def _echo_identity(identity):
             click.echo("  {}={}".format(name, value))
 
 
+def _ignoring_clients():
+    return ", ".join(TRUST_ENV_FALSE_CLIENTS)
+
+
 def _echo_probe(result):
     click.echo("")
     click.echo("Probe {} ({})".format(result["origin"], result["connection"]))
     if result["proxy"]:
-        click.echo("  sima-cli traffic to this host goes through proxy {}; "
-                   "the session through it may be terminated by the proxy.".format(result["proxy"]))
+        click.echo("  Clients that honor the proxy settings reach this host through {}, and the session "
+                   "through it may be terminated by the proxy.".format(result["proxy"]))
+        click.echo("  Clients that ignore them ({}) connect directly, as this probe does.".format(_ignoring_clients()))
+    ignoring = result.get("ignoring_environment")
+    if ignoring:
+        outcome = "OK" if ignoring["ok"] else "Failed ({}): {}".format(
+            ignoring["error"]["kind"], ignoring["error"]["message"])
+        click.echo("  Clients that ignore REQUESTS_CA_BUNDLE and CURL_CA_BUNDLE ({}) verify against {}: {}".format(
+            _ignoring_clients(), ignoring["ca_bundle"], outcome))
     if not result["ok"]:
         click.echo("  Failed ({}): {}".format(result["error"]["kind"], result["error"]["message"]))
         if result["proxy"] and result["error"]["kind"] in ("connection_failed", "timeout", "name_resolution"):
-            click.echo("  The probe connects directly; sima-cli itself goes through the proxy above "
-                       "and may still reach this host.")
+            click.echo("  The probe connects directly; clients that use the proxy above may still reach "
+                       "this host.")
         return
     click.echo("  Protocol      {}".format(result["tls_version"]))
     click.echo("  Cipher        {}".format(result["cipher"]))
@@ -76,16 +87,18 @@ def tls_info(probe_urls, timeout, as_json):
     support it. With --probe, connects directly to each endpoint and reports
     what was negotiated. The key-exchange group, and with it post-quantum
     status, is reported only when this Python can read it; otherwise it is
-    "unknown". Exits with status 1 when a probe fails.
+    "unknown". Some sima-cli clients ignore REQUESTS_CA_BUNDLE and the proxy
+    variables; when a CA bundle variable is set, each probe is also checked
+    against certifi alone, as those clients see it. Exits with status 1 when a
+    probe fails.
     """
     for url in probe_urls:
-        if not url.lower().startswith("https://"):
-            raise click.BadParameter("{!r} is not an https:// URL".format(url), param_hint="--probe")
+        try:
+            parse_probe_url(url)
+        except ValueError as exc:  # not https://, no host, or a bad port
+            raise click.BadParameter("{!r}: {}".format(url, exc), param_hint="--probe")
     identity = runtime_identity()
-    try:
-        results = [probe(url, timeout=timeout) for url in probe_urls]
-    except ValueError as exc:  # an unparseable host or port
-        raise click.BadParameter(str(exc), param_hint="--probe")
+    results = [probe(url, timeout=timeout) for url in probe_urls]
     if as_json:
         click.echo(json.dumps({"runtime": identity, "probes": results}, indent=2))
     else:

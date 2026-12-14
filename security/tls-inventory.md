@@ -33,6 +33,23 @@ only where Python can read it (`SSLSocket.group`, Python 3.15+); elsewhere the g
 status are `unknown`. A probe connects directly and says when sima-cli's own traffic to that host would
 go through a proxy instead.
 
+Not every client reads the environment. These set `trust_env = False`, so they ignore
+`REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` and every proxy variable: they verify against certifi and
+connect directly.
+
+* Downloads from `artifacts.neat.sima.ai` and internal Artifactory (`sima_cli/download/downloader.py`).
+* Parallel downloads when no session is passed in (`sima_cli/download/parallel.py`).
+* Model Zoo (`sima_cli/model_zoo/model.py`) and App Zoo (`sima_cli/app_zoo/app.py`).
+* Update and SWU indexes (`sima_cli/update/query.py`, `sima_cli/update/host.py`,
+  `sima_cli/update/swu_artifacts.py`).
+* The Artifactory helpers (`sima_cli/utils/artifactory.py`) and the Artifactory container-tag lookup
+  (`sima_cli/utils/container_registries.py`).
+
+A private CA or a proxy configured only in the environment therefore does not reach them. `tls-info`
+says so in its probe output. When a CA bundle variable is set, it also repeats each handshake against
+certifi alone (`ignoring_environment` in `--json`), so the report shows what these clients will see.
+The `trust_env` choice itself predates the TLS policy.
+
 ## Python HTTPS clients
 
 | Consumer | Source | Library | Destination | Policy |

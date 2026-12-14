@@ -400,6 +400,7 @@ jobs:
       - resolve-vulcan-config
       - build
       - compatibility-test
+      - unit-tests
     uses: sima-neat/.github/.github/workflows/vulcan-publish-artifacts.yml@main
     with:
       aws_region: ${{ needs.resolve-vulcan-config.outputs.aws_region }}

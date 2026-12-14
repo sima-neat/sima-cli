@@ -16,7 +16,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import requests
 import urllib3
-from requests.utils import DEFAULT_CA_BUNDLE_PATH, get_environ_proxies, select_proxy
+from requests.utils import DEFAULT_CA_BUNDLE_PATH, extract_zipped_paths, get_environ_proxies, select_proxy
 
 from sima_cli.__version__ import __version__
 from sima_cli.utils import tls
@@ -26,6 +26,11 @@ UNKNOWN = "unknown"
 CA_BUNDLE_VARIABLES = ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
 OPENSSL_TRUST_VARIABLES = ("SSL_CERT_FILE", "SSL_CERT_DIR")
 PROXY_VARIABLES = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY")
+# Clients that set trust_env = False: they ignore REQUESTS_CA_BUNDLE, CURL_CA_BUNDLE and every proxy
+# variable, verify against certifi and connect directly. Keep in step with security/tls-inventory.md.
+TRUST_ENV_FALSE_CLIENTS = ("downloads from artifacts.neat.sima.ai and Artifactory", "parallel downloads",
+                           "Model Zoo", "App Zoo", "update and SWU indexes", "Artifactory helpers",
+                           "Artifactory container tags")
 
 
 def redact_url(value):
@@ -145,11 +150,21 @@ def _certificate_summary(der):
     except ImportError:
         return None
     try:
+        from cryptography.exceptions import UnsupportedAlgorithm
+    except ImportError:  # very old cryptography
+        UnsupportedAlgorithm = ValueError
+    try:
         certificate = x509.load_der_x509_certificate(der)
     except ValueError:
         return None
-    key = certificate.public_key()
-    if isinstance(key, rsa.RSAPublicKey):
+    try:
+        key = certificate.public_key()
+    except (ValueError, UnsupportedAlgorithm):
+        # A key this cryptography cannot load, such as ML-DSA on older releases.
+        key = None
+    if key is None:
+        public_key = UNKNOWN
+    elif isinstance(key, rsa.RSAPublicKey):
         public_key = "RSA-{}".format(key.key_size)
     elif isinstance(key, ec.EllipticCurvePublicKey):
         public_key = "EC-{}".format(key.curve.name)
@@ -193,57 +208,84 @@ def _classify(exc):
     return "connection_failed", str(exc)
 
 
-def probe(url, timeout=10.0, context=None):
-    """Handshake with ``url``'s origin under the sima-cli policy and report what was agreed.
-
-    The connection is direct. When a proxy would carry sima-cli's traffic to
-    this host, the report says so: the TLS session through the proxy may then be
-    a different one, terminated by the proxy.
-    """
+def parse_probe_url(url):
+    """Return (host, port) of an https:// URL, or raise ValueError for anything else."""
     parts = urlsplit(url)
     if parts.scheme != "https" or not parts.hostname:
         raise ValueError("a probe needs an https:// URL")
-    host = parts.hostname
-    port = parts.port or 443
-    origin = redact_url(url)
-    result = {
-        "origin": origin,
-        "connection": "direct",
-        # The same selection requests makes, ALL_PROXY and NO_PROXY included.
-        "proxy": redact_url(select_proxy(url, get_environ_proxies(url)) or "") or None,
-        "ok": False,
-    }
-    if context is None:
-        bundle = _ca_bundle()
-        context = tls.client_context()
-        try:
-            # requests accepts a directory of hashed certificates as well as a file.
-            if os.path.isdir(bundle):
-                context.load_verify_locations(capath=bundle)
-            else:
-                context.load_verify_locations(cafile=bundle)
-        except (OSError, ssl.SSLError) as exc:
-            result["error"] = {"kind": "ca_bundle_unusable",
-                               "message": "{}: {}".format(bundle, getattr(exc, "strerror", None) or exc)}
-            return result
-        context.check_hostname = True
-        context.verify_mode = ssl.CERT_REQUIRED
+    return parts.hostname, parts.port or 443  # .port raises ValueError for a bad port
+
+
+def _verifying_context(bundle):
+    """A policy context that trusts ``bundle``, a file or (as requests allows) a hashed directory."""
+    context = tls.client_context()
+    if os.path.isdir(bundle):
+        context.load_verify_locations(capath=bundle)
+    else:
+        context.load_verify_locations(cafile=bundle)
+    context.check_hostname = True
+    context.verify_mode = ssl.CERT_REQUIRED
+    return context
+
+
+def _handshake(host, port, context, timeout):
     try:
         with socket.create_connection((host, port), timeout=timeout) as raw:
             with context.wrap_socket(raw, server_hostname=host) as connection:
                 cipher = connection.cipher()
                 group = connection.group() if hasattr(connection, "group") else None
-                result.update({
+                return {
                     "ok": True,
                     "tls_version": connection.version(),
                     "cipher": cipher[0] if cipher else None,
                     "key_exchange_group": group or UNKNOWN,
                     "post_quantum_key_exchange": _post_quantum(group),
                     "certificate": _certificate_summary(connection.getpeercert(binary_form=True)),
-                })
+                }
     except (OSError, ssl.SSLError) as exc:
         kind, message = _classify(exc)
-        result["error"] = {"kind": kind, "message": message}
+        return {"ok": False, "error": {"kind": kind, "message": message}}
+
+
+def _handshake_with_bundle(host, port, bundle, timeout):
+    try:
+        context = _verifying_context(bundle)
+    except (OSError, ssl.SSLError) as exc:
+        return {"ok": False, "error": {"kind": "ca_bundle_unusable",
+                                       "message": "{}: {}".format(bundle, getattr(exc, "strerror", None) or exc)}}
+    return _handshake(host, port, context, timeout)
+
+
+def probe(url, timeout=10.0, context=None):
+    """Handshake with ``url``'s origin under the sima-cli policy and report what was agreed.
+
+    The connection is direct and trusts the bundle requests would use by
+    default, REQUESTS_CA_BUNDLE or CURL_CA_BUNDLE included. Several clients set
+    ``trust_env = False`` and ignore those variables and the proxy settings
+    (see TRUST_ENV_FALSE_CLIENTS). When a bundle variable is set, the result
+    also carries ``ignoring_environment``: the same handshake against certifi
+    alone, which is what those clients see. When a proxy would carry
+    sima-cli's other traffic to this host, ``proxy`` names it: the TLS session
+    through it may be a different one, terminated by the proxy.
+    """
+    host, port = parse_probe_url(url)
+    result = {
+        "origin": redact_url(url),
+        "connection": "direct",
+        # The same selection requests makes, ALL_PROXY and NO_PROXY included.
+        "proxy": redact_url(select_proxy(url, get_environ_proxies(url)) or "") or None,
+    }
+    if context is not None:
+        result.update(_handshake(host, port, context, timeout))
+        return result
+    bundle = _ca_bundle()
+    result.update(_handshake_with_bundle(host, port, bundle, timeout))
+    default_bundle = extract_zipped_paths(DEFAULT_CA_BUNDLE_PATH)
+    if bundle not in (DEFAULT_CA_BUNDLE_PATH, default_bundle):
+        ignoring = _handshake_with_bundle(host, port, default_bundle, timeout)
+        result["ignoring_environment"] = {"ca_bundle": default_bundle, "ok": ignoring["ok"]}
+        if not ignoring["ok"]:
+            result["ignoring_environment"]["error"] = ignoring["error"]
     return result
 
 

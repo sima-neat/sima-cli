@@ -404,11 +404,78 @@ def test_probe_classifies_a_protocol_version_mismatch(tls_server, pki):
 
 def test_probe_reports_an_unusable_ca_bundle_instead_of_crashing(tmp_path, monkeypatch):
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(tmp_path / "missing.pem"))
-    with patch.object(diagnostics.socket, "create_connection") as connect:
+    with patch.object(diagnostics.socket, "create_connection", side_effect=OSError("refused")) as connect:
         result = diagnostics.probe("https://example.invalid/")
-    connect.assert_not_called()
+    # Only the certifi view of clients that ignore the variable connects; the broken bundle never does.
+    connect.assert_called_once()
     assert result["error"]["kind"] == "ca_bundle_unusable"
     assert "missing.pem" in result["error"]["message"]
+    assert result["ignoring_environment"]["error"]["kind"] == "connection_failed"
+
+
+def test_probe_shows_what_clients_ignoring_the_environment_see(tls_server, pki, monkeypatch):
+    # A private CA in REQUESTS_CA_BUNDLE: honoring clients succeed, trust_env=False clients (certifi) fail.
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(pki / "ca.pem"))
+    port = tls_server(*TLS12)
+    result = diagnostics.probe("https://localhost:{}/".format(port))
+    assert result["ok"] is True
+    assert result["ignoring_environment"]["ok"] is False
+    assert result["ignoring_environment"]["error"]["kind"] == "certificate_untrusted"
+
+    text = CliRunner().invoke(commands.tls_info, ["--probe", "https://localhost:{}".format(port)])
+    assert text.exit_code == 0, text.output
+    assert "Clients that ignore REQUESTS_CA_BUNDLE" in text.output
+    assert "parallel downloads" in text.output
+
+
+def test_probe_without_a_bundle_variable_has_no_second_view(tls_server, pki, monkeypatch):
+    for name in ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
+        monkeypatch.delenv(name, raising=False)
+    port = tls_server(*TLS12)
+    result = diagnostics.probe("https://localhost:{}/".format(port), context=_verifying_context(pki))
+    assert "ignoring_environment" not in result
+
+
+def test_proxy_note_names_the_clients_that_connect_directly(monkeypatch):
+    _clear_proxy_environment(monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    with patch.object(diagnostics.socket, "create_connection", side_effect=OSError("refused")):
+        result = CliRunner().invoke(commands.tls_info, ["--probe", "https://artifacts.neat.sima.ai"])
+    assert "connect directly, as this probe does" in result.output
+    assert "artifacts.neat.sima.ai and Artifactory" in result.output
+
+
+@pytest.mark.parametrize("error", ["unsupported", "value"])
+def test_certificate_with_a_key_cryptography_cannot_load_reads_unknown(pki, error):
+    # An ML-DSA certificate on an older cryptography: the key type is unknown, the rest still reads.
+    from cryptography.exceptions import UnsupportedAlgorithm
+
+    exc = (UnsupportedAlgorithm if error == "unsupported" else ValueError)("Unknown key type: 2.16.840.1.101.3.4.3.18")
+    der = x509.load_pem_x509_certificate((pki / "leaf.pem").read_bytes()).public_bytes(serialization.Encoding.DER)
+    real_load = x509.load_der_x509_certificate
+
+    def load(data):
+        certificate = real_load(data)
+        proxy = type("Proxy", (), {})()
+        for name in ("subject", "issuer", "signature_algorithm_oid", "not_valid_after_utc", "not_valid_after"):
+            if hasattr(certificate, name):
+                setattr(proxy, name, getattr(certificate, name))
+        proxy.public_key = lambda: (_ for _ in ()).throw(exc)
+        return proxy
+
+    with patch.object(x509, "load_der_x509_certificate", side_effect=load):
+        summary = diagnostics._certificate_summary(der)
+    assert summary["public_key"] == "unknown"
+    assert summary["subject"] == "CN=localhost"
+
+
+def test_an_error_after_the_handshake_is_never_blamed_on_the_url(tls_server, pki, monkeypatch):
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(pki / "ca.pem"))
+    port = tls_server(*TLS12)
+    with patch.object(diagnostics, "_certificate_summary", side_effect=ValueError("Unknown key type")):
+        result = CliRunner().invoke(commands.tls_info, ["--probe", "https://localhost:{}".format(port)])
+    assert result.exit_code != 2
+    assert "Invalid value for '--probe'" not in result.output
 
 
 def test_probe_accepts_a_ca_directory(tls_server, pki, tmp_path, monkeypatch):

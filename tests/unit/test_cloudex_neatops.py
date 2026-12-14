@@ -678,7 +678,7 @@ def test_key_based_operations_run_without_internal_and_never_touch_vulcan(monkey
 @pytest.mark.parametrize("arguments", [
     ["connect", "--environment", "staging"], ["login", "--environment", "staging"],
     ["logout", "--environment", "staging"], ["devices", "--environment", "staging"],
-    ["request", "--environment", "staging"], ["release", "--environment", "staging"],
+    ["release", "--environment", "staging"],
 ])
 def test_external_environment_selects_arthas_and_never_vulcan(monkeypatch, arguments):
     """Without -i, --environment picks the Developer Portal and Arthas pair (#491)."""

@@ -1,6 +1,6 @@
 # `sima-cli cloudex devices`
 
-Show your DevKit requests and their state; with -i, NeatOps availability.
+Show the DevKits assigned to you and their state; with -i, NeatOps availability.
 
 Parent command: [`sima-cli cloudex`](./sima-cli-cloudex.md)
 
@@ -27,7 +27,8 @@ None.
 ```text
 Usage: sima-cli cloudex devices [OPTIONS]
 
-  Show your DevKit requests and their state; with -i, NeatOps availability.
+  Show the DevKits assigned to you and their state; with -i, NeatOps
+  availability.
 
 Options:
   --environment [production|staging]

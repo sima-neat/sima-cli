@@ -5101,6 +5101,8 @@ table ip6 nm-shared-enx6c1ff720d573 {
             ("", "/bin/bash", "darwin23", [".profile"], ".profile"),
             ("", "/bin/bash", "darwin23", [".bash_login", ".profile"], ".bash_login"),
             ("", "/bin/bash", "darwin23", [".bash_profile", ".profile"], ".bash_profile"),
+            ("", "/usr/local/bin/fish", "darwin23", [".profile"], ".zshrc"),
+            ("", "", "darwin23", [], ".zshrc"),
             ("", "/usr/bin/zsh", "linux-gnu", [], ".zshrc"),
             ("is_palette_sdk=true; ", "/usr/bin/zsh", "linux-gnu", [], ".bash_profile"),
             ("is_elxr=true; ", "/usr/bin/zsh", "linux-gnu", [], ".bash_profile"),

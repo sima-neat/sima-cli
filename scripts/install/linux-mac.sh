@@ -252,9 +252,7 @@ if $is_palette_sdk || $is_elxr; then
     RC_FILE="$HOME/.bash_profile"
 elif $is_devkit; then
     RC_FILE="$HOME/.bashrc"
-elif [[ "$(basename "${SHELL:-}")" == "zsh" ]]; then
-    RC_FILE="$HOME/.zshrc"
-elif [[ "${OSTYPE:-}" == "darwin"* ]]; then
+elif [[ "${OSTYPE:-}" == "darwin"* && "$(basename "${SHELL:-}")" == "bash" ]]; then
     # A Bash login shell reads only the first of these that exists, so reuse it.
     RC_FILE="$HOME/.bash_profile"
     for login_file in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
@@ -263,6 +261,9 @@ elif [[ "${OSTYPE:-}" == "darwin"* ]]; then
             break
         fi
     done
+elif [[ "${OSTYPE:-}" == "darwin"* || "$(basename "${SHELL:-}")" == "zsh" ]]; then
+    # macOS keeps its zsh default for any login shell other than Bash.
+    RC_FILE="$HOME/.zshrc"
 else
     distro_id="$(awk -F= '/^ID=/{print $2}' /etc/os-release 2>/dev/null | tr -d '"')"
     if [[ "$distro_id" == "debian" ]]; then

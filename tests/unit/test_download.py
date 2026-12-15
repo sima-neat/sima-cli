@@ -135,6 +135,10 @@ def server(tmp_path):
     (root / "linked/a.bin").write_text("a")
     (root / "linked/index.html").write_text(
         '<a href="a.bin">a.bin</a> <a href="https://example.invalid/about">About</a>')
+    for name, href in (("anchor", "#top"), ("parent", ".."), ("self", ".")):
+        (root / name).mkdir()
+        (root / name / "a.bin").write_text("a")
+        (root / name / "index.html").write_text(f'<a href="{href}">x</a> <a href="a.bin">a.bin</a>')
     httpd = http.server.ThreadingHTTPServer(
         ("127.0.0.1", 0), functools.partial(_FileHandler, directory=str(root)))
     thread = threading.Thread(target=httpd.serve_forever)
@@ -172,6 +176,9 @@ def test_download_command_fails_when_a_folder_file_is_skipped(server, tmp_path):
     ("my%20models", ["c.bin"]),
     ("my models", ["c.bin"]),
     ("linked/", ["a.bin"]),
+    ("anchor/", ["a.bin"]),
+    ("parent/", ["a.bin"]),
+    ("self/", ["a.bin"]),
 ])
 def test_download_command_saves_folder_files(server, tmp_path, path, files):
     result, saved = _download(f"{server}/{path}", tmp_path / "out")

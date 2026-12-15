@@ -1,5 +1,6 @@
 import unittest
 import subprocess
+import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -7,7 +8,7 @@ import click
 from click.testing import CliRunner
 
 from sima_cli.playbooks.commands import playbook_group, register_playbook_commands
-from sima_cli.playbooks.manager import SkillError
+from sima_cli.playbooks.manager import SkillError, SkillManager, SkillRegistry
 
 
 class TestSkillsCommands(unittest.TestCase):
@@ -159,6 +160,33 @@ class TestSkillsCommands(unittest.TestCase):
         self.assertIn("Skipped playbook update for onnx-afe-pipeline", result.output)
         self.assertIn("invalid YAML frontmatter in", result.output)
         self.assertIn("SKILL.md", result.output)
+
+    @patch("sima_cli.playbooks.manager.get_environment_type", return_value=("host", "mac"))
+    def test_update_fails_only_when_the_named_playbook_is_unavailable(self, _mock_env):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {"CODEX_HOME": f"{tmp}/codex"}):
+            root = Path(tmp)
+            skill = root / "source" / "alpha"
+            skill.mkdir(parents=True)
+            manifest = "id: alpha\nname: alpha\nversion: 0.1.0\nagents: [codex]\ndescription: test\n"
+            (skill / "playbook.yml").write_text(manifest, encoding="utf-8")
+            (skill / "SKILL.md").write_text("alpha\n", encoding="utf-8")
+            manager = SkillManager(registry=SkillRegistry(root / "registry.json"))
+            manager.install(str(root / "source"))
+            (skill / "playbook.yml").write_text(
+                manifest + "compatibility: {env_types: [board]}\n", encoding="utf-8"
+            )
+
+            with patch("sima_cli.playbooks.commands.SkillManager", return_value=manager):
+                for args, exit_code in (
+                    (["alpha"], 1),
+                    (["alpha", "--skills"], 1),
+                    ([], 0),
+                    (["--skills"], 0),
+                ):
+                    with self.subTest(args=args):
+                        result = self.runner.invoke(playbook_group, ["update", *args])
+                        self.assertEqual(result.exit_code, exit_code, msg=result.output)
+                        self.assertIn("not found in source", result.output)
 
     @patch("sima_cli.playbooks.commands.SkillManager")
     def test_update_with_rules_filter_updates_only_rules(self, mock_manager_cls):

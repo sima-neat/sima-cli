@@ -60,6 +60,9 @@ class SourceRef:
     scm_published_at: Optional[str] = None
 
 
+SKILL_UNAVAILABLE_REASON = "not found in source or not compatible with this environment"
+
+
 class SkillError(RuntimeError):
     pass
 
@@ -270,12 +273,7 @@ class SkillManager:
 
             if not installed_ids and not dry_run and not self._last_install_skips:
                 if only is not None:
-                    self._last_install_skips.append(
-                        {
-                            "id": only,
-                            "reason": "not found in source or not compatible with this environment",
-                        }
-                    )
+                    self._last_install_skips.append({"id": only, "reason": SKILL_UNAVAILABLE_REASON})
                     return installed_ids
                 raise SkillError(
                     "No compatible skills were installed for the current environment."

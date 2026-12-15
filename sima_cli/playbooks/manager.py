@@ -316,7 +316,7 @@ class SkillManager:
                 if previous_hash and remote_hash and previous_hash == remote_hash:
                     continue
 
-            installed_ids = self.install(src, force=True, only=target)
+            installed_ids = self.install(src, force=True, only=skill_id)
             if not isinstance(installed_ids, list):
                 updated.append(target)
             elif target in installed_ids:

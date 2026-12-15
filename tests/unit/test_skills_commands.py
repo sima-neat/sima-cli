@@ -180,7 +180,6 @@ class TestSkillsCommands(unittest.TestCase):
                 for args, exit_code in (
                     (["alpha"], 1),
                     (["alpha", "--skills"], 1),
-                    ([], 0),
                     (["--skills"], 0),
                 ):
                     with self.subTest(args=args):

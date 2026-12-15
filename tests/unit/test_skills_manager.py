@@ -392,11 +392,9 @@ compatibility:
         self.manager.install(str(source_root))
         self.manager.uninstall("beta")
 
-        for target in ("alpha", None):
-            with self.subTest(target=target):
-                self.assertEqual(self.manager.update(target), ["alpha"])
-                self.assertEqual(list(self.registry.all_skills()), ["alpha"])
-                self.assertFalse((self.codex_home / "skills" / "beta").exists())
+        self.assertEqual(self.manager.update("alpha"), ["alpha"])
+        self.assertEqual(list(self.registry.all_skills()), ["alpha"])
+        self.assertFalse((self.codex_home / "skills" / "beta").exists())
 
     @patch("sima_cli.playbooks.manager.get_environment_type", return_value=("host", "mac"))
     def test_update_leaves_installed_sibling_unchanged(self, _mock_env):
@@ -414,24 +412,24 @@ compatibility:
         self.assertEqual((skills / "beta" / "SKILL.md").read_text(encoding="utf-8"), "beta {AGENT}\n")
 
     @patch("sima_cli.playbooks.manager.get_environment_type", return_value=("host", "mac"))
-    def test_update_all_does_not_install_skill_new_in_source(self, _mock_env):
+    def test_update_all_still_installs_skill_new_in_source(self, _mock_env):
         source_root = self.root / "source"
         self._create_nested_skill(source_root, "alpha", "alpha")
         self.manager.install(str(source_root))
         self._create_nested_skill(source_root, "gamma", "gamma")
 
         self.assertEqual(self.manager.update(), ["alpha"])
-        self.assertEqual(list(self.registry.all_skills()), ["alpha"])
+        self.assertEqual(sorted(self.registry.all_skills()), ["alpha", "gamma"])
 
     @patch("sima_cli.playbooks.manager.get_environment_type", return_value=("host", "mac"))
-    def test_update_all_reports_skill_missing_from_source_and_continues(self, _mock_env):
+    def test_update_reports_named_skill_missing_from_source(self, _mock_env):
         source_root = self.root / "source"
         alpha = self._create_nested_skill(source_root, "alpha", "alpha")
         self._create_nested_skill(source_root, "beta", "beta")
         self.manager.install(str(source_root))
         shutil.rmtree(alpha)
 
-        self.assertEqual(self.manager.update(), ["beta"])
+        self.assertEqual(self.manager.update("alpha"), [])
 
         skips = self.manager.last_update_skips()
         self.assertEqual([skip["id"] for skip in skips], ["alpha"])

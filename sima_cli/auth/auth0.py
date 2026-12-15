@@ -17,6 +17,7 @@ import webbrowser
 import click
 from typing import Dict, Iterable, Optional, Tuple
 
+from sima_cli.utils import tls
 from sima_cli.utils.config_loader import load_resource_config
 from sima_cli.auth.token_lock import remove_token_file, token_file_lock
 
@@ -126,7 +127,7 @@ def refresh_access_token(auth_cfg, refresh_token):
     }
     headers = {"Content-Type": "application/x-www-form-urlencoded"}
 
-    resp = requests.post(auth_cfg["TOKEN_URL"], data=data, headers=headers)
+    resp = tls.request("POST", auth_cfg["TOKEN_URL"], data=data, headers=headers)
     if resp.status_code == 200:
         print("🔄 Access token refreshed successfully.")
         new_tokens = resp.json()
@@ -285,8 +286,8 @@ def request_device_code(auth_cfg):
     headers = {"Content-Type": "application/x-www-form-urlencoded"}
 
     try:
-        resp = requests.post(
-            auth_cfg["DEVICE_CODE_URL"], data=data, headers=headers, timeout=AUTH_HTTP_TIMEOUT
+        resp = tls.request(
+            "POST", auth_cfg["DEVICE_CODE_URL"], data=data, headers=headers, timeout=AUTH_HTTP_TIMEOUT
         )
     except requests.RequestException as exc:
         click.echo(f"❌ Could not reach the login server: {exc}", err=True)
@@ -307,7 +308,8 @@ def poll_for_token(auth_cfg, device_code, interval, expires_in=None):
             click.echo("❌ Device code expired — restart the flow.", err=True)
             sys.exit(1)
         try:
-            resp = requests.post(
+            resp = tls.request(
+                "POST",
                 auth_cfg["TOKEN_URL"],
                 data={
                     "grant_type": "urn:ietf:params:oauth:grant-type:device_code",

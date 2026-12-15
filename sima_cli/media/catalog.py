@@ -21,6 +21,7 @@ from urllib3.util.retry import Retry
 
 from sima_cli.__version__ import __version__
 from sima_cli.download.parallel import PARALLEL_MIN_SIZE, download_parallel
+from sima_cli.utils import tls
 from sima_cli.utils.streaming import DOWNLOAD_CHUNK_SIZE, write_stream
 
 DEFAULT_INDEX_URL = "https://artifacts.neat.sima.ai/media-assets/index.json"
@@ -65,9 +66,8 @@ def new_session() -> requests.Session:
         respect_retry_after_header=True,
         raise_on_status=False,
     )
-    adapter = HTTPAdapter(max_retries=retries)
-    session.mount("https://", adapter)
-    session.mount("http://", adapter)
+    session.mount("http://", HTTPAdapter(max_retries=retries))
+    tls.apply_policy(session, tls.TLSPolicyAdapter(max_retries=retries))
     session.headers.update({"User-Agent": f"sima-cli/{__version__} media"})
     return session
 

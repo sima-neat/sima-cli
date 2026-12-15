@@ -57,7 +57,7 @@ def test_legacy_retry_decodes_real_http_error_envelope(monkeypatch):
                         text=json.dumps({"error": "ICE session creation requires request_id only"})),
         SimpleNamespace(ok=True, json=lambda: {"session_id": "legacy-session"}),
     ])
-    monkeypatch.setattr(client.requests, "request", request)
+    monkeypatch.setattr(client.tls, "request", request)
     monkeypatch.setattr(client.time, "time", lambda: 1000)
     assert client._create_ice_session(api, "same-request", True, 1010) == {"session_id": "legacy-session"}
     assert [json.loads(c.kwargs["data"]) for c in request.call_args_list] == [

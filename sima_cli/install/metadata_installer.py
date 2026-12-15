@@ -17,6 +17,7 @@ from tqdm import tqdm
 from pathlib import Path
 import subprocess
 import requests
+from sima_cli.utils import tls
 
 from rich.console import Console
 from rich.panel import Panel
@@ -303,7 +304,7 @@ def _download_github_repo(owner: str, repo: str, ref: str, dest_folder: str, tok
 
     click.echo(f"🐙 Downloading GitHub repo: {owner}/{repo}" + (f"@{ref}" if ref else ""))
 
-    with requests.get(url, headers=headers, stream=True) as r:
+    with tls.request("GET", url, headers=headers, stream=True) as r:
         if r.status_code in (401, 403):
             raise PermissionError("Authentication required for GitHub repo")
         r.raise_for_status()
@@ -1556,7 +1557,7 @@ def _resolve_github_metadata_url(gh_ref: str) -> Tuple[str, str]:
         if token:
             headers["Authorization"] = f"Bearer {token}"
 
-        r = requests.get(api_url, headers=headers)
+        r = tls.request("GET", api_url, headers=headers)
         r.raise_for_status()
 
         # --- Sanitize tag for filesystem use ---

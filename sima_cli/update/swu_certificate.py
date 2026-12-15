@@ -5,6 +5,7 @@ from urllib.parse import urlparse
 
 import click
 import requests
+from sima_cli.utils import tls
 from cryptography import x509
 
 INTERNAL_SIGNING_CERT_URL = 'https://debian.neat.sima.ai/daily/swupdate-signing-cert.pem'
@@ -23,7 +24,7 @@ def load_certificate(source):
     """Return a single public PEM certificate and its UTC validity bounds."""
     try:
         if urlparse(source).scheme in ('http', 'https'):
-            with requests.get(source, stream=True, timeout=(10, 30)) as response:
+            with tls.request("GET", source, stream=True, timeout=(10, 30)) as response:
                 response.raise_for_status()
                 data = bytearray()
                 for chunk in response.iter_content(chunk_size=8192):

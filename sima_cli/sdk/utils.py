@@ -18,6 +18,7 @@ import shutil
 import tempfile
 import click
 import requests
+from sima_cli.utils import tls
 from collections import defaultdict
 from contextlib import ExitStack
 from rich.console import Console
@@ -1007,7 +1008,7 @@ SDK_COMPONENTS_URL = "https://artifacts.neat.sima.ai/sdk/components.json"
 def _load_sdk_release_mapping() -> Dict:
     """Read compiler pins from the SDK-owned catalog, including for older images."""
     try:
-        response = requests.get(SDK_COMPONENTS_URL, timeout=8, headers={"Cache-Control": "no-cache"})
+        response = tls.request("GET", SDK_COMPONENTS_URL, timeout=8, headers={"Cache-Control": "no-cache"})
         response.raise_for_status()
         mapping = response.json()
         if (not isinstance(mapping, dict) or mapping.get("schema_version") != 1

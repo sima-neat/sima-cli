@@ -62,7 +62,7 @@ class TestDownloader(unittest.TestCase):
             self.assertEqual(returned_path, test_file_path)
             mock_session.get.assert_not_called()
 
-    @patch("sima_cli.download.downloader.requests.get")
+    @patch("sima_cli.download.downloader.tls.request")
     def test_list_directory_files_parses_links(self, mock_get):
         from sima_cli.download.downloader import _list_directory_files
 

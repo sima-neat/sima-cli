@@ -112,6 +112,7 @@ pip install sima-cli
 | [`sima-cli sdk`](commands/sima-cli-sdk.md) | Manage and launch SiMa SDK container environments. |
 | [`sima-cli selfupdate`](commands/sima-cli-selfupdate.md) | Update sima-cli manually from PyPI or a direct wheel URL. |
 | [`sima-cli serial`](commands/sima-cli-serial.md) | Connect to the UART serial console of the DevKit. |
+| [`sima-cli tls-info`](commands/sima-cli-tls-info.md) | Show the TLS libraries sima-cli uses and what HTTPS endpoints negotiate. |
 | [`sima-cli update`](commands/sima-cli-update.md) | Update a SiMa DevKit, remote device, or Linux PCIe host. |
 
 ## Complete Command List
@@ -139,6 +140,7 @@ pip install sima-cli
 - [`sima-cli sdk`](commands/sima-cli-sdk.md)
 - [`sima-cli selfupdate`](commands/sima-cli-selfupdate.md)
 - [`sima-cli serial`](commands/sima-cli-serial.md)
+- [`sima-cli tls-info`](commands/sima-cli-tls-info.md)
 - [`sima-cli update`](commands/sima-cli-update.md)
 - [`sima-cli appzoo clone`](commands/sima-cli-appzoo-clone.md)
 - [`sima-cli appzoo describe`](commands/sima-cli-appzoo-describe.md)

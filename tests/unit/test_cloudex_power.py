@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 import requests
+from sima_cli.utils import tls
 from click.testing import CliRunner
 
 from sima_cli.cli import main
@@ -1203,7 +1204,7 @@ def test_submit_signs_every_retry_with_a_fresh_nonce_and_identical_body(tmp_path
     responses = [Mock(ok=False, status_code=503, text="busy"),
                  Mock(ok=True, status_code=202, json=Mock(return_value={"command_id": COMMAND, "status": "queued"}))]
     request = Mock(side_effect=responses)
-    monkeypatch.setattr(requests, "request", request)
+    monkeypatch.setattr(tls, "request", request)
     api = CloudExAPI("https://p2p.example.test", "user-1", SECRET, ALLOCATION)
     store = power.OperationStore(tmp_path)
     operation = power.new_operation(ALLOCATION, None, "modalix-123")
@@ -1228,7 +1229,7 @@ def test_submit_signs_every_retry_with_a_fresh_nonce_and_identical_body(tmp_path
 
 def _real_api_posting(monkeypatch, replies):
     monkeypatch.setattr("sima_cli.cloudex.client.time.sleep", Mock())
-    monkeypatch.setattr(requests, "request", Mock(side_effect=replies))
+    monkeypatch.setattr(tls, "request", Mock(side_effect=replies))
     return CloudExAPI("https://p2p.example.test", "user-1", SECRET, ALLOCATION)
 
 

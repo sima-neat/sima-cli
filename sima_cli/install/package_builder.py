@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import requests
+from sima_cli.utils import tls
 
 from sima_cli.install.compatibility import build_platform_specs
 
@@ -102,8 +103,8 @@ def github_repo_description(artifacts_folder: Path) -> str:
         headers["Authorization"] = "Bearer {}".format(token)
 
     try:
-        response = requests.get(
-            "https://api.github.com/repos/{}/{}".format(owner, repo),
+        response = tls.request(
+            "GET", "https://api.github.com/repos/{}/{}".format(owner, repo),
             headers=headers,
             timeout=5,
         )

@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 import click
 import pytest
 import requests
+from sima_cli.utils import tls
 from click.testing import CliRunner
 
 from sima_cli.cloudex import neatops, commands
@@ -111,7 +112,7 @@ def test_signed_api_request_does_not_follow_redirects(api, monkeypatch):
     response = Mock(status_code=200)
     response.json.return_value = {"devices": []}
     request = Mock(return_value=response)
-    monkeypatch.setattr(requests, "request", request)
+    monkeypatch.setattr(tls, "request", request)
     assert api.call("GET", "/devkits") == {"devices": []}
     assert request.call_args.kwargs["allow_redirects"] is False
     assert request.call_args.kwargs["headers"] == {"Authorization": "Bearer private-access"}

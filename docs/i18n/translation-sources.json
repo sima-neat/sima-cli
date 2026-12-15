@@ -3,7 +3,7 @@
     "docs/sima-cli/guides/boot-image-and-netboot.md": "339c8548c6fe1952ee37c4964c85da8a6fed99a12467447ee202e560fef8d5bc",
     "docs/sima-cli/guides/sdk-setup.md": "8a104a806e72757d760fa03ba8f27888d9425ed3e2fbe1a33a62e4344a9bc310",
     "docs/sima-cli/guides/system-updates.md": "95d3a2dc21f6136a235de18ed81395c95c1791bda35c7ca864cc87f6c45783a3",
-    "docs/sima-cli/index.md": "470d4b1a8db5066e5866c0c235da56d4c33c4143974f962efc7d876f9ee0348b",
+    "docs/sima-cli/index.md": "ae0881108374757b60083e3732e98864f880b18528db95d3cdfafbaf28e81c91",
     "docs/sima-cli/sdk-networking/index.md": "a283f17e7c0f13c6cb83037c8d16dcba6b884a42ce098822895e0e54438dc775",
     "docs/sima-cli/sdk-networking/rollback.md": "85a505f08287ca66fb7ef9935f092201fab9d3970e34b738515de96b27a81920",
     "docs/sima-cli/sdk-networking/troubleshooting.md": "734f461fa3b2d21f446b04a4ed4dcd6c39334de403deaa30521a3ce7539c2540"
@@ -12,7 +12,7 @@
     "docs/sima-cli/guides/boot-image-and-netboot.md": "339c8548c6fe1952ee37c4964c85da8a6fed99a12467447ee202e560fef8d5bc",
     "docs/sima-cli/guides/sdk-setup.md": "8a104a806e72757d760fa03ba8f27888d9425ed3e2fbe1a33a62e4344a9bc310",
     "docs/sima-cli/guides/system-updates.md": "95d3a2dc21f6136a235de18ed81395c95c1791bda35c7ca864cc87f6c45783a3",
-    "docs/sima-cli/index.md": "470d4b1a8db5066e5866c0c235da56d4c33c4143974f962efc7d876f9ee0348b",
+    "docs/sima-cli/index.md": "ae0881108374757b60083e3732e98864f880b18528db95d3cdfafbaf28e81c91",
     "docs/sima-cli/sdk-networking/index.md": "a283f17e7c0f13c6cb83037c8d16dcba6b884a42ce098822895e0e54438dc775",
     "docs/sima-cli/sdk-networking/rollback.md": "85a505f08287ca66fb7ef9935f092201fab9d3970e34b738515de96b27a81920",
     "docs/sima-cli/sdk-networking/troubleshooting.md": "734f461fa3b2d21f446b04a4ed4dcd6c39334de403deaa30521a3ce7539c2540"
@@ -21,7 +21,7 @@
     "docs/sima-cli/guides/boot-image-and-netboot.md": "339c8548c6fe1952ee37c4964c85da8a6fed99a12467447ee202e560fef8d5bc",
     "docs/sima-cli/guides/sdk-setup.md": "8a104a806e72757d760fa03ba8f27888d9425ed3e2fbe1a33a62e4344a9bc310",
     "docs/sima-cli/guides/system-updates.md": "95d3a2dc21f6136a235de18ed81395c95c1791bda35c7ca864cc87f6c45783a3",
-    "docs/sima-cli/index.md": "470d4b1a8db5066e5866c0c235da56d4c33c4143974f962efc7d876f9ee0348b",
+    "docs/sima-cli/index.md": "ae0881108374757b60083e3732e98864f880b18528db95d3cdfafbaf28e81c91",
     "docs/sima-cli/sdk-networking/index.md": "a283f17e7c0f13c6cb83037c8d16dcba6b884a42ce098822895e0e54438dc775",
     "docs/sima-cli/sdk-networking/rollback.md": "85a505f08287ca66fb7ef9935f092201fab9d3970e34b738515de96b27a81920",
     "docs/sima-cli/sdk-networking/troubleshooting.md": "734f461fa3b2d21f446b04a4ed4dcd6c39334de403deaa30521a3ce7539c2540"
@@ -30,7 +30,7 @@
     "docs/sima-cli/guides/boot-image-and-netboot.md": "339c8548c6fe1952ee37c4964c85da8a6fed99a12467447ee202e560fef8d5bc",
     "docs/sima-cli/guides/sdk-setup.md": "8a104a806e72757d760fa03ba8f27888d9425ed3e2fbe1a33a62e4344a9bc310",
     "docs/sima-cli/guides/system-updates.md": "95d3a2dc21f6136a235de18ed81395c95c1791bda35c7ca864cc87f6c45783a3",
-    "docs/sima-cli/index.md": "470d4b1a8db5066e5866c0c235da56d4c33c4143974f962efc7d876f9ee0348b",
+    "docs/sima-cli/index.md": "ae0881108374757b60083e3732e98864f880b18528db95d3cdfafbaf28e81c91",
     "docs/sima-cli/sdk-networking/index.md": "a283f17e7c0f13c6cb83037c8d16dcba6b884a42ce098822895e0e54438dc775",
     "docs/sima-cli/sdk-networking/rollback.md": "85a505f08287ca66fb7ef9935f092201fab9d3970e34b738515de96b27a81920",
     "docs/sima-cli/sdk-networking/troubleshooting.md": "734f461fa3b2d21f446b04a4ed4dcd6c39334de403deaa30521a3ce7539c2540"

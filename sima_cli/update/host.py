@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 import click
 import requests
+from sima_cli.utils import tls
 
 from sima_cli.download import download_file_from_url
 from sima_cli.update.mirror_catalog import read_mirror_index
@@ -65,6 +66,7 @@ def list_host_packages() -> List[Dict]:
     """Return indexed daily builds that contain the Linux host package."""
     try:
         with requests.Session() as session:
+            tls.apply_policy(session)
             # Never send ambient proxy or .netrc credentials to the public mirror.
             session.trust_env = False
             index = read_mirror_index(session, HOST_PACKAGE_INDEX_URL, timeout=15)

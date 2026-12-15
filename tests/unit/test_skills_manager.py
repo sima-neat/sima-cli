@@ -414,6 +414,16 @@ compatibility:
         self.assertEqual((skills / "beta" / "SKILL.md").read_text(encoding="utf-8"), "beta {AGENT}\n")
 
     @patch("sima_cli.playbooks.manager.get_environment_type", return_value=("host", "mac"))
+    def test_update_all_does_not_install_skill_new_in_source(self, _mock_env):
+        source_root = self.root / "source"
+        self._create_nested_skill(source_root, "alpha", "alpha")
+        self.manager.install(str(source_root))
+        self._create_nested_skill(source_root, "gamma", "gamma")
+
+        self.assertEqual(self.manager.update(), ["alpha"])
+        self.assertEqual(list(self.registry.all_skills()), ["alpha"])
+
+    @patch("sima_cli.playbooks.manager.get_environment_type", return_value=("host", "mac"))
     def test_update_all_reports_skill_missing_from_source_and_continues(self, _mock_env):
         source_root = self.root / "source"
         alpha = self._create_nested_skill(source_root, "alpha", "alpha")

@@ -2042,6 +2042,17 @@ def test_session_over_asks_nothing_once_the_forwarder_has_stopped(tmp_path, monk
     remote.assert_not_called()
 
 
+def test_session_over_can_ask_for_a_tunnel_stopped_on_purpose(tmp_path, monkeypatch):
+    """A power cycle stops the old forwarder itself; the allocation may still run on."""
+    store, session = _extended_store(tmp_path)
+    remote = Mock(return_value=("disconnected", {"expires_at": 9_999_999_999}))
+    monkeypatch.setattr(client, "_remote_session", remote)
+    monkeypatch.setattr(client, "_forwarder_running", lambda _pid: False)
+
+    assert client.session_over(session, store, without_tunnel=True) is False
+    remote.assert_called_once()
+
+
 @pytest.mark.parametrize("answer,over", [
     (("connected_direct", {"expires_at": 9_999_999_999}), False),
     (("unavailable", None), True),

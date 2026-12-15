@@ -1245,7 +1245,10 @@ def _run_power_cycle(session_id, key_file, key_stdin, yes, no_reconnect, abandon
                           "or remove it with sima-cli cloudex disconnect.".format(device), markup=False)
             return
 
-        if phase != power.COMPLETED and session and session_over(session, store):
+        # A cycle under way has stopped the old tunnel itself, so the allocation's
+        # end is asked of the service whether or not a forwarder still runs.
+        if phase != power.COMPLETED and session and session_over(session, store,
+                                                                 without_tunnel=True):
             _drop_ended_allocation(store, operations, allocation_id, device)
         try:
             if phase == power.CYCLE_COMPLETED:

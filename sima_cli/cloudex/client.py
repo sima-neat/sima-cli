@@ -1355,7 +1355,7 @@ def _record_later_end(session, store, remote):
     return True
 
 
-def session_over(session, store):
+def session_over(session, store, *, without_tunnel=False):
     """Whether a recorded session has ended, asking the service before giving up a live tunnel.
 
     The recorded end is the one the session was started with, or the latest
@@ -1364,10 +1364,14 @@ def session_over(session, store):
     it is treated as over; a stopped forwarder means no tunnel to keep, and
     nothing is asked. An unreachable service leaves the recorded end standing,
     which is the behaviour before extensions existed.
+
+    `without_tunnel` asks even with no forwarder running, for a caller that
+    stopped the tunnel itself and is deciding whether the allocation lives on:
+    a power cycle stops the old forwarder before it reconnects.
     """
     if not session_expired(session):
         return False
-    if not _forwarder_running(session.get("forwarder_pid")):
+    if not without_tunnel and not _forwarder_running(session.get("forwarder_pid")):
         return True
     _status, remote = _remote_session(
         session, store, deadline=time.time() + RECOVERY_STATUS_TIMEOUT_SECONDS)

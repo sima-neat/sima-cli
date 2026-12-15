@@ -11,7 +11,7 @@ from sima_cli.utils import tls
 from click.testing import CliRunner
 
 from sima_cli.cli import main
-from sima_cli.cloudex import commands, power
+from sima_cli.cloudex import client as cloudex_client, commands, power
 from sima_cli.cloudex.client import (APIError, CleanupPendingError, CloudExAPI, CloudExError,
                                      DeviceNotJoinedError, DeviceStartFailedError, DirectHandshakeError,
                                      SessionStore)
@@ -113,6 +113,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(commands, "stop_local_forwarder", Mock())
     monkeypatch.setattr(commands, "_interactive_session_selection_available", lambda: False)
     monkeypatch.setattr(power, "sleep", Mock())
+    # The service knows no later end unless a test says so; nothing reaches the network.
+    remote_session = Mock(return_value=("closed", None))
+    monkeypatch.setattr(cloudex_client, "_remote_session", remote_session)
 
     def fake_connect(profile, session_store, progress, **_kwargs):
         # Mirrors connect(): stale records for the allocation are reconciled away.
@@ -131,6 +134,7 @@ def env(tmp_path, monkeypatch):
 
     result = Env()
     result.store, result.api, result.connect = store, api, connect
+    result.remote_session = remote_session
     result.operations = power.OperationStore(tmp_path)
     result.op_path = tmp_path / "operations" / (ALLOCATION + ".json")
     return result
@@ -597,6 +601,20 @@ def _assert_ended_and_forgotten(env, result):
     assert not env.op_path.exists()
     assert [s for s in env.store.list() if s["allocation_id"] == ALLOCATION] == []
     assert env.api.posts() == []
+
+
+@pytest.mark.parametrize("phase", [power.WAITING_FOR_DEVICE, power.RECONNECTING])
+def test_resuming_a_cycle_keeps_an_allocation_the_service_extended(env, phase):
+    """The cycle stopped the old tunnel itself; past the recorded end, the service decides."""
+    _saved_operation(env, phase)
+    env.store.write(dict(_record(), expires_at=1))
+    env.remote_session.return_value = ("disconnected", {"expires_at": 9_999_999_999})
+
+    result = invoke([])
+
+    assert "allocation has ended" not in result.output
+    env.remote_session.assert_called()
+    env.connect.assert_called_once()
 
 
 def _next_allocation_cycles_normally(env):
@@ -2104,7 +2122,7 @@ def test_power_cycle_drops_dead_forwarder_report_before_repeated_reconnect(tmp_p
     assert "forwarder_pid" not in store.list()[0]
 
     monkeypatch.setattr(client, "_forwarder_running", lambda _: False)
-    monkeypatch.setattr(client, "_remote_status", lambda *_: "failed")
+    monkeypatch.setattr(client, "_remote_session", lambda *_a, **_k: ("failed", None))
     monkeypatch.setattr(commands, "_authorize_supported_host", Mock())
     monkeypatch.setattr(commands.power, "device_not_ready", lambda _: False)
     monkeypatch.setattr(commands.power, "allocation_ended", lambda _: False)

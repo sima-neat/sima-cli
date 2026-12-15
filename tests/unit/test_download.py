@@ -1,8 +1,15 @@
+import functools
+import http.server
+import threading
 import unittest
 from tempfile import TemporaryDirectory
 from unittest.mock import patch, MagicMock
 import os
 
+import pytest
+from click.testing import CliRunner
+
+from sima_cli.cli import main
 from sima_cli.download import (
     download_file_from_url,
     download_folder_from_url,
@@ -102,6 +109,77 @@ class TestDownloader(unittest.TestCase):
 
             self.assertEqual(len(downloaded), 2)
             self.assertIn(os.path.join(dest, "file1.txt"), downloaded)
+
+
+class _FileHandler(http.server.SimpleHTTPRequestHandler):
+    def send_head(self):
+        if self.path.endswith("/broken.bin"):
+            self.send_error(404)
+            return None
+        return super().send_head()
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def server(tmp_path):
+    """Serve a folder the way `python3 -m http.server` does; broken.bin is listed but fails."""
+    root = tmp_path / "srv"
+    for name in ("models/a.bin", "models/b.bin", "my models/c.bin",
+                 "partial/a.bin", "partial/broken.bin", "partial/z.bin"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(name)
+    (root / "page.html").write_text("<html></html>")
+    httpd = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0), functools.partial(_FileHandler, directory=str(root)))
+    thread = threading.Thread(target=httpd.serve_forever)
+    thread.start()
+    yield f"http://127.0.0.1:{httpd.server_port}"
+    httpd.shutdown()
+    thread.join()
+    httpd.server_close()
+
+
+def _download(url, dest):
+    result = CliRunner().invoke(main, ["download", url, "-d", str(dest)],
+                                env={"SIMA_CLI_CHECK_FOR_UPDATE": "0"})
+    return result, sorted(p.name for p in dest.iterdir()) if dest.exists() else []
+
+
+def test_download_command_fails_when_url_is_missing(server, tmp_path):
+    result, saved = _download(f"{server}/nosuch.bin", tmp_path / "out")
+    assert result.exit_code == 1
+    assert "Failed to download as folder" in result.output
+    assert saved == []
+
+
+def test_download_command_fails_when_a_folder_file_is_skipped(server, tmp_path):
+    result, saved = _download(f"{server}/partial/", tmp_path / "out")
+    assert result.exit_code == 1
+    assert "1 of 3 files failed: broken.bin" in result.output
+    assert "Folder download completed" not in result.output
+    assert saved == ["a.bin", "z.bin"]
+
+
+@pytest.mark.parametrize("path, files", [
+    ("models", ["a.bin", "b.bin"]),
+    ("models/", ["a.bin", "b.bin"]),
+    ("my%20models", ["c.bin"]),
+    ("my models", ["c.bin"]),
+])
+def test_download_command_saves_folder_files(server, tmp_path, path, files):
+    result, saved = _download(f"{server}/{path}", tmp_path / "out")
+    assert result.exit_code == 0, result.output
+    assert saved == files
+
+
+@pytest.mark.parametrize("path", ["models/a.bin", "page.html"])
+def test_download_command_saves_single_file(server, tmp_path, path):
+    result, saved = _download(f"{server}/{path}", tmp_path / "out")
+    assert result.exit_code == 0, result.output
+    assert saved == [os.path.basename(path)]
+
 
 if __name__ == "__main__":
     unittest.main()

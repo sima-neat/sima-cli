@@ -7,7 +7,7 @@ from pathlib import Path
 from sima_cli.utils.streaming import DOWNLOAD_CHUNK_SIZE, publish_partial
 from sima_cli.download.parallel import PARALLEL_MIN_SIZE, download_parallel
 import requests
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 from tqdm import tqdm
 from typing import List
 from sima_cli.utils import tls
@@ -152,6 +152,10 @@ def download_file_from_url(url: str, dest_folder: str = ".", internal: bool = Fa
         head = _request_download(head_fn, url, headers=headers, allow_redirects=True)
         try:
             head.raise_for_status()
+            # Servers redirect a folder URL to its slash form, which serves an HTML index.
+            if ('text/html' in head.headers.get('Content-Type', '')
+                    and unquote(urlparse(head.url).path) == unquote(parsed_url.path) + '/'):
+                raise ValueError("URL is a folder, not a file.")
             raw_size = head.headers.get('content-length')
             total_size = int(raw_size) if raw_size is not None else None
             etag = head.headers.get('ETag', '')
@@ -292,9 +296,13 @@ def download_folder_from_url(url: str, dest_folder: str = ".", internal: bool = 
 
     Returns:
         List[str]: Paths to all downloaded files.
+
+    Raises:
+        RuntimeError: If any listed file fails, after the others have been tried.
     """
     file_urls = _list_directory_files(url, internal=internal)
     downloaded_paths = []
+    failed = []
 
     for file_url in file_urls:
         try:
@@ -302,5 +310,9 @@ def download_folder_from_url(url: str, dest_folder: str = ".", internal: bool = 
             downloaded_paths.append(downloaded_path)
         except Exception as e:
             print(f"⚠ Skipped {file_url}: {e}")
+            failed.append(os.path.basename(urlparse(file_url).path))
+
+    if failed:
+        raise RuntimeError(f"{len(failed)} of {len(file_urls)} files failed: {', '.join(failed)}")
 
     return downloaded_paths

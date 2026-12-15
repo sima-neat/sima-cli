@@ -3063,8 +3063,7 @@ def _configure_container_registry_environment(container_name: str, devkit_env: d
 def _devkit_version_check_failed_message(container_name: str) -> str:
     return (
         f"DevKit/SDK version check failed in SDK container '{container_name}'. "
-        "See the DevKit and SDK versions reported above. Update the DevKit to the SDK "
-        "platform version, or install the SDK release that matches the DevKit, then rerun SDK setup."
+        "Fix the error reported above, then rerun SDK setup."
     )
 
 

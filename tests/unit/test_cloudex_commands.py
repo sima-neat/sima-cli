@@ -1,6 +1,7 @@
 import base64
 import contextlib
 import json
+import re
 import os
 import select
 import signal
@@ -40,17 +41,19 @@ def invoke_main(arguments, **kwargs):
         return CliRunner().invoke(main, ["-i"] + arguments, **kwargs)
 
 
-def test_cloudex_is_listed_in_root_help_with_its_lease_commands():
-    """request, devices and release reach Arthas without -i, so they are listed (#491)."""
+def test_cloudex_is_listed_in_root_help_without_the_neatops_request():
+    """devices and release reach Arthas without -i; request leases NeatOps only."""
     root = invoke_main(["--help"])
     direct = CliRunner().invoke(commands.cloudex_group, ["--help"], env={"SIMA_CLI_INTERNAL": "0"})
 
     assert root.exit_code == 0
     assert "cloudex" in root.output
     assert direct.exit_code == 0
-    for command in ("connect", "disconnect", "list", "update", "devices", "request", "release"):
+    for command in ("connect", "disconnect", "list", "update", "devices", "release"):
         assert command in direct.output
+    assert not re.search(r"^\s+request\b", direct.output, re.MULTILINE)
     assert "Internal NeatOps commands" not in direct.output
+    assert invoke_main(["cloudex", "request", "--help"]).exit_code == 0
 
 
 @pytest.mark.parametrize("arguments,environment", [
@@ -58,11 +61,12 @@ def test_cloudex_is_listed_in_root_help_with_its_lease_commands():
     (["cloudex", "-i", "--help"], {"SIMA_CLI_INTERNAL": "0"}),
     (["cloudex", "--help"], {"SIMA_CLI_INTERNAL": "1"}),
 ])
-def test_internal_help_still_lists_the_neatops_lease_commands(arguments, environment):
+def test_internal_help_still_lists_the_neatops_request(arguments, environment):
     with patch("sima_cli.cli._initialize_main_context"):
         internal = CliRunner().invoke(main, arguments, env=environment)
 
     assert internal.exit_code == 0, internal.output
+    assert "Internal NeatOps commands" in internal.output
     for command in ("devices", "request", "release"):
         assert command in internal.output
 

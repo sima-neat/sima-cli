@@ -217,7 +217,14 @@ class SkillManager:
             ref=ref,
         )
 
-    def install(self, source: str, *, force: bool = False, dry_run: bool = False) -> List[str]:
+    def install(
+        self,
+        source: str,
+        *,
+        force: bool = False,
+        dry_run: bool = False,
+        only: Optional[str] = None,
+    ) -> List[str]:
         self._last_install_skips = []
         self._last_install_summary = {"detected": 0, "valid": 0, "discarded": 0}
         parsed = self.parse_source(source)
@@ -231,6 +238,8 @@ class SkillManager:
             env_type, env_subtype = get_environment_type()
             for skill_root in skill_roots:
                 manifest = self._load_manifest(skill_root)
+                if only is not None and manifest["id"] != only:
+                    continue
                 if not self._is_compatible(manifest, env_type, env_subtype):
                     continue
                 self._last_install_summary["detected"] += 1
@@ -260,6 +269,14 @@ class SkillManager:
                 installed_ids.append(skill_id)
 
             if not installed_ids and not dry_run and not self._last_install_skips:
+                if only is not None:
+                    self._last_install_skips.append(
+                        {
+                            "id": only,
+                            "reason": "not found in source or not compatible with this environment",
+                        }
+                    )
+                    return installed_ids
                 raise SkillError(
                     "No compatible skills were installed for the current environment."
                 )
@@ -301,7 +318,7 @@ class SkillManager:
                 if previous_hash and remote_hash and previous_hash == remote_hash:
                     continue
 
-            installed_ids = self.install(src, force=True)
+            installed_ids = self.install(src, force=True, only=target)
             if not isinstance(installed_ids, list):
                 updated.append(target)
             elif target in installed_ids:

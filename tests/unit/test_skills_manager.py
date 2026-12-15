@@ -1,4 +1,5 @@
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -384,6 +385,50 @@ compatibility:
         self.assertIn("invalid YAML frontmatter", skips[0]["reason"])
 
     @patch("sima_cli.playbooks.manager.get_environment_type", return_value=("host", "mac"))
+    def test_update_leaves_deleted_sibling_uninstalled(self, _mock_env):
+        source_root = self.root / "source"
+        self._create_nested_skill(source_root, "alpha", "alpha")
+        self._create_nested_skill(source_root, "beta", "beta")
+        self.manager.install(str(source_root))
+        self.manager.uninstall("beta")
+
+        for target in ("alpha", None):
+            with self.subTest(target=target):
+                self.assertEqual(self.manager.update(target), ["alpha"])
+                self.assertEqual(list(self.registry.all_skills()), ["alpha"])
+                self.assertFalse((self.codex_home / "skills" / "beta").exists())
+
+    @patch("sima_cli.playbooks.manager.get_environment_type", return_value=("host", "mac"))
+    def test_update_leaves_installed_sibling_unchanged(self, _mock_env):
+        source_root = self.root / "source"
+        alpha = self._create_nested_skill(source_root, "alpha", "alpha")
+        beta = self._create_nested_skill(source_root, "beta", "beta")
+        self.manager.install(str(source_root))
+        for skill in (alpha, beta):
+            (skill / "common" / "SKILL.md").write_text("Updated\n", encoding="utf-8")
+
+        self.assertEqual(self.manager.update("alpha"), ["alpha"])
+
+        skills = self.codex_home / "skills"
+        self.assertEqual((skills / "alpha" / "SKILL.md").read_text(encoding="utf-8"), "Updated\n")
+        self.assertEqual((skills / "beta" / "SKILL.md").read_text(encoding="utf-8"), "beta {AGENT}\n")
+
+    @patch("sima_cli.playbooks.manager.get_environment_type", return_value=("host", "mac"))
+    def test_update_all_reports_skill_missing_from_source_and_continues(self, _mock_env):
+        source_root = self.root / "source"
+        alpha = self._create_nested_skill(source_root, "alpha", "alpha")
+        self._create_nested_skill(source_root, "beta", "beta")
+        self.manager.install(str(source_root))
+        shutil.rmtree(alpha)
+
+        self.assertEqual(self.manager.update(), ["beta"])
+
+        skips = self.manager.last_update_skips()
+        self.assertEqual([skip["id"] for skip in skips], ["alpha"])
+        self.assertIn("not found in source", skips[0]["reason"])
+        self.assertTrue((self.codex_home / "skills" / "alpha" / "SKILL.md").exists())
+
+    @patch("sima_cli.playbooks.manager.get_environment_type", return_value=("host", "mac"))
     def test_describe_returns_human_readable_yaml_and_skill_content(self, _mock_env):
         source_root = self.root / "source"
         source_root.mkdir(parents=True)
@@ -449,6 +494,7 @@ compatibility:
         mock_install.assert_called_once_with(
             "gh:paconsultings/skills/sima/onnx-afe-pipeline@v0.1.1-test",
             force=True,
+            only="onnx-afe-pipeline",
         )
 
 

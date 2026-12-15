@@ -193,6 +193,7 @@ def test_connect_persists_connected_session_and_removes_ephemeral_config(tmp_pat
         "device_id": "modalix-actual-id",
         "location": "Toronto lab",
         "wireguard": {"remote_address": "10.252.1.2/32"},
+        "extension_url": "https://arthas.example/v1/p2p/ice-sessions/end",
     }
     api = Mock()
     api.url = allocation_profile()["api_url"]
@@ -203,7 +204,15 @@ def test_connect_persists_connected_session_and_removes_ephemeral_config(tmp_pat
     monkeypatch.setattr(installer, "ensure_forwarder", Mock(return_value=forwarder))
     monkeypatch.setattr(client, "authorize_admin", Mock())
     monkeypatch.setattr(client.CloudExAPI, "from_profile", Mock(return_value=api))
-    popen = Mock(return_value=process)
+    configs = []
+
+    def start(command, **_kwargs):
+        # The configuration is removed once connected, so read it as the forwarder would.
+        with open(command[command.index("--config") + 1], encoding="utf-8") as stream:
+            configs.append(json.load(stream))
+        return process
+
+    popen = Mock(side_effect=start)
     monkeypatch.setattr(client.subprocess, "Popen", popen)
     wait_forwarder = Mock(return_value={"status": "connected", "path": path})
     monkeypatch.setattr(client, "_wait_forwarder", wait_forwarder)
@@ -235,6 +244,10 @@ def test_connect_persists_connected_session_and_removes_ephemeral_config(tmp_pat
     # Sub-second: power-cycle cleanup orders this tunnel against the relay cycle.
     assert store.list()[0]["connected_at"] == 1000.25
     assert not store.runtime_paths(result["session_id"])[1].exists()
+    # The forwarder follows an operator's extension through this URL (kerrigan#378);
+    # dropping it would end every extended session at its original deadline.
+    assert configs[0]["extension_url"] == allocated["extension_url"]
+    assert not {"diagnostics", "diagnostics_version", "diagnostics_metadata"} & set(configs[0])
     command = popen.call_args.args[0]
     assert command[:3] == ["sudo", "-n", "--"]
     if host == "darwin":
@@ -759,7 +772,7 @@ def _inspect(tmp_path, monkeypatch, session, *, running=True, report=None, remot
         report_path.parent.mkdir(parents=True)
         report_path.write_text(json.dumps(report))
     monkeypatch.setattr(client, "_forwarder_running", lambda _pid: running)
-    monkeypatch.setattr(client, "_remote_status", lambda _session, _store: remote)
+    monkeypatch.setattr(client, "_remote_session", lambda _session, _store: (remote, None))
     return client.inspect_session(session, store)
 
 
@@ -1516,7 +1529,7 @@ def test_connect_still_retries_cleanup_for_non_connected_records(tmp_path, monke
     session = dict(session_record(), status=local_status)
     store.write(session)
     monkeypatch.setattr(client, "_forwarder_running", lambda _: False)
-    monkeypatch.setattr(client, "_remote_status", lambda *_: "closed")
+    monkeypatch.setattr(client, "_remote_session", lambda *_: ("closed", None))
     disconnect = Mock()
     monkeypatch.setattr(client, "disconnect_session", disconnect)
 
@@ -1556,7 +1569,7 @@ def test_only_live_explicit_recovery_failure_blocks_replacing_a_remote_session(t
     store.write(session)
     monkeypatch.setattr(client, "_read_report", lambda _: {"status": local_status})
     monkeypatch.setattr(client, "_forwarder_running", lambda _: running)
-    monkeypatch.setattr(client, "_remote_status", lambda *_: "failed")
+    monkeypatch.setattr(client, "_remote_session", lambda *_: ("failed", None))
     disconnect = Mock()
     monkeypatch.setattr(client, "disconnect_session", disconnect)
     if local_status == "recovery-failed" and running:
@@ -1596,7 +1609,7 @@ def test_cleanup_pending_is_retried_and_only_a_failed_retry_blocks_connect(tmp_p
     session = dict(session_record(), status="cleanup-pending")
     store.write(session)
     monkeypatch.setattr(client, "_forwarder_running", lambda _: False)
-    monkeypatch.setattr(client, "_remote_status", lambda *_: "closed")
+    monkeypatch.setattr(client, "_remote_session", lambda *_: ("closed", None))
     disconnect = Mock(side_effect=client.CleanupPendingError("still pending") if cleanup_fails else None)
     monkeypatch.setattr(client, "disconnect_session", disconnect)
     if cleanup_fails:
@@ -1613,7 +1626,7 @@ def test_expired_cleanup_pending_is_disconnected_and_removed_locally(tmp_path, m
     session = dict(session_record(), status="cleanup-pending", expires_at=1)
     store.write(session)
     monkeypatch.setattr(client, "_forwarder_running", lambda _: False)
-    monkeypatch.setattr(client, "_remote_status", lambda *_: "not found")
+    monkeypatch.setattr(client, "_remote_session", lambda *_: ("not found", None))
     api = Mock()
     monkeypatch.setattr(client.CloudExAPI, "from_session", api)
     assert client.inspect_session(session, store)["status"] == "disconnected"
@@ -1645,8 +1658,8 @@ def test_reconnecting_requires_fresh_evidence_and_a_nonterminal_server(tmp_path,
         "status": "reconnecting", "updated_at": datetime.fromtimestamp(now - age, timezone.utc).isoformat(),
     })
     monkeypatch.setattr(client, "_forwarder_running", lambda _: True)
-    probe = Mock(return_value=remote)
-    monkeypatch.setattr(client, "_remote_status", probe)
+    probe = Mock(return_value=(remote, None))
+    monkeypatch.setattr(client, "_remote_session", probe)
     store = client.SessionStore(tmp_path / "cloudex")
     session = session_record()
     store.write(session)
@@ -1756,7 +1769,7 @@ def test_forwarder_rfc3339nano_report_preserves_reconnecting_session(tmp_path, m
     monkeypatch.setattr(client.time, "time", lambda: now)
     monkeypatch.setattr(client, "_read_report", lambda _: {"status": "reconnecting", "updated_at": seconds + fraction + zone})
     monkeypatch.setattr(client, "_forwarder_running", lambda _: True)
-    monkeypatch.setattr(client, "_remote_status", lambda *_args, **_kwargs: "unavailable")
+    monkeypatch.setattr(client, "_remote_session", lambda *_args, **_kwargs: ("unavailable", None))
     store = client.SessionStore(tmp_path / "cloudex")
     session = session_record()
     store.write(session)
@@ -1818,7 +1831,7 @@ def test_fresh_live_recovery_is_preserved_when_api_verification_fails(tmp_path, 
         "status": "reconnecting", "updated_at": datetime.fromtimestamp(now, timezone.utc).isoformat(),
     })
     monkeypatch.setattr(client, "_forwarder_running", lambda _: True)
-    monkeypatch.setattr(client, "_remote_status", lambda *_args, **_kwargs: remote)
+    monkeypatch.setattr(client, "_remote_session", lambda *_args, **_kwargs: (remote, None))
     store = client.SessionStore(tmp_path / "cloudex")
     session = session_record()
     store.write(session)
@@ -1966,3 +1979,100 @@ def test_host_diagnostics_identifies_wsl2_without_changing_linux(distribution, k
 ])
 def test_device_metadata_never_substitutes_session_or_allocation_ids(payload, expected):
     assert client.device_metadata(payload) == expected
+
+
+# An operator's extension, followed by the forwarder (kerrigan#378) -------------
+
+def _extended_store(tmp_path, expires_at=1000):
+    store = client.SessionStore(tmp_path / "cloudex")
+    session = dict(session_record(), expires_at=expires_at, remote_session_id="e" * 32)
+    store.write(session)
+    return store, session
+
+
+@pytest.mark.parametrize("answer,recorded", [
+    ({"status": "connected_direct", "expires_at": 5000}, 5000),
+    ({"status": "connected_direct", "expires_at": 500}, 1000),   # never earlier
+    ({"status": "connected_direct", "expires_at": True}, 1000),
+    ({"status": "connected_direct"}, 1000),
+    (None, 1000),                                                # no answer
+])
+def test_inspect_session_records_only_a_later_end(tmp_path, monkeypatch, answer, recorded):
+    store, session = _extended_store(tmp_path)
+    monkeypatch.setattr(client, "_forwarder_running", lambda _pid: True)
+    monkeypatch.setattr(client, "_remote_session",
+                        lambda *_a, **_k: ((answer or {}).get("status", "unavailable"), answer))
+    monkeypatch.setattr(client.time, "time", lambda: 2000)
+
+    status = client.inspect_session(session, store)
+
+    assert session["expires_at"] == recorded
+    assert store.list()[0]["expires_at"] == recorded
+    assert (status["reason"] == client.LEASE_EXPIRED) is (recorded < 2000)
+
+
+def test_inspect_session_never_recreates_a_record_removed_meanwhile(tmp_path, monkeypatch):
+    store, session = _extended_store(tmp_path)
+    store.delete(session["session_id"])
+    monkeypatch.setattr(client, "_forwarder_running", lambda _pid: True)
+    monkeypatch.setattr(client, "_remote_session",
+                        lambda *_a, **_k: ("connected_direct", {"expires_at": 5000}))
+
+    client.inspect_session(session, store)
+
+    assert store.list() == []
+
+
+def test_session_over_asks_nothing_before_the_recorded_end(tmp_path, monkeypatch):
+    store, session = _extended_store(tmp_path, expires_at=9_999_999_999)
+    remote = Mock()
+    monkeypatch.setattr(client, "_remote_session", remote)
+
+    assert client.session_over(session, store) is False
+    remote.assert_not_called()
+
+
+def test_session_over_asks_nothing_once_the_forwarder_has_stopped(tmp_path, monkeypatch):
+    store, session = _extended_store(tmp_path)
+    remote = Mock()
+    monkeypatch.setattr(client, "_remote_session", remote)
+    monkeypatch.setattr(client, "_forwarder_running", lambda _pid: False)
+
+    assert client.session_over(session, store) is True
+    remote.assert_not_called()
+
+
+@pytest.mark.parametrize("answer,over", [
+    (("connected_direct", {"expires_at": 9_999_999_999}), False),
+    (("unavailable", None), True),
+    (("API error (HTTP 409)", None), True),
+])
+def test_session_over_reads_the_end_before_giving_up_a_running_tunnel(tmp_path, monkeypatch,
+                                                                       answer, over):
+    store, session = _extended_store(tmp_path)
+    remote = Mock(return_value=answer)
+    monkeypatch.setattr(client, "_remote_session", remote)
+    monkeypatch.setattr(client, "_forwarder_running", lambda _pid: True)
+    monkeypatch.setattr(client.time, "time", lambda: 2000)
+
+    assert client.session_over(session, store) is over
+    assert remote.call_args.kwargs["deadline"] == 2000 + client.RECOVERY_STATUS_TIMEOUT_SECONDS
+    assert store.list()[0]["expires_at"] == (1000 if over else 9_999_999_999)
+
+
+def test_disconnect_closes_an_extended_session_on_the_server(tmp_path, monkeypatch):
+    """Past the recorded end, an extended session is still the server's to close."""
+    store, session = _extended_store(tmp_path)
+    monkeypatch.setattr(client, "session_over", lambda *_a: False)
+    monkeypatch.setattr(client, "_stop_forwarder", Mock())
+    api = Mock()
+    api.call.return_value = {"session_id": "e" * 32, "cleanup_confirmed": True}
+    monkeypatch.setattr(client.CloudExAPI, "from_session", Mock(return_value=api))
+
+    try:
+        client.disconnect_session(session, store, Mock(), authorize=False)
+    except client.CloudExError:
+        pass  # Only the DELETE matters here, not the rest of the cleanup.
+
+    assert api.call.call_args_list[0].args == ("DELETE", "/v1/p2p/ice-sessions/" + "e" * 32)
+

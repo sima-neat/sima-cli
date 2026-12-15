@@ -596,3 +596,28 @@ def test_list_only_expired_records_does_not_probe(monkeypatch):
     assert result.exit_code == 0, result.output
     assert "No CloudEx connections" in result.output
     inspect.assert_not_called()
+
+
+def test_list_keeps_a_session_the_service_has_extended(monkeypatch):
+    """A record past its recorded end stays listed while the service says it runs on."""
+    extended = dict(_session("a" * 32, "extended-board"), expires_at=1)
+    store = Mock()
+    store.list.return_value = [extended]
+    monkeypatch.setattr(commands, "_store", lambda: store)
+
+    def over(session, _store):
+        session["expires_at"] = 9_999_999_999
+        return False
+
+    monkeypatch.setattr(commands, "session_over", over)
+    inspect = Mock(return_value={"connected": True, "status": "connected", "path": "direct"})
+    monkeypatch.setattr(commands, "inspect_session", inspect)
+    monkeypatch.setenv("COLUMNS", "200")
+
+    result = invoke_main(["cloudex", "list"])
+
+    assert result.exit_code == 0, result.output
+    inspect.assert_called_once_with(extended, store)
+    assert "extended-board" in result.output
+    assert "2286-11-20" in result.output
+

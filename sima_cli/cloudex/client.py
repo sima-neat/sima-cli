@@ -1214,7 +1214,7 @@ def disconnect_requires_admin(session):
 
 def disconnect_session(session, store, progress, authorize=True, preserve_log=False):
     """Remove one local and remote session, preserving state until confirmed."""
-    if session_expired(session):
+    if session_over(session, store):
         # The allocation cannot be revived after its signed deadline.  Avoid a
         # remote cleanup request which will only fail once the service has
         # already discarded the session, but still stop a surviving local
@@ -1298,6 +1298,15 @@ def disconnect_session(session, store, progress, authorize=True, preserve_log=Fa
 
 def _remote_status(session, store, deadline=None):
     """Return service state, distinguishing transport loss from definite API errors."""
+    return _remote_session(session, store, deadline)[0]
+
+
+def _remote_session(session, store, deadline=None):
+    """The service's state for a session, and its answer where it gave one.
+
+    The answer is what the status was read from, so whoever needs another of
+    its fields -- the session's current end -- costs no second request.
+    """
     try:
         remote_session_id = _remote_session_id(session, store)
         # Preserve status-probe evidence without changing creation-timeout cleanup.
@@ -1307,15 +1316,63 @@ def _remote_status(session, store, deadline=None):
         )
     except APIError as exc:
         if exc.status == 404:
-            return "not found"
+            return "not found", None
         if exc.status in TRANSIENT_API_STATUSES:
-            return "unavailable"
-        return "closed" if _cleanup_pending(exc) else "API error (HTTP {})".format(exc.status)
+            return "unavailable", None
+        status = "closed" if _cleanup_pending(exc) else "API error (HTTP {})".format(exc.status)
+        return status, None
     except TransportError:
-        return "unavailable"
+        return "unavailable", None
     except CloudExError:
-        return "API error"
-    return str(remote.get("status", "unknown"))
+        return "API error", None
+    if not isinstance(remote, dict):
+        return "unknown", None
+    return str(remote.get("status", "unknown")), remote
+
+
+def _record_later_end(session, store, remote):
+    """Move a session's recorded end to the later one the service holds; never earlier.
+
+    An operator can extend a DevKit while it is connected, and the forwarder
+    follows that by itself (Kerrigan's `allocation-end-query-v1`): it asks the
+    service shortly before its deadline and moves it, with no client process
+    left running to be told. So the record learns the new end only when this
+    client next reads the session. Without that, every check against the
+    recorded end would give up a tunnel that is still working. An earlier or
+    missing value changes nothing, as it changes nothing in the forwarder.
+    Returns whether the record moved.
+    """
+    value = remote.get("expires_at") if isinstance(remote, dict) else None
+    recorded = session.get("expires_at")
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or isinstance(recorded, bool) or not isinstance(recorded, (int, float))
+            or value <= recorded):
+        return False
+    session["expires_at"] = value
+    # Never resurrect a record another command removed meanwhile.
+    if store.path(session["session_id"]).exists():
+        store.write(session)
+    return True
+
+
+def session_over(session, store):
+    """Whether a recorded session has ended, asking the service before giving up a live tunnel.
+
+    The recorded end is the one the session was started with, or the latest
+    this client has read since. Past it, a session whose forwarder still runs
+    may have been extended, so its end is read from the service once before
+    it is treated as over; a stopped forwarder means no tunnel to keep, and
+    nothing is asked. An unreachable service leaves the recorded end standing,
+    which is the behaviour before extensions existed.
+    """
+    if not session_expired(session):
+        return False
+    if not _forwarder_running(session.get("forwarder_pid")):
+        return True
+    _status, remote = _remote_session(
+        session, store, deadline=time.time() + RECOVERY_STATUS_TIMEOUT_SECONDS)
+    _record_later_end(session, store, remote)
+    return session_expired(session)
 
 
 def _disconnect_reason(*, expired, running, local_status, remote_status):
@@ -1369,9 +1426,12 @@ def inspect_session(session, store):
         # Use a short request/retry budget, not a hard wall-clock limit:
         # requests does not bound DNS and times connect/read separately.
         # The report's age independently bounds local recovery evidence.
-        remote_status = _remote_status(session, store, deadline=time.time() + RECOVERY_STATUS_TIMEOUT_SECONDS)
+        remote_status, remote = _remote_session(
+            session, store, deadline=time.time() + RECOVERY_STATUS_TIMEOUT_SECONDS)
     else:
-        remote_status = _remote_status(session, store)
+        remote_status, remote = _remote_session(session, store)
+    if _record_later_end(session, store, remote):
+        expired = session_expired(session)
     remote_terminal = remote_status in {"not found", "closed", "expired"}
     connected = running and local_status == "connected" and remote_status.startswith("connected_")
     status = (

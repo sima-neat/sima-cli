@@ -42,7 +42,7 @@ from .client import (
     find_forwarder,
     inspect_session,
     run_benchmark,
-    session_expired,
+    session_over,
     stop_local_forwarder,
 )
 from .arthas import (
@@ -1164,7 +1164,7 @@ def _run_power_cycle(session_id, key_file, key_stdin, yes, no_reconnect, abandon
                 profile = key_profile
                 session = _allocation_session(sessions, profile["allocation_id"])
             elif sessions or session_id:
-                eligible = _with_inventory_metadata([s for s in sessions if not session_expired(s)])
+                eligible = _with_inventory_metadata([s for s in sessions if not session_over(s, store)])
                 if not eligible and not session_id:
                     console.print("[dim]No unexpired CloudEx connections are recorded.[/dim]")
                     return
@@ -1245,7 +1245,7 @@ def _run_power_cycle(session_id, key_file, key_stdin, yes, no_reconnect, abandon
                           "or remove it with sima-cli cloudex disconnect.".format(device), markup=False)
             return
 
-        if phase != power.COMPLETED and session and session_expired(session):
+        if phase != power.COMPLETED and session and session_over(session, store):
             _drop_ended_allocation(store, operations, allocation_id, device)
         try:
             if phase == power.CYCLE_COMPLETED:
@@ -1333,7 +1333,7 @@ def power_cycle_command(session_id, key_file, key_stdin, yes, no_reconnect, aban
 def list_command(benchmark, duration):
     """List locally recorded CloudEx connections."""
     store = _store()
-    sessions = _with_inventory_metadata([s for s in store.list() if not session_expired(s)])
+    sessions = _with_inventory_metadata([s for s in store.list() if not session_over(s, store)])
     if not sessions:
         console.print("[dim]No CloudEx connections are recorded.[/dim]")
         return

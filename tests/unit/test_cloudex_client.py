@@ -2048,6 +2048,38 @@ def test_a_disconnect_during_the_refresh_still_removes_the_record(tmp_path, monk
     assert store.list() == []
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file locks")
+def test_a_write_during_the_refresh_is_not_undone_by_it(tmp_path, monkeypatch):
+    """A power cycle clearing the old forwarder must not get its PID back."""
+    store, session = _extended_store(tmp_path)
+    write = store._write
+    changed = {key: value for key, value in session.items() if key != "forwarder_pid"}
+    writing = threading.Thread(target=client.SessionStore(store.root).write, args=(changed,))
+
+    def write_while_writing(record, path):
+        writing.start()
+        writing.join(0.2)
+        assert writing.is_alive()
+        write(record, path)
+
+    monkeypatch.setattr(store, "_write", write_while_writing)
+
+    store.extend(session["session_id"], 5000)
+    writing.join(5)
+
+    assert store.list() == [changed]
+
+
+def test_a_failed_write_leaves_no_credentials_behind(tmp_path, monkeypatch):
+    store, session = _extended_store(tmp_path)
+    monkeypatch.setattr(client.os, "replace", Mock(side_effect=PermissionError("in use")))
+
+    store.extend(session["session_id"], 5000)
+
+    assert list(store.sessions_dir.glob("*.tmp")) == []
+    assert store.list()[0]["expires_at"] == 1000
+
+
 def test_the_refresh_changes_only_the_end_of_the_stored_record(tmp_path):
     """Another command may have changed the record since this one read it."""
     store, session = _extended_store(tmp_path)

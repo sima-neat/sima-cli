@@ -327,17 +327,26 @@ class SessionStore:
         self.ensure()
         temporary = path.with_suffix(".tmp")
         descriptor = os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(session, stream, separators=(",", ":"), sort_keys=True)
-        os.replace(str(temporary), str(path))
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                json.dump(session, stream, separators=(",", ":"), sort_keys=True)
+            os.replace(str(temporary), str(path))
+        except BaseException:
+            # It holds the session's credentials, and nothing else removes it.
+            with contextlib.suppress(OSError):
+                temporary.unlink()
+            raise
         path.chmod(0o600)
 
     def write(self, session):
-        self._write(session, self.path(session["session_id"]))
+        # Under the lock extend() holds, so neither replaces the other's change
+        # or temporary file. Without the lock the record is still written.
+        with self._records_lock():
+            self._write(session, self.path(session["session_id"]))
 
     @contextlib.contextmanager
     def _records_lock(self):
-        """Serialize a record's conditional update with its deletion, across processes.
+        """Serialize a record's conditional update with other writes and its deletion.
 
         Held for local reads and writes only, never across a request. The lock
         file is separate and never removed, because records are replaced and

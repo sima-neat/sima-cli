@@ -92,7 +92,7 @@ pip install sima-cli
 | --- | --- |
 | [`sima-cli appzoo`](../../../sima-cli/commands/sima-cli-appzoo.md) | App Zooからサンプルアプリにアクセスしてください。 |
 | [`sima-cli bootimg`](../../../sima-cli/commands/sima-cli-bootimg.md) | SiMa DevKit の起動可能なイメージを準備してください。 |
-| [`sima-cli cloudex`](../../../sima-cli/commands/sima-cli-cloudex.md) | DevKit をリクエストし、暗号化されたトンネルで接続します。 |
+| [`sima-cli cloudex`](../../../sima-cli/commands/sima-cli-cloudex.md) | 割り当てられた DevKit に暗号化されたトンネルで接続します。 |
 | [`sima-cli device`](../../../sima-cli/commands/sima-cli-device.md) | ローカルネットワーク上で、近くにあるSiMa.aiデバイスを検出します。 |
 | [`sima-cli download`](../../../sima-cli/commands/sima-cli-download.md) | 指定されたURLから、ファイルまたはフォルダ全体をダウンロードします。 |
 | [`sima-cli install`](../../../sima-cli/commands/sima-cli-install.md) | SiMaパッケージをインストールしてください。 |
@@ -156,7 +156,6 @@ pip install sima-cli
 - [`sima-cli cloudex logout`](../../../sima-cli/commands/sima-cli-cloudex-logout.md)
 - [`sima-cli cloudex power-cycle`](../../../sima-cli/commands/sima-cli-cloudex-power-cycle.md)
 - [`sima-cli cloudex release`](../../../sima-cli/commands/sima-cli-cloudex-release.md)
-- [`sima-cli cloudex request`](../../../sima-cli/commands/sima-cli-cloudex-request.md)
 - [`sima-cli cloudex update`](../../../sima-cli/commands/sima-cli-cloudex-update.md)
 - [`sima-cli device discover`](../../../sima-cli/commands/sima-cli-device-discover.md)
 - [`sima-cli media get`](../../../sima-cli/commands/sima-cli-media-get.md)

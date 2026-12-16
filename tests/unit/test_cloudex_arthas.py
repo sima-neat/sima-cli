@@ -548,7 +548,8 @@ def test_a_developer_with_no_devkits_is_told_so_plainly(connect, portal):
 
     assert result.exit_code == 0, result.output
     assert "You have no DevKits allocated." in result.output
-    assert "Developer Portal" in result.output
+    assert "assigned to you by an operator" in result.output
+    assert "cloudex request" not in result.output
     connect.assert_not_called()
     portal.key.assert_not_called()
 
@@ -560,7 +561,7 @@ def test_a_developer_whose_requests_are_still_waiting_is_told_that_instead(conne
 
     assert result.exit_code == 0, result.output
     assert "No DevKit of yours is ready to connect to yet." in result.output
-    assert "2 requests are waiting" in result.output
+    assert "2 earlier requests are still waiting" in result.output
     connect.assert_not_called()
 
 
@@ -1190,32 +1191,7 @@ def test_a_logout_mid_flight_is_not_retried_around(api, monkeypatch, portal_toke
     assert not portal_tokens.exists()
 
 
-# Asking for, listing and giving back a DevKit (#491) -----------------------
-
-PROFILE_ID = "0b8c7a40-1111-4222-8333-944444444444"
-OTHER_PROFILE_ID = "0b8c7a40-5555-4666-8777-988888888888"
-
-
-def _allowance(**extra):
-    allowance = {"entitled": True, "device_access": True, "max_at_once": 2, "max_days": 7,
-                 "permitted_profile_ids": [PROFILE_ID],
-                 "permitted_profiles": [{"id": PROFILE_ID, "name": "Standard",
-                                         "hardware_type": "16 GB"}],
-                 "counted": 0}
-    allowance.update(extra)
-    return allowance
-
-
-def test_a_request_posts_the_profile_and_period_as_arthas_takes_them(api, exchanged):
-    request = exchanged((201, _grant(state="requested")))
-
-    created = api.request_devkit(PROFILE_ID, 5)
-
-    assert created["state"] == "requested"
-    assert request.call_args.args == ("POST", API_URL + "/v1/developer/devkit-requests")
-    assert request.call_args.kwargs["json"] == {"environment_profile_id": PROFILE_ID,
-                                                "period_days": 5}
-
+# Listing and giving back an assigned DevKit (#491) ------------------------
 
 def test_a_release_posts_an_empty_body_which_arthas_requires(api, exchanged):
     request = exchanged((200, _grant(state="ended", end_reason="released_by_you")))
@@ -1228,36 +1204,31 @@ def test_a_release_posts_an_empty_body_which_arthas_requires(api, exchanged):
 
 
 def test_a_read_sends_no_body(api, exchanged):
-    request = exchanged((200, _allowance()))
+    request = exchanged((200, _grant()))
 
-    api.allowance()
+    api.devkit(GRANT)
 
-    assert request.call_args.args == ("GET", API_URL + "/v1/developer/device-allowance")
+    assert request.call_args.args == ("GET", API_URL + "/v1/developer/devkit-requests/" + GRANT)
     assert "json" not in request.call_args.kwargs
 
 
 @pytest.mark.parametrize("status,code,message", [
-    (409, "device_quota_reached", "You already have 2 of the 2 DevKits your account allows at "
-                                  "once, counting requests still waiting. Release one before "
-                                  "asking for another."),
-    (409, "device_access_not_granted", "Your account doesn't include DevKit access, so this "
-                                       "request can't be sent."),
-    (409, "entitlement_profile_not_permitted", "Your account doesn't include that profile."),
-    (422, "validation_failed", "A DevKit period is between 1 and 7 days."),
+    (409, "developer_account_not_usable", "Your account can't use this service right now."),
+    (422, "validation_failed", "The request could not be read."),
     (503, "sdk_command_not_published", "This DevKit can't be released right now."),
 ])
 def test_a_refusal_is_shown_in_arthas_own_words(api, exchanged, status, code, message):
     exchanged((status, {"error": {"code": code, "message": message}}))
 
     with pytest.raises(CloudExError) as failure:
-        api.request_devkit(PROFILE_ID, 3)
+        api.release(GRANT)
 
     assert str(failure.value) == message
 
 
 @pytest.mark.parametrize("call", [
-    lambda api: api.allowance(),
-    lambda api: api.request_devkit(PROFILE_ID, 3),
+    lambda api: api.call("GET", "/device-allowance"),
+    lambda api: api.call("GET", "/devkit-requests"),
 ])
 def test_a_missing_route_is_not_called_someone_elses_devkit(api, exchanged, call):
     exchanged((404, {}))
@@ -1273,7 +1244,7 @@ def test_a_worded_404_outside_a_lookup_is_shown_as_it_stands(api, exchanged):
     exchanged((404, {"error": {"code": "profile_not_found", "message": "No such profile."}}))
 
     with pytest.raises(CloudExError) as failure:
-        api.request_devkit(PROFILE_ID, 3)
+        api.call("GET", "/environment-profiles")
 
     assert str(failure.value) == "No such profile."
 
@@ -1282,7 +1253,7 @@ def test_a_refusal_without_an_envelope_stays_generic(api, exchanged):
     exchanged((409, {"detail": "something else", "key": KEY}))
 
     with pytest.raises(CloudExError) as failure:
-        api.request_devkit(PROFILE_ID, 3)
+        api.release(GRANT)
 
     assert "HTTP 409" in str(failure.value)
     assert KEY not in str(failure.value)
@@ -1290,11 +1261,8 @@ def test_a_refusal_without_an_envelope_stays_generic(api, exchanged):
 
 @pytest.fixture
 def leasing(portal, monkeypatch):
-    """The command surface over a signed-in client that offers one profile."""
+    """The command surface over a signed-in client holding no DevKit yet."""
     monkeypatch.setenv("COLUMNS", "200")
-    portal.allowance.return_value = _allowance()
-    portal.request_devkit.return_value = _grant(state="requested", period_days=3,
-                                                id=GRANT)
     portal.devkits.return_value = ([], True)
     monkeypatch.setattr(commands, "NeatOps",
                         Mock(side_effect=AssertionError("An external command reached Vulcan")))
@@ -1302,148 +1270,15 @@ def leasing(portal, monkeypatch):
     return portal
 
 
-def test_request_asks_arthas_for_the_only_profile_and_says_it_waits(leasing):
-    result = _invoke(["request"])
-
-    assert result.exit_code == 0, result.output
-    leasing.authenticate.assert_called_once_with()
-    leasing.request_devkit.assert_called_once_with(PROFILE_ID, 3)
-    assert "Request sent" in result.output
-    assert "waiting for an operator" in result.output
-    # Sent is not ready: nothing here may claim a DevKit before Arthas does.
-    assert "DevKit ready" not in result.output
-
-
-def test_request_against_staging_points_every_suggestion_at_staging(leasing, monkeypatch):
-    monkeypatch.delenv("USE_STAGING_DEV_PORTAL", raising=False)
-    from sima_cli.auth import devportal
-    seen = {}
-
-    def request_devkit(profile_id, days):
-        seen["variable"] = os.environ.get("USE_STAGING_DEV_PORTAL")
-        seen["portal"] = devportal.DEV_PORTAL
-        return _grant(state="requested", period_days=days, id=GRANT)
-
-    leasing.request_devkit.side_effect = request_devkit
-
-    result = _invoke(["request", "--environment", "staging", "--days", "2"])
-
-    assert result.exit_code == 0, result.output
-    assert seen == {"variable": "true", "portal": "https://community-dev.sima.ai"}
-    # Scoped to the command: nothing after it in the process is left on staging.
-    assert "USE_STAGING_DEV_PORTAL" not in os.environ
-    assert devportal.DEV_PORTAL == "https://community.sima.ai"
-    leasing.request_devkit.assert_called_once_with(PROFILE_ID, 2)
-    assert "sima-cli cloudex devices --environment staging" in result.output
-    assert "sima-cli cloudex connect --environment staging" in result.output
-
-
-def test_a_request_granted_at_once_suggests_connecting_and_does_not_connect(leasing, connect):
-    leasing.request_devkit.return_value = _grant(state="ready")
-
-    result = _invoke(["request"])
-
-    assert result.exit_code == 0, result.output
-    assert "DevKit ready" in result.output
-    assert "sima-cli cloudex connect" in result.output
-    connect.assert_not_called()
-
-
-def test_request_chooses_a_named_profile_case_blind(leasing):
-    leasing.allowance.return_value = _allowance(permitted_profiles=[
-        {"id": PROFILE_ID, "name": "Standard", "hardware_type": "16 GB"},
-        {"id": OTHER_PROFILE_ID, "name": "Large", "hardware_type": "32 GB"},
-    ])
-
-    result = _invoke(["request", "--profile", "large", "--days", "1"])
-
-    assert result.exit_code == 0, result.output
-    leasing.request_devkit.assert_called_once_with(OTHER_PROFILE_ID, 1)
-
-
-def test_request_prompts_for_a_profile_and_days_in_a_terminal(leasing, monkeypatch):
-    leasing.allowance.return_value = _allowance(max_days=4, permitted_profiles=[
-        {"id": PROFILE_ID, "name": "Standard", "hardware_type": "16 GB"},
-        {"id": OTHER_PROFILE_ID, "name": "Large", "hardware_type": "32 GB"},
-    ])
-    monkeypatch.setattr(commands, "_interactive_session_selection_available", lambda: True)
-
-    result = _invoke(["request"], input="2\n4\n")
-
-    assert result.exit_code == 0, result.output
-    assert "Large" in result.output and "Standard" in result.output
-    leasing.request_devkit.assert_called_once_with(OTHER_PROFILE_ID, 4)
-
-
-def test_request_without_a_terminal_and_several_profiles_asks_for_profile(leasing):
-    leasing.allowance.return_value = _allowance(permitted_profiles=[
-        {"id": PROFILE_ID, "name": "Standard", "hardware_type": "16 GB"},
-        {"id": OTHER_PROFILE_ID, "name": "Large", "hardware_type": "32 GB"},
-    ])
-
+def test_request_without_internal_is_refused_and_never_reaches_arthas(leasing):
+    """DevKits are assigned by an operator; only NeatOps leases are requested."""
     result = _invoke(["request"])
 
     assert result.exit_code != 0
-    assert "--profile" in result.output
-    leasing.request_devkit.assert_not_called()
-
-
-@pytest.mark.parametrize("allowance,arguments,words", [
-    (_allowance(entitled=False, device_access=False, permitted_profiles=[], max_days=0,
-                max_at_once=0), [], "can't request a DevKit yet"),
-    (_allowance(device_access=False), [], "doesn't include DevKit access"),
-    (_allowance(permitted_profiles=[]), [], "No DevKit profile is offered"),
-    (_allowance(counted=2), [], "You already have 2 of the 2 DevKits"),
-    (_allowance(max_days=3), ["--days", "5"], "allows at most 3"),
-    (_allowance(), ["--profile", "Huge"], "No profile offered to you is called Huge"),
-])
-def test_request_refuses_in_words_before_asking_arthas(leasing, allowance, arguments, words):
-    leasing.allowance.return_value = allowance
-
-    result = _invoke(["request"] + arguments)
-
-    assert result.exit_code != 0
-    assert words in result.output
-    leasing.request_devkit.assert_not_called()
-
-
-def test_request_leaves_an_unstated_access_field_to_arthas(leasing):
-    allowance = _allowance()
-    del allowance["entitled"], allowance["device_access"]
-    leasing.allowance.return_value = allowance
-
-    result = _invoke(["request"])
-
-    assert result.exit_code == 0, result.output
-    leasing.request_devkit.assert_called_once_with(PROFILE_ID, 3)
-
-
-def test_request_reports_the_period_arthas_recorded(leasing):
-    leasing.request_devkit.return_value = _grant(state="requested", period_days=5, id=GRANT)
-
-    result = _invoke(["request", "--days", "7"])
-
-    assert result.exit_code == 0, result.output
-    assert "for 5 days" in result.output
-    assert "for 7 days" not in result.output
-
-
-def test_request_shows_arthas_refusal_as_it_stands(leasing):
-    leasing.request_devkit.side_effect = CloudExError("Arthas's own sentence.")
-
-    result = _invoke(["request"])
-
-    assert result.exit_code != 0
-    assert "Arthas's own sentence." in result.output
-
-
-def test_request_refuses_vulcan_options_without_internal_and_arthas_options_with_it(leasing):
-    external = _invoke(["request", "--device", "x"])
-    internal = _invoke(["request", "--profile", "Standard"], internal=True)
-
-    assert external.exit_code != 0 and "require -i" in external.output
-    assert internal.exit_code != 0 and "cannot be used with -i" in internal.output
-    leasing.request_devkit.assert_not_called()
+    assert "requires -i" in result.output
+    assert "an operator assigns DevKits" in result.output
+    leasing.authenticate.assert_not_called()
+    leasing.devkits.assert_not_called()
 
 
 def test_devices_lists_waiting_granted_and_ended_requests(leasing):
@@ -1471,11 +1306,13 @@ def test_devices_lists_waiting_granted_and_ended_requests(leasing):
     assert result.output.count("2026-12-05 10:00 UTC") == 1
 
 
-def test_devices_says_plainly_when_nothing_was_asked(leasing):
+def test_devices_says_plainly_when_nothing_was_assigned(leasing):
     result = _invoke(["devices"])
 
     assert result.exit_code == 0, result.output
-    assert "You have not asked for a DevKit yet" in result.output
+    assert "No DevKit has been assigned to you yet." in result.output
+    assert "assigned to you by an operator" in result.output
+    assert "cloudex request" not in result.output
 
 
 def test_release_by_prefix_disconnects_the_local_tunnel_first(leasing, monkeypatch):

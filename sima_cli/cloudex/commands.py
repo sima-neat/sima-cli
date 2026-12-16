@@ -1,9 +1,9 @@
-"""CloudEx command group: ask for, connect to and give back the developer's DevKits.
+"""CloudEx command group: connect to the developer's DevKits, and give them back.
 
 Without -i every command works against Arthas through the Developer Portal
-sign-in; with -i the same commands work against the internal Vulcan service and
-its NeatOps leases, as they always have. --environment selects the deployment
-on either side.
+sign-in, where an operator assigns DevKits; with -i the same commands work
+against the internal Vulcan service and its NeatOps leases, which -i cloudex
+request reserves. --environment selects the deployment on either side.
 """
 
 import base64
@@ -203,16 +203,16 @@ def _read_allocation_profile(key_file=None, key_stdin=False):
 
 # The DevKits a developer already holds, with no key to copy out of a browser.
 #
-# On Arthas these are grants an operator approved and named a board for: the
-# developer asked for a profile and a number of days, so this is a choice among
-# what they hold, never a search for a free board and never a request for one.
+# On Arthas these are DevKits an operator assigned to the developer, each a
+# board booked for them for a term, so this is a choice among what they hold,
+# never a search for a free board and never a request for one.
 # On Vulcan the equivalent is their own live allocations. Either way the key is
 # fetched into memory, decoded, and handed to the connection; nothing about this
 # path writes to disk.
 NO_DEVKITS_ALLOCATED = "You have no DevKits allocated."
-ASK_IN_PORTAL = (
-    "Ask for one with sima-cli cloudex request or in the SiMa Developer Portal: an operator "
-    "approves it and names the board, and then sima-cli cloudex connect connects to it."
+ASSIGNED_BY_OPERATOR = (
+    "DevKits are assigned to you by an operator, and you are emailed when one is ready; "
+    "then sima-cli cloudex connect connects to it."
 )
 NO_VULCAN_DEVKITS = NO_DEVKITS_ALLOCATED + " Request one with sima-cli -i cloudex request."
 CHOOSE_WITHOUT_TERMINAL = (
@@ -311,13 +311,15 @@ def _select_devkit(rows, table):
 def _report_no_devkits(waiting):
     """Say plainly that there is nothing to connect to. Not an error."""
     if waiting:
+        # Requests made before DevKits were assigned live out their response
+        # window on Arthas, and an operator may still answer them.
         console.print(
-            "No DevKit of yours is ready to connect to yet. {} request{} waiting for an "
-            "operator to approve it; you will be emailed when one is ready.".format(
+            "No DevKit of yours is ready to connect to yet. {} earlier request{} still waiting "
+            "for an operator; you will be emailed when a DevKit is ready.".format(
                 waiting, " is" if waiting == 1 else "s are"),
             markup=False, soft_wrap=True)
         return
-    console.print(NO_DEVKITS_ALLOCATED + " " + ASK_IN_PORTAL, markup=False, soft_wrap=True)
+    console.print(NO_DEVKITS_ALLOCATED + " " + ASSIGNED_BY_OPERATOR, markup=False, soft_wrap=True)
 
 
 def _developer_portal_login(force=False):
@@ -519,8 +521,9 @@ def _require_vulcan(feature=None):
     if feature is None:
         feature = "sima-cli cloudex " + ctx.info_name if ctx is not None else "This command"
     raise click.ClickException(
-        "{} is internal and requires -i. Ask for a DevKit with sima-cli cloudex request, "
-        "then connect to it with sima-cli cloudex connect.".format(feature)
+        "{} is internal and requires -i. On the Developer Portal an operator assigns DevKits "
+        "to you and you are emailed when one is ready; then connect to it with sima-cli "
+        "cloudex connect.".format(feature)
     )
 
 
@@ -592,11 +595,57 @@ def _environment_suffix(environment):
     return " --environment staging" if environment == "staging" else ""
 
 
-@click.group(name="cloudex")
+INTERNAL_COMMANDS = ("request",)
+
+
+def _group_flags(args):
+    """The group's own flags: the options it consumes before its subcommand."""
+    flags = []
+    for arg in args:
+        if not arg.startswith("-"):
+            break
+        flags.append(arg)
+    return flags
+
+
+class CloudExGroup(click.Group):
+    """List the internal NeatOps lease command only for an internal invocation.
+
+    `request` leases a NeatOps device and has no Developer Portal counterpart:
+    there an operator assigns DevKits. It stays hidden from external developers
+    and from the generated public command reference, while sima-cli -i cloudex
+    --help still shows it.
+    """
+
+    def parse_args(self, ctx, args):
+        # --help is eager, so it prints before this group's callback records the
+        # flag. Note the group's own -i here, for help formatting only; gating
+        # still reads the value the callback resolved.
+        ctx.meta["cloudex_help_internal"] = any(
+            flag in ("-i", "--internal") for flag in _group_flags(args)
+        )
+        return super().parse_args(ctx, args)
+
+    def format_commands(self, ctx, formatter):
+        super().format_commands(ctx, formatter)
+        internal = (isinstance(ctx.obj, dict) and ctx.obj.get("internal")) or \
+            ctx.meta.get("cloudex_help_internal")
+        if not internal:
+            return
+        rows = [
+            (name, self.commands[name].get_short_help_str(limit=45))
+            for name in INTERNAL_COMMANDS if name in self.commands
+        ]
+        if rows:
+            with formatter.section("Internal NeatOps commands"):
+                formatter.write_dl(rows)
+
+
+@click.group(name="cloudex", cls=CloudExGroup)
 @click.option("-i", "--internal", is_flag=True, help="Use the internal SiMa CloudEx service, authorized SiMa employees only.")
 @click.pass_context
 def cloudex_group(ctx, internal):
-    """Ask for a DevKit and connect to it over an encrypted tunnel."""
+    """Connect to a DevKit assigned to you over an encrypted tunnel."""
     ctx.ensure_object(dict)
     ctx.obj["internal"] = internal or ctx.obj.get("internal", False) or os.getenv("SIMA_CLI_INTERNAL", "0") in ("1", "true", "yes")
 
@@ -1005,8 +1054,8 @@ def _drop_stopped_siblings(store, connected):
 
 ALLOCATION_ENDED = (
     "The relay power cycle of {} completed, but its CloudEx allocation has ended, so it cannot be "
-    "reconnected. The saved power-cycle state was removed; request a new DevKit in the SiMa "
-    "Developer Portal, or in NeatOps with -i."
+    "reconnected. The saved power-cycle state was removed; ask your SiMa contact to assign you "
+    "a new DevKit, or request one in NeatOps with -i."
 )
 ALLOCATION_ENDED_TUNNEL_KEPT = (
     " The ended connection's local tunnel could not be stopped; remove it with "
@@ -1484,7 +1533,7 @@ def _device_inventory_rows(inventory):
 @click.option("--available-only", is_flag=True,
               help="List only devices that are available, in table or JSON output (requires -i).")
 def devices_command(environment, json_output, available_only):
-    """Show your DevKit requests and their state; with -i, NeatOps availability."""
+    """Show the DevKits assigned to you and their state; with -i, NeatOps availability."""
     environment = _select_environment(environment)
     if _internal_cloudex():
         _show_vulcan_devices(environment, json_output, available_only)
@@ -1574,7 +1623,7 @@ def _request_end_text(row):
 def _requests_table(rows):
     """One row per DevKit request: waiting, granted and over alike, newest first."""
     table = Table("Request", "DevKit", "State", "Days", "Requested", "Ends", "Note",
-                  title="Your DevKit requests", header_style="bold cyan",
+                  title="Your DevKits", header_style="bold cyan",
                   border_style="bright_black")
     for row in rows:
         table.add_row(
@@ -1600,8 +1649,7 @@ def _show_arthas_requests(environment):
     if not complete:
         console.print(PARTIAL_LISTING, soft_wrap=True)
     if not rows:
-        console.print("You have not asked for a DevKit yet. Ask for one with sima-cli cloudex "
-                      "request{}.".format(_environment_suffix(environment)),
+        console.print("No DevKit has been assigned to you yet. " + ASSIGNED_BY_OPERATOR,
                       markup=False, soft_wrap=True)
         return
     console.print(_requests_table(rows))
@@ -1618,37 +1666,21 @@ def _show_arthas_requests(environment):
             _environment_suffix(environment)), markup=False, soft_wrap=True)
 
 
-@cloudex_group.command("request")
-@click.option("--profile", help="Profile name or ID to ask for; otherwise choose among those offered.")
-@click.option("--days", type=click.IntRange(min=1),
-              help="Days to ask for, up to your account's maximum; otherwise asked, or 3.")
-@click.option("--device", help="Device ID or exact name; otherwise choose interactively (requires -i).")
-@click.option("--cluster", help="Appliance ID, to disambiguate devices (requires -i).")
-@click.option("--duration", type=click.Choice(list(DURATIONS)),
-              help="Lease duration, 1h unless given (requires -i).")
+@cloudex_group.command("request", hidden=True)
+@click.option("--device", help="Device ID or exact name; otherwise choose interactively.")
+@click.option("--cluster", help="Appliance ID, to disambiguate devices.")
+@click.option("--duration", type=click.Choice(list(DURATIONS)), default="1h", show_default=True)
 @_environment_option
-@click.option("--verbose", is_flag=True, help="Print sanitized connection stages (requires -i).")
-def request_command(profile, days, device, cluster, duration, environment, verbose):
-    """Ask for a DevKit; with -i, lease a NeatOps device and connect to it.
+@click.option("--verbose", is_flag=True, help="Print sanitized connection stages.")
+def request_command(device, cluster, duration, environment, verbose):
+    """Request a NeatOps device, wait for preparation, and connect automatically.
 
-    Without -i this asks Arthas for a DevKit of one of the profiles offered to
-    you, for a number of days. An operator approves the request and names the
-    board; follow it with sima-cli cloudex devices and connect with sima-cli
-    cloudex connect once it is ready.
+    Internal (-i) only. On the Developer Portal a DevKit is not requested: an
+    operator assigns one to you and you are emailed when it is ready.
     """
+    _require_vulcan()
     environment = _select_environment(environment)
-    if _internal_cloudex():
-        if profile or days is not None:
-            raise click.UsageError("--profile and --days ask Arthas for a DevKit and cannot be used with -i.")
-        _request_vulcan_devkit(device, cluster, duration or "1h", environment, verbose)
-        return
-    if device or cluster or duration or verbose:
-        raise click.UsageError("--device, --cluster, --duration and --verbose lease a NeatOps device "
-                               "and require -i.")
-    try:
-        _request_arthas_devkit(profile, days, environment)
-    except CloudExError as exc:
-        raise click.ClickException(str(exc)) from exc
+    _request_vulcan_devkit(device, cluster, duration, environment, verbose)
 
 
 def _request_vulcan_devkit(device, cluster, duration, environment, verbose):
@@ -1694,139 +1726,6 @@ def _request_vulcan_devkit(device, cluster, duration, environment, verbose):
         if allocation_id:
             console.print("Inspect: sima-cli -i cloudex devices --environment {}\nResume: sima-cli -i cloudex connect --allocation {} --environment {}\nRelease: sima-cli -i cloudex release {} --environment {}".format(environment, allocation_id, environment, allocation_id, environment), markup=False, soft_wrap=True)
         raise click.ClickException(str(exc)) from exc
-
-
-# Arthas's own default where a request names no period.
-DEFAULT_PERIOD_DAYS = 3
-CHOOSE_PROFILE_WITHOUT_TERMINAL = (
-    "Several profiles are offered to you and there is no terminal to choose in. "
-    "Pass --profile NAME."
-)
-
-
-def _offered_profiles(allowance):
-    profiles = allowance.get("permitted_profiles")
-    if not isinstance(profiles, list):
-        return []
-    return [profile for profile in profiles
-            if isinstance(profile, dict) and isinstance(profile.get("id"), str) and profile["id"]]
-
-
-def _refuse_unrequestable(allowance, profiles):
-    """Say why nothing can be asked for, before asking the developer to choose anything.
-
-    Worded as Arthas words the same refusals, which a request would get anyway:
-    these only spare a choice that could not succeed.
-    """
-    # Only an explicit False refuses here; a field Arthas leaves out is its to decide.
-    if allowance.get("entitled") is False:
-        raise CloudExError("Your account can't request a DevKit yet. Ask your SiMa contact to "
-                           "set up access.")
-    if allowance.get("device_access") is False:
-        raise CloudExError("Your account doesn't include DevKit access, so a DevKit can't be "
-                           "requested. Ask your SiMa contact if you need one.")
-    if not profiles:
-        raise CloudExError("No DevKit profile is offered to your account right now, so a DevKit "
-                           "can't be requested. Ask your SiMa contact.")
-    held, limit = allowance.get("counted"), allowance.get("max_at_once")
-    if (isinstance(held, int) and isinstance(limit, int)
-            and not isinstance(held, bool) and not isinstance(limit, bool) and held >= limit):
-        raise CloudExError(
-            "You already have {} of the {} DevKits your account allows at once, counting "
-            "requests still waiting. Release one with sima-cli cloudex release before asking "
-            "for another.".format(held, limit))
-
-
-def _profile_table(profiles):
-    table = Table("#", "Profile", "Hardware", "ID", title="DevKit profiles offered to you",
-                  header_style="bold cyan", border_style="bright_black")
-    for index, profile in enumerate(profiles, 1):
-        table.add_row(str(index), _cell(profile.get("name"), "Unknown"),
-                      _cell(profile.get("hardware_type")), _cell(profile.get("id")))
-    return table
-
-
-def _choose_profile(profiles, selector):
-    """The profile named by --profile, the only one offered, or the developer's choice."""
-    if selector:
-        wanted = selector.strip().lower()
-        matches = [profile for profile in profiles
-                   if profile["id"].lower() == wanted
-                   or str(profile.get("name") or "").strip().lower() == wanted]
-        if not matches:
-            raise CloudExError("No profile offered to you is called {}. Offered: {}.".format(
-                selector, ", ".join(str(profile.get("name") or profile["id"])
-                                    for profile in profiles)))
-        if len(matches) > 1:
-            raise CloudExError("Several profiles offered to you are called {}; pass its ID "
-                               "with --profile instead.".format(selector))
-        return matches[0]
-    if len(profiles) == 1:
-        return profiles[0]
-    console.print(_profile_table(profiles))
-    if not _interactive_session_selection_available():
-        raise CloudExError(CHOOSE_PROFILE_WITHOUT_TERMINAL)
-    return profiles[click.prompt("Choose a profile", type=click.IntRange(1, len(profiles))) - 1]
-
-
-def _choose_days(days, max_days):
-    """--days, checked against the account's maximum; otherwise asked, or the default."""
-    if isinstance(max_days, bool) or not isinstance(max_days, int) or max_days < 1:
-        # Arthas did not say; it decides, and words any refusal itself.
-        return days if days is not None else DEFAULT_PERIOD_DAYS
-    if days is not None:
-        if days > max_days:
-            raise CloudExError("You asked for {} days; your account allows at most {}. Ask for "
-                               "{} days or fewer.".format(days, max_days, max_days))
-        return days
-    default = min(DEFAULT_PERIOD_DAYS, max_days)
-    if not _interactive_session_selection_available():
-        return default
-    return click.prompt("Days (1-{})".format(max_days), type=click.IntRange(1, max_days),
-                        default=default)
-
-
-def _request_arthas_devkit(selector, days, environment):
-    api = _arthas_api()
-    # Sign-in prints a URL and waits for a browser, so it comes before anything else.
-    api.authenticate()
-    allowance = api.allowance()
-    profiles = _offered_profiles(allowance)
-    _refuse_unrequestable(allowance, profiles)
-    profile = _choose_profile(profiles, selector)
-    days = _choose_days(days, allowance.get("max_days"))
-    created = api.request_devkit(profile["id"], days)
-    _report_request(created, profile, days, environment)
-
-
-def _report_request(created, profile, days, environment):
-    """Say what Arthas says the request now is, and nothing it does not.
-
-    A request that was sent is not a DevKit that is ready: only a `ready` state
-    from Arthas says that, and only then is connecting suggested.
-    """
-    suffix = _environment_suffix(environment)
-    name = created.get("profile_name") or profile.get("name") or profile["id"]
-    state = created.get("state")
-    # The period Arthas recorded, which may differ from the one asked for.
-    recorded = _request_days(created)
-    days = recorded if recorded is not None else days
-    summary = "{} for {} day{} (request {})".format(
-        name, days, "" if days == 1 else "s", _short(created.get("id")))
-    if state in CONNECTABLE_STATES:
-        console.print("[bold green]✓[/bold green] DevKit ready: " + escape(summary))
-        console.print("Connect to it with sima-cli cloudex connect{}.".format(suffix),
-                      markup=False, soft_wrap=True)
-        return
-    if state == WAITING_STATE:
-        console.print("[bold green]✓[/bold green] Request sent: " + escape(summary))
-        console.print(
-            "It is waiting for an operator to approve it; you will be emailed when the DevKit is "
-            "ready. Follow it with sima-cli cloudex devices{0}, then connect with sima-cli "
-            "cloudex connect{0}.".format(suffix), markup=False, soft_wrap=True)
-        return
-    console.print("Request sent: {}. Arthas reads it as {}; check sima-cli cloudex devices{}.".format(
-        summary, _request_state_text(created), suffix), markup=False, soft_wrap=True)
 
 
 def _choose_allocations_to_release(api):

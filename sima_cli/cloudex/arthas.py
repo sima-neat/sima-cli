@@ -1,12 +1,12 @@
 """Arthas developer API: the signed-in developer's own DevKit requests and grants.
 
-On Arthas a developer does not pick a board and cannot bring one into being.
-They ask for a profile and a number of days -- in the Developer Portal or with
-sima-cli cloudex request -- an operator approves and names the board, and from
+On Arthas a developer does not pick a board and does not ask for one: an
+operator assigns them a DevKit, Arthas books a board for it at once, and from
 then on the grant is theirs for its term, until it ends or they give it back.
-So a request here is a request for a *profile*, never for a board: choosing a
-board is NeatOps' vocabulary and would be wrong. Sending one says nothing about
-when a DevKit will be ready; only the state Arthas reports says that.
+So this module reads what they hold, fetches a key to connect with, and gives a
+DevKit back -- never searches for a free board, which is NeatOps' vocabulary.
+Rows are still served as "DevKit requests", the name the routes kept from when
+developers asked for them; one made then may still be waiting for an operator.
 
 **Nothing in this module writes to disk.** The Developer Portal sign-in owns
 the only credential file this process keeps, and it is the one ``cloudex
@@ -49,13 +49,12 @@ MAX_PAGES = 20
 # it. Separated because the two call for opposite things from the developer:
 # wait, or stop waiting and go and have the audience enabled.
 TRANSIENT_TOKEN_STATUSES = frozenset((429, 500, 502, 503, 504))
-# The refusals Arthas words for the developer itself: a request the account may
-# not make (quota, access, period, profile) and a service that cannot act right
-# now. Its error envelope carries a stable code and a message written for this
+# The refusals Arthas words for the developer itself: an act the account may
+# not take, or a service that cannot act right now. Its error envelope carries a stable code and a message written for this
 # reader, which is shown as it stands rather than paraphrased into ours.
 WORDED_REFUSAL_STATUSES = frozenset((409, 422, 503))
-# Every state a developer can still give back: a request still waiting is
-# withdrawn, a grant is released.
+# Every state a developer can still give back: a grant is released, and a
+# request made before DevKits were assigned that is still waiting is withdrawn.
 RELEASABLE_STATES = (WAITING_STATE,) + CONNECTABLE_STATES
 # Enough to cover a connection attempt without re-asking Auth0 mid-command,
 # and short enough that a long-lived process does not hold a stale token.
@@ -501,25 +500,10 @@ class Arthas:
             if state in CONNECTABLE_STATES or state is None:
                 raise CloudExError("Arthas served no connection key for that DevKit; retry shortly")
             raise CloudExError(
-                "That DevKit is no longer connectable (it reads {}); choose another "
-                "or request one in the SiMa Developer Portal".format(state)
+                "That DevKit is no longer connectable (it reads {}); choose another, "
+                "or ask your SiMa contact to assign you one".format(state)
             )
         return key
-
-    def allowance(self):
-        """What the developer may ask for now: profiles offered, limits and the count held."""
-        return self.call("GET", "/device-allowance")
-
-    def request_devkit(self, profile_id, days):
-        """Ask for a DevKit of one profile for a number of days; the request as it now stands.
-
-        A 401 is retried after sign-in like any other call: it is the
-        authorizer refusing the token before the request is made. Arthas answers `requested` where it waits for an operator and
-        `ready` where a board was granted at once -- and nothing else here may
-        decide which of the two it is.
-        """
-        return self.call("POST", "/devkit-requests",
-                         body={"environment_profile_id": str(profile_id), "period_days": days})
 
     def release(self, request_id):
         """Withdraw a waiting request, or give back a granted DevKit; the request as it stands.

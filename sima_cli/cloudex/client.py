@@ -1,6 +1,7 @@
 """Host-side lifecycle support for temporary CloudEx WireGuard sessions."""
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -334,6 +335,58 @@ class SessionStore:
     def write(self, session):
         self._write(session, self.path(session["session_id"]))
 
+    @contextlib.contextmanager
+    def _records_lock(self):
+        """Serialize a record's conditional update with its deletion, across processes.
+
+        Held for local reads and writes only, never across a request. The lock
+        file is separate and never removed, because records are replaced and
+        unlinked. Yields False where it cannot be taken (a filesystem without
+        locks, an unwritable store), so each caller decides what is safe then.
+        """
+        descriptor = None
+        locked = False
+        try:
+            try:
+                self.ensure()
+                descriptor = os.open(str(self.root / "sessions.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+                if os.name == "nt":
+                    import msvcrt
+
+                    msvcrt.locking(descriptor, msvcrt.LK_LOCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(descriptor, fcntl.LOCK_EX)
+                locked = True
+            except OSError:
+                pass
+            yield locked
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)  # Releases the lock.
+
+    def extend(self, session_id, expires_at):
+        """Move a stored record's end later, if the record is still there.
+
+        Rereads the record under the lock and changes that one field, so a
+        record another command deleted is never recreated with its credentials,
+        and fields another command changed are not put back. Nothing is stored
+        without the lock, or where the write fails: the end is then read from
+        the service again next time.
+        """
+        with self._records_lock() as locked:
+            if not locked:
+                return
+            path = self.path(session_id)
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+                if record["expires_at"] < expires_at:
+                    record["expires_at"] = expires_at
+                    self._write(record, path)
+            except (OSError, ValueError, KeyError, TypeError):
+                return
+
     def write_recovery(self, session):
         """Retain cleanup evidence without presenting it as a connection."""
         self._write(session, self.recovery_path(session["session_id"]))
@@ -348,7 +401,9 @@ class SessionStore:
         signaling credentials stored in config.json. Failed connects may cite
         this path to the user, so the log must outlive successful cleanup.
         """
-        self.path(session_id).unlink(missing_ok=True)
+        # Without the lock the record still goes: only extend() needs to hold back.
+        with self._records_lock():
+            self.path(session_id).unlink(missing_ok=True)
         self.clear_recovery(session_id)
         directory, config, report, log = self.runtime_paths(session_id)
         for path in (config, report):
@@ -1349,9 +1404,7 @@ def _record_later_end(session, store, remote):
             or value <= recorded):
         return False
     session["expires_at"] = value
-    # Never resurrect a record another command removed meanwhile.
-    if store.path(session["session_id"]).exists():
-        store.write(session)
+    store.extend(session["session_id"], value)
     return True
 
 

@@ -1,4 +1,5 @@
 import base64
+import contextlib
 import json
 import os
 import select
@@ -6,6 +7,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -2020,6 +2022,58 @@ def test_inspect_session_never_recreates_a_record_removed_meanwhile(tmp_path, mo
 
     client.inspect_session(session, store)
 
+    assert store.list() == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file locks")
+def test_a_disconnect_during_the_refresh_still_removes_the_record(tmp_path, monkeypatch):
+    """The refresh must not write back a record deleted between its read and its write."""
+    store, session = _extended_store(tmp_path)
+    write = store._write
+    deleting = threading.Thread(target=client.SessionStore(store.root).delete,
+                                args=(session["session_id"],))
+
+    def write_while_deleting(record, path):
+        deleting.start()
+        deleting.join(0.2)
+        assert deleting.is_alive()  # held back until the refresh is done
+        write(record, path)
+
+    monkeypatch.setattr(store, "_write", write_while_deleting)
+
+    store.extend(session["session_id"], 5000)
+    deleting.join(5)
+
+    assert not deleting.is_alive()
+    assert store.list() == []
+
+
+def test_the_refresh_changes_only_the_end_of_the_stored_record(tmp_path):
+    """Another command may have changed the record since this one read it."""
+    store, session = _extended_store(tmp_path)
+    changed = {key: value for key, value in session.items() if key != "forwarder_pid"}
+    store.write(changed)
+
+    assert client._record_later_end(session, store, {"expires_at": 5000}) is True
+
+    assert session["expires_at"] == 5000
+    assert store.list() == [dict(changed, expires_at=5000)]
+
+
+def test_without_a_lock_the_refresh_is_not_stored_and_deletion_still_works(tmp_path, monkeypatch):
+    store, session = _extended_store(tmp_path)
+
+    @contextlib.contextmanager
+    def unavailable():
+        yield False
+
+    monkeypatch.setattr(store, "_records_lock", unavailable)
+
+    assert client._record_later_end(session, store, {"expires_at": 5000}) is True
+    assert session["expires_at"] == 5000  # this command still knows the new end
+    assert store.list()[0]["expires_at"] == 1000
+
+    store.delete(session["session_id"])
     assert store.list() == []
 
 

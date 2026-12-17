@@ -1341,8 +1341,11 @@ def _report_recently_ended(ended, now=None):
     A tunnel that ran through the TURN relay still closes at the end it was
     given, because its relay credentials end then, even when an operator has
     extended the DevKit. Listing nothing at all would read as the DevKit being
-    gone, when reconnecting is all it takes.
+    gone, when reconnecting is all it takes. Only on Arthas: a NeatOps lease
+    (-i) is never extended this way, and the command to reconnect differs.
     """
+    if _internal_cloudex():
+        return
     current = time.time() if now is None else now
     count = sum(
         1 for session in ended

@@ -635,13 +635,31 @@ def test_list_points_to_reconnecting_after_a_relayed_tunnel_ends_at_its_old_time
     monkeypatch.setattr(commands, "_store", lambda: store)
     monkeypatch.setattr(commands, "inspect_session", Mock())
 
-    result = invoke_main(["cloudex", "list"])
+    result = _invoke_external(["list"])
 
     assert result.exit_code == 0, result.output
     assert "No CloudEx connections" in result.output
     assert ("1 connection ended at its recorded time. If your DevKit was extended, "
             "reconnect with sima-cli cloudex connect.") in " ".join(result.output.split())
     assert "just-ended" not in result.output
+
+
+def _invoke_external(arguments):
+    """The Developer Portal (Arthas) side, without -i."""
+    return CliRunner().invoke(commands.cloudex_group, arguments, env={"SIMA_CLI_INTERNAL": "0"})
+
+
+def test_list_says_nothing_of_extensions_for_internal_leases(monkeypatch):
+    """NeatOps leases are not extended this way, and -i reconnects differently."""
+    monkeypatch.setattr(commands.time, "time", lambda: 2_000_000_000)
+    store = Mock()
+    store.list.return_value = [dict(_session("a" * 32, "lease"), expires_at=2_000_000_000 - 300)]
+    monkeypatch.setattr(commands, "_store", lambda: store)
+
+    result = invoke_main(["cloudex", "list"])  # invoke_main passes -i
+
+    assert result.exit_code == 0, result.output
+    assert "reconnect" not in result.output
 
 
 def test_list_counts_connections_hidden_after_inspection_too(monkeypatch):
@@ -655,7 +673,7 @@ def test_list_counts_connections_hidden_after_inspection_too(monkeypatch):
 
     def inspect(session, _store):
         if session is lapsed:
-            # The service's end came back earlier than the clock: reported as expired.
+            # The clock passed its end between the first check and the inspection.
             session["expires_at"] = 2_000_000_000 - 120
             return {"connected": False, "status": "disconnected", "path": "direct",
                     "reason": commands.LEASE_EXPIRED}
@@ -664,7 +682,7 @@ def test_list_counts_connections_hidden_after_inspection_too(monkeypatch):
     monkeypatch.setattr(commands, "inspect_session", inspect)
     monkeypatch.setenv("COLUMNS", "200")
 
-    result = invoke_main(["cloudex", "list"])
+    result = _invoke_external(["list"])
 
     assert result.exit_code == 0, result.output
     assert "live-board" in result.output

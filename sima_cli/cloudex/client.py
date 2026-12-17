@@ -1,6 +1,7 @@
 """Host-side lifecycle support for temporary CloudEx WireGuard sessions."""
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -326,13 +327,74 @@ class SessionStore:
         self.ensure()
         temporary = path.with_suffix(".tmp")
         descriptor = os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(session, stream, separators=(",", ":"), sort_keys=True)
-        os.replace(str(temporary), str(path))
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                json.dump(session, stream, separators=(",", ":"), sort_keys=True)
+            os.replace(str(temporary), str(path))
+        except BaseException:
+            # It holds the session's credentials, and nothing else removes it.
+            with contextlib.suppress(OSError):
+                temporary.unlink()
+            raise
         path.chmod(0o600)
 
     def write(self, session):
-        self._write(session, self.path(session["session_id"]))
+        # Under the lock extend() holds, so neither replaces the other's change
+        # or temporary file. Without the lock the record is still written.
+        with self._records_lock():
+            self._write(session, self.path(session["session_id"]))
+
+    @contextlib.contextmanager
+    def _records_lock(self):
+        """Serialize a record's conditional update with other writes and its deletion.
+
+        Held for local reads and writes only, never across a request. The lock
+        file is separate and never removed, because records are replaced and
+        unlinked. Yields False where it cannot be taken (a filesystem without
+        locks, an unwritable store), so each caller decides what is safe then.
+        """
+        descriptor = None
+        locked = False
+        try:
+            try:
+                self.ensure()
+                descriptor = os.open(str(self.root / "sessions.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+                if os.name == "nt":
+                    import msvcrt
+
+                    msvcrt.locking(descriptor, msvcrt.LK_LOCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(descriptor, fcntl.LOCK_EX)
+                locked = True
+            except OSError:
+                pass
+            yield locked
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)  # Releases the lock.
+
+    def extend(self, session_id, expires_at):
+        """Move a stored record's end later, if the record is still there.
+
+        Rereads the record under the lock and changes that one field, so a
+        record another command deleted is never recreated with its credentials,
+        and fields another command changed are not put back. Nothing is stored
+        without the lock, or where the write fails: the end is then read from
+        the service again next time.
+        """
+        with self._records_lock() as locked:
+            if not locked:
+                return
+            path = self.path(session_id)
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+                if record["expires_at"] < expires_at:
+                    record["expires_at"] = expires_at
+                    self._write(record, path)
+            except (OSError, ValueError, KeyError, TypeError):
+                return
 
     def write_recovery(self, session):
         """Retain cleanup evidence without presenting it as a connection."""
@@ -348,7 +410,9 @@ class SessionStore:
         signaling credentials stored in config.json. Failed connects may cite
         this path to the user, so the log must outlive successful cleanup.
         """
-        self.path(session_id).unlink(missing_ok=True)
+        # Without the lock the record still goes: only extend() needs to hold back.
+        with self._records_lock():
+            self.path(session_id).unlink(missing_ok=True)
         self.clear_recovery(session_id)
         directory, config, report, log = self.runtime_paths(session_id)
         for path in (config, report):
@@ -1214,7 +1278,7 @@ def disconnect_requires_admin(session):
 
 def disconnect_session(session, store, progress, authorize=True, preserve_log=False):
     """Remove one local and remote session, preserving state until confirmed."""
-    if session_expired(session):
+    if session_over(session, store):
         # The allocation cannot be revived after its signed deadline.  Avoid a
         # remote cleanup request which will only fail once the service has
         # already discarded the session, but still stop a surviving local
@@ -1298,6 +1362,15 @@ def disconnect_session(session, store, progress, authorize=True, preserve_log=Fa
 
 def _remote_status(session, store, deadline=None):
     """Return service state, distinguishing transport loss from definite API errors."""
+    return _remote_session(session, store, deadline)[0]
+
+
+def _remote_session(session, store, deadline=None):
+    """The service's state for a session, and its answer where it gave one.
+
+    The answer is what the status was read from, so whoever needs another of
+    its fields -- the session's current end -- costs no second request.
+    """
     try:
         remote_session_id = _remote_session_id(session, store)
         # Preserve status-probe evidence without changing creation-timeout cleanup.
@@ -1307,15 +1380,65 @@ def _remote_status(session, store, deadline=None):
         )
     except APIError as exc:
         if exc.status == 404:
-            return "not found"
+            return "not found", None
         if exc.status in TRANSIENT_API_STATUSES:
-            return "unavailable"
-        return "closed" if _cleanup_pending(exc) else "API error (HTTP {})".format(exc.status)
+            return "unavailable", None
+        status = "closed" if _cleanup_pending(exc) else "API error (HTTP {})".format(exc.status)
+        return status, None
     except TransportError:
-        return "unavailable"
+        return "unavailable", None
     except CloudExError:
-        return "API error"
-    return str(remote.get("status", "unknown"))
+        return "API error", None
+    if not isinstance(remote, dict):
+        return "unknown", None
+    return str(remote.get("status", "unknown")), remote
+
+
+def _record_later_end(session, store, remote):
+    """Move a session's recorded end to the later one the service holds; never earlier.
+
+    An operator can extend a DevKit while it is connected, and the forwarder
+    follows that by itself (Kerrigan's `allocation-end-query-v1`): it asks the
+    service shortly before its deadline and moves it, with no client process
+    left running to be told. So the record learns the new end only when this
+    client next reads the session. Without that, every check against the
+    recorded end would give up a tunnel that is still working. An earlier or
+    missing value changes nothing, as it changes nothing in the forwarder.
+    Returns whether the record moved.
+    """
+    value = remote.get("expires_at") if isinstance(remote, dict) else None
+    recorded = session.get("expires_at")
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or isinstance(recorded, bool) or not isinstance(recorded, (int, float))
+            or value <= recorded):
+        return False
+    session["expires_at"] = value
+    store.extend(session["session_id"], value)
+    return True
+
+
+def session_over(session, store, *, without_tunnel=False):
+    """Whether a recorded session has ended, asking the service before giving up a live tunnel.
+
+    The recorded end is the one the session was started with, or the latest
+    this client has read since. Past it, a session whose forwarder still runs
+    may have been extended, so its end is read from the service once before
+    it is treated as over; a stopped forwarder means no tunnel to keep, and
+    nothing is asked. An unreachable service leaves the recorded end standing,
+    which is the behaviour before extensions existed.
+
+    `without_tunnel` asks even with no forwarder running, for a caller that
+    stopped the tunnel itself and is deciding whether the allocation lives on:
+    a power cycle stops the old forwarder before it reconnects.
+    """
+    if not session_expired(session):
+        return False
+    if not without_tunnel and not _forwarder_running(session.get("forwarder_pid")):
+        return True
+    _status, remote = _remote_session(
+        session, store, deadline=time.time() + RECOVERY_STATUS_TIMEOUT_SECONDS)
+    _record_later_end(session, store, remote)
+    return session_expired(session)
 
 
 def _disconnect_reason(*, expired, running, local_status, remote_status):
@@ -1369,9 +1492,12 @@ def inspect_session(session, store):
         # Use a short request/retry budget, not a hard wall-clock limit:
         # requests does not bound DNS and times connect/read separately.
         # The report's age independently bounds local recovery evidence.
-        remote_status = _remote_status(session, store, deadline=time.time() + RECOVERY_STATUS_TIMEOUT_SECONDS)
+        remote_status, remote = _remote_session(
+            session, store, deadline=time.time() + RECOVERY_STATUS_TIMEOUT_SECONDS)
     else:
-        remote_status = _remote_status(session, store)
+        remote_status, remote = _remote_session(session, store)
+    if _record_later_end(session, store, remote):
+        expired = session_expired(session)
     remote_terminal = remote_status in {"not found", "closed", "expired"}
     connected = running and local_status == "connected" and remote_status.startswith("connected_")
     status = (

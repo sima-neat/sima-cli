@@ -595,4 +595,96 @@ def test_list_only_expired_records_does_not_probe(monkeypatch):
     result = invoke_main(["cloudex", "list"])
     assert result.exit_code == 0, result.output
     assert "No CloudEx connections" in result.output
+    # Long past its end: nothing recent to point out.
+    assert "reconnect" not in result.output
     inspect.assert_not_called()
+
+
+def test_list_keeps_a_session_the_service_has_extended(monkeypatch):
+    """A record past its recorded end stays listed while the service says it runs on."""
+    extended = dict(_session("a" * 32, "extended-board"), expires_at=1)
+    store = Mock()
+    store.list.return_value = [extended]
+    monkeypatch.setattr(commands, "_store", lambda: store)
+
+    def over(session, _store):
+        session["expires_at"] = 9_999_999_999
+        return False
+
+    monkeypatch.setattr(commands, "session_over", over)
+    inspect = Mock(return_value={"connected": True, "status": "connected", "path": "direct"})
+    monkeypatch.setattr(commands, "inspect_session", inspect)
+    monkeypatch.setenv("COLUMNS", "200")
+
+    result = invoke_main(["cloudex", "list"])
+
+    assert result.exit_code == 0, result.output
+    inspect.assert_called_once_with(extended, store)
+    assert "extended-board" in result.output
+    assert "2286-11-20" in result.output
+
+
+def test_list_points_to_reconnecting_after_a_relayed_tunnel_ends_at_its_old_time(monkeypatch):
+    """A TURN tunnel closes at its recorded end even when the DevKit was extended."""
+    monkeypatch.setattr(commands.time, "time", lambda: 2_000_000_000)
+    store = Mock()
+    store.list.return_value = [
+        dict(_session("a" * 32, "just-ended"), expires_at=2_000_000_000 - 300),
+        dict(_session("b" * 32, "weeks-ago"), expires_at=2_000_000_000 - 30 * 86400),
+    ]
+    monkeypatch.setattr(commands, "_store", lambda: store)
+    monkeypatch.setattr(commands, "inspect_session", Mock())
+
+    result = _invoke_external(["list"])
+
+    assert result.exit_code == 0, result.output
+    assert "No CloudEx connections" in result.output
+    assert ("1 connection ended at its recorded time. If your DevKit was extended, "
+            "reconnect with sima-cli cloudex connect.") in " ".join(result.output.split())
+    assert "just-ended" not in result.output
+
+
+def _invoke_external(arguments):
+    """The Developer Portal (Arthas) side, without -i."""
+    return CliRunner().invoke(commands.cloudex_group, arguments, env={"SIMA_CLI_INTERNAL": "0"})
+
+
+def test_list_says_nothing_of_extensions_for_internal_leases(monkeypatch):
+    """NeatOps leases are not extended this way, and -i reconnects differently."""
+    monkeypatch.setattr(commands.time, "time", lambda: 2_000_000_000)
+    store = Mock()
+    store.list.return_value = [dict(_session("a" * 32, "lease"), expires_at=2_000_000_000 - 300)]
+    monkeypatch.setattr(commands, "_store", lambda: store)
+
+    result = invoke_main(["cloudex", "list"])  # invoke_main passes -i
+
+    assert result.exit_code == 0, result.output
+    assert "reconnect" not in result.output
+
+
+def test_list_counts_connections_hidden_after_inspection_too(monkeypatch):
+    monkeypatch.setattr(commands.time, "time", lambda: 2_000_000_000)
+    live = dict(_session("a" * 32, "live-board"), expires_at=2_000_000_000 + 3600)
+    lapsed = dict(_session("b" * 32, "lapsed-board"), expires_at=2_000_000_000 + 3600)
+    ended = dict(_session("c" * 32, "ended-board"), expires_at=2_000_000_000 - 60)
+    store = Mock()
+    store.list.return_value = [live, lapsed, ended]
+    monkeypatch.setattr(commands, "_store", lambda: store)
+
+    def inspect(session, _store):
+        if session is lapsed:
+            # The clock passed its end between the first check and the inspection.
+            session["expires_at"] = 2_000_000_000 - 120
+            return {"connected": False, "status": "disconnected", "path": "direct",
+                    "reason": commands.LEASE_EXPIRED}
+        return {"connected": True, "status": "connected", "path": "direct"}
+
+    monkeypatch.setattr(commands, "inspect_session", inspect)
+    monkeypatch.setenv("COLUMNS", "200")
+
+    result = _invoke_external(["list"])
+
+    assert result.exit_code == 0, result.output
+    assert "live-board" in result.output
+    assert "2 connections ended at their recorded time." in " ".join(result.output.split())
+

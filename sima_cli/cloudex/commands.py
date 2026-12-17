@@ -42,7 +42,7 @@ from .client import (
     find_forwarder,
     inspect_session,
     run_benchmark,
-    session_expired,
+    session_over,
     stop_local_forwarder,
 )
 from .arthas import (
@@ -1164,7 +1164,7 @@ def _run_power_cycle(session_id, key_file, key_stdin, yes, no_reconnect, abandon
                 profile = key_profile
                 session = _allocation_session(sessions, profile["allocation_id"])
             elif sessions or session_id:
-                eligible = _with_inventory_metadata([s for s in sessions if not session_expired(s)])
+                eligible = _with_inventory_metadata([s for s in sessions if not session_over(s, store)])
                 if not eligible and not session_id:
                     console.print("[dim]No unexpired CloudEx connections are recorded.[/dim]")
                     return
@@ -1245,7 +1245,10 @@ def _run_power_cycle(session_id, key_file, key_stdin, yes, no_reconnect, abandon
                           "or remove it with sima-cli cloudex disconnect.".format(device), markup=False)
             return
 
-        if phase != power.COMPLETED and session and session_expired(session):
+        # A cycle under way has stopped the old tunnel itself, so the allocation's
+        # end is asked of the service whether or not a forwarder still runs.
+        if phase != power.COMPLETED and session and session_over(session, store,
+                                                                 without_tunnel=True):
             _drop_ended_allocation(store, operations, allocation_id, device)
         try:
             if phase == power.CYCLE_COMPLETED:
@@ -1326,6 +1329,38 @@ def power_cycle_command(session_id, key_file, key_stdin, yes, no_reconnect, aban
         raise click.ClickException(str(exc)) from exc
 
 
+# How long after its recorded end a hidden connection is still mentioned: an
+# extension adds at most seven days, so past that nothing ended at its old time
+# can have been extended.
+RECENTLY_ENDED_SECONDS = 7 * 86400
+
+
+def _report_recently_ended(ended, now=None):
+    """Point out connections hidden at their recorded end that may belong to an extended DevKit.
+
+    A tunnel that ran through the TURN relay still closes at the end it was
+    given, because its relay credentials end then, even when an operator has
+    extended the DevKit. Listing nothing at all would read as the DevKit being
+    gone, when reconnecting is all it takes. Only on Arthas: a NeatOps lease
+    (-i) is never extended this way, and the command to reconnect differs.
+    """
+    if _internal_cloudex():
+        return
+    current = time.time() if now is None else now
+    count = sum(
+        1 for session in ended
+        if isinstance(session.get("expires_at"), (int, float))
+        and not isinstance(session.get("expires_at"), bool)
+        and session["expires_at"] > current - RECENTLY_ENDED_SECONDS
+    )
+    if count:
+        console.print(
+            "{} connection{} ended at {} recorded time. If your DevKit was extended, "
+            "reconnect with sima-cli cloudex connect.".format(
+                count, "" if count == 1 else "s", "its" if count == 1 else "their"),
+            markup=False, soft_wrap=True)
+
+
 @cloudex_group.command("list")
 @click.option("--benchmark", is_flag=True, help="Stress-test RTT and maximum bidirectional throughput for each connection.")
 @click.option("--duration", type=click.IntRange(1, 60), default=10, show_default=True,
@@ -1333,9 +1368,13 @@ def power_cycle_command(session_id, key_file, key_stdin, yes, no_reconnect, aban
 def list_command(benchmark, duration):
     """List locally recorded CloudEx connections."""
     store = _store()
-    sessions = _with_inventory_metadata([s for s in store.list() if not session_expired(s)])
+    live, ended = [], []
+    for recorded in store.list():
+        (ended if session_over(recorded, store) else live).append(recorded)
+    sessions = _with_inventory_metadata(live)
     if not sessions:
         console.print("[dim]No CloudEx connections are recorded.[/dim]")
+        _report_recently_ended(ended)
         return
     forwarder = None
     if benchmark:
@@ -1355,6 +1394,7 @@ def list_command(benchmark, duration):
     for session in sessions:
         status = inspect_session(session, store)
         if status.get("reason") == LEASE_EXPIRED:
+            ended.append(session)
             continue
         measurement = {}
         if benchmark and status["connected"]:
@@ -1369,8 +1409,10 @@ def list_command(benchmark, duration):
         rows.append((session, status, measurement))
     if not rows:
         console.print("[dim]No CloudEx connections are recorded.[/dim]")
+        _report_recently_ended(ended)
         return
     console.print(_session_table(rows, show_benchmark=benchmark))
+    _report_recently_ended(ended)
     if benchmark:
         console.print("[bold cyan]Allocation expiry[/bold cyan]")
         for session, _status, _measurement in rows:

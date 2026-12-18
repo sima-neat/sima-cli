@@ -381,11 +381,17 @@ def download(ctx, url, dest):
 @click.option("--inspect", "inspect_state", is_flag=True, help="Show eLxr 3.0+ A/B slots and overlay customizations without updating (local or --ip).")
 @click.option("--reset-overlay", is_flag=True, help="Discard local overlay software and settings without updating firmware; reboot to use the clean system (eLxr 3.0+).")
 @click.option("--swap", is_flag=True, help="Select the available inactive eLxr 3.0+ slot for next boot; use --reboot to restart now.")
-@click.option("--verbose", is_flag=True, help="Show detailed overlay file categories during eLxr 3.0+ inspection or update.")
+@click.option("--verbose", is_flag=True, help="Show detailed overlay file categories during eLxr 3.0+ inspection or update, or error details with --spi-flash.")
 @click.option("--signing-cert", metavar="URL_OR_FILE", help="SWUpdate PEM verification certificate, the signer's issuing CA or a self-signed signer: HTTP(S) URL or local file. Defaults to the board's /etc/swupdate/swupdate.crt, else the certificate for the selected channel when configured (eLxr 3.0+).")
 @click.option("--reboot", is_flag=True, help="Reboot after successful eLxr 3.0+ installation, slot selection, or overlay reset.")
+@click.option("--spi-flash", "spi_flash", is_flag=True, help="Program the Modalix tRoot SPI flash through a Total Phase Aardvark adapter from a Windows, macOS or Linux PC, instead of updating a running board.")
+@click.option("--troot_file", "troot_file", metavar="PATH", help="With --spi-flash, program this troot_blob.be (for example a secure-boot signed blob) instead of downloading the release's.")
+@click.option("--port", "spi_port", type=click.IntRange(min=0), metavar="N", help="With --spi-flash, the Aardvark port to use. Default: the only connected adapter.")
+@click.option("--no-verify", "no_verify", is_flag=True, help="With --spi-flash, skip reading the flash back to verify it.")
+@click.option("--retry", "spi_retry", type=click.IntRange(min=1), default=10, show_default=True, metavar="N", help="With --spi-flash, SPI transfer retries before restarting from chip erase.")
 @click.pass_context
-def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, troot_only, dryrun, inspect_state, verbose, reboot, signing_cert, swap, reset_overlay):
+def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, troot_only, dryrun, inspect_state, verbose, reboot, signing_cert, swap, reset_overlay,
+           spi_flash, troot_file, spi_port, no_verify, spi_retry):
     """
     Update a SiMa DevKit, remote device, or Linux PCIe host.
 
@@ -408,6 +414,15 @@ def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, 
     the selected version. Blank, invalid, pending, and unknown states are refused.
 
     Examples: sima-cli update --swap; sima-cli update --ip 192.168.6.5 --swap --reboot
+
+    Use --spi-flash on a Windows, macOS or Linux PC to program the Modalix tRoot SPI
+    flash through a Total Phase Aardvark I2C/SPI Host Adapter. sima-cli takes
+    troot_blob.be from the release's minimal netboot archive (GA by default,
+    -v to choose, -i for internal builds) or from --troot_file, then erases,
+    writes and verifies the flash. It installs the Aardvark library and, on
+    Linux, the USB udev rule after asking; on Windows, install the Total Phase
+    USB driver first; macOS needs no driver. See the tRoot SPI Flash
+    Programming guide.
 
     The bundle is verified against the board's /etc/swupdate/swupdate.crt, else the certificate
     downloaded for the selected channel when configured; --signing-cert URL_OR_FILE overrides both.
@@ -511,8 +526,38 @@ def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, 
 
         sima-cli update --ip 192.168.6.5 --passwd root
 
+        # Program the tRoot SPI flash through an Aardvark from the GA release
+
+        sima-cli update --spi-flash
+
+        # Program a specific release, or your own signed blob
+
+        sima-cli update --spi-flash -v 3.0.0
+
+        sima-cli update --spi-flash --troot_file ./troot_blob.be
+
     """
     # Prioritize explicit --version option over positional argument
+    if spi_flash:
+        _run_update_spi_flash(
+            ctx, version_option=version_option, version_positional=version_or_url,
+            ip=ip, yes=yes, passwd=passwd, flavor=flavor, force=force,
+            troot_only=troot_only, dryrun=dryrun, inspect_state=inspect_state,
+            verbose=verbose, reboot=reboot, signing_cert=signing_cert, swap=swap,
+            reset_overlay=reset_overlay, troot_file=troot_file, spi_port=spi_port,
+            no_verify=no_verify, spi_retry=spi_retry,
+        )
+        return
+    spi_only = [
+        name for name, used in (
+            ("--troot_file", troot_file is not None),
+            ("--port", spi_port is not None),
+            ("--no-verify", no_verify),
+            ("--retry", ctx.get_parameter_source("spi_retry") != click.core.ParameterSource.DEFAULT),
+        ) if used
+    ]
+    if spi_only:
+        raise click.UsageError(f"{', '.join(spi_only)} requires --spi-flash.")
     version_or_url = version_option or version_or_url
     env_type, env_subtype = get_environment_type()
     internal = ctx.obj.get("internal", False)
@@ -600,6 +645,48 @@ def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, 
         dryrun=dryrun,
         force_external_fallback=force_external_fallback,
     )
+
+def _run_update_spi_flash(ctx, *, version_option, version_positional, ip, yes, passwd, flavor,
+                          force, troot_only, dryrun, inspect_state, verbose, reboot,
+                          signing_cert, swap, reset_overlay, troot_file, spi_port,
+                          no_verify, spi_retry):
+    """Validate ``update --spi-flash`` options, then program the tRoot SPI flash."""
+    conflicts = [
+        name for name, used in (
+            ("--ip", ip is not None),
+            ("--troot_only", troot_only),
+            ("--swap", swap),
+            ("--reset-overlay", reset_overlay),
+            ("--inspect", inspect_state),
+            ("--dryrun", dryrun),
+            ("--reboot", reboot),
+            ("--signing-cert", signing_cert is not None),
+            ("--flavor", flavor != "auto"),
+            ("--passwd", ctx.get_parameter_source("passwd") != click.core.ParameterSource.DEFAULT),
+        ) if used
+    ]
+    if conflicts:
+        raise click.UsageError(f"--spi-flash cannot be combined with {', '.join(conflicts)}.")
+    version_or_url = version_option or version_positional
+    if troot_file and version_or_url:
+        raise click.UsageError("--troot_file cannot be combined with -v/--version or a version argument.")
+
+    from sima_cli.update.spi_flash import run_spi_flash
+
+    env_type, _ = get_environment_type()
+    run_spi_flash(
+        version_or_url=version_or_url,
+        troot_file=troot_file,
+        internal=ctx.obj.get("internal", False),
+        auto_confirm=yes or ctx.obj.get("yes", False),
+        port=spi_port,
+        verify=not no_verify,
+        retries=spi_retry,
+        allow_daily_fallback=force,
+        verbose=verbose,
+        env_type=env_type,
+    )
+
 
 # ----------------------
 # Model Zoo Subcommands

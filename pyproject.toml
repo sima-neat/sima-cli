@@ -38,6 +38,11 @@ dependencies = [
     "tabulate==0.9.0"
 ]
 
+[project.optional-dependencies]
+# Total Phase Aardvark Software API for `sima-cli update --spi-flash`. Optional:
+# it is licensed by Total Phase, and sima-cli installs it on first use after asking.
+aardvark = ["aardvark_py>=5.40"]
+
 [project.urls]
 Homepage = "https://community.sima.ai/"
 

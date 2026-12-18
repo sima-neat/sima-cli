@@ -9,7 +9,7 @@ from rich.table import Table
 from rich.text import Text
 import subprocess
 
-from .manager import SkillError, SkillManager
+from .manager import SKILL_UNAVAILABLE_REASON, SkillError, SkillManager
 
 
 def _playbook_kind(item_type: str) -> str:
@@ -338,6 +338,8 @@ def update_skills(kit_id: str, only_skills: bool, only_rules: bool):
     for skipped in all_skips:
         sid = skipped.get("id") or skipped.get("target") or "unknown"
         reason = skipped.get("reason", "invalid markdown")
+        if kit_id and reason == SKILL_UNAVAILABLE_REASON:
+            raise click.ClickException(f"Playbook '{sid}' was not updated: {reason}.")
         _print_validation_warning(console, "update", sid, reason)
 
     if not updated:

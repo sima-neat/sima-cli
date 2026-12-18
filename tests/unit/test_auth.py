@@ -35,6 +35,33 @@ class _FakePostResponse:
         pass
 
 
+class _StatusResponse:
+    def __init__(self, status_code):
+        self.status_code = status_code
+        self.headers = {}
+
+
+class _RecordingSession(_FakeSession):
+    """A docs session whose validation request fails, or answers, as told."""
+
+    def __init__(self, outcome):
+        super().__init__(outcome)
+        self.requested = []
+
+    def get(self, url, *args, **kwargs):
+        self.requested.append(url)
+        if isinstance(self._response, Exception):
+            raise self._response
+        return self._response
+
+
+# What the staging docs host answers: it has no DNS record at all.
+_DOCS_UNRESOLVABLE = devportal.requests.ConnectionError(
+    "HTTPSConnectionPool(host='docs-dev.sima.ai', port=443): NameResolutionError"
+)
+_SIGNED_IN = {"access_token": "docs-token", "refresh_token": "refresh-token"}
+
+
 class TestDevportalLogin(unittest.TestCase):
     def test_production_devportal_uses_community_url(self):
         with patch.dict("os.environ", {}, clear=True):
@@ -194,6 +221,69 @@ class TestDevportalLogin(unittest.TestCase):
         show_pending.assert_not_called()
         open_portal.assert_not_called()
         validate.assert_called_once_with()
+
+    def _login_external(self, outcome, **kwargs):
+        session = _RecordingSession(outcome)
+        with patch.object(devportal.requests, "Session", return_value=session), \
+             patch.object(devportal, "get_cached_access_token", return_value="docs-token"), \
+             patch.object(devportal, "get_or_refresh_tokens", return_value=_SIGNED_IN) as get_tokens, \
+             patch.object(devportal, "access_token_has_doc_access", return_value=True), \
+             patch.object(devportal, "resolve_public_registry") as registry, \
+             patch.object(devportal.click, "echo") as echo:
+            result = devportal.login_external(**kwargs)
+        echoed = "\n".join(str(call.args[0]) for call in echo.call_args_list if call.args)
+        return result, session, get_tokens, registry, echoed
+
+    def test_sign_in_without_docs_check_completes_when_the_docs_check_would_fail(self):
+        for outcome in (_DOCS_UNRESOLVABLE, _StatusResponse(500), _StatusResponse(403)):
+            for force in (False, True):
+                with self.subTest(outcome=outcome, force=force):
+                    result, session, get_tokens, registry, echoed = self._login_external(
+                        outcome, force=force, loginDocker=False, validateDocs=False)
+
+                    self.assertEqual(result, _SIGNED_IN)
+                    get_tokens.assert_called_once_with(force=force)
+                    self.assertEqual(session.requested, [])
+                    self.assertNotIn("Error validating session", echoed)
+                    registry.assert_not_called()
+
+    def test_sign_in_without_docs_check_still_requests_access_for_a_limited_token(self):
+        with patch.object(devportal, "validate_session") as validate, \
+             patch.object(devportal, "get_or_refresh_tokens", return_value={"access_token": "limited"}), \
+             patch.object(devportal, "access_token_has_doc_access", return_value=False), \
+             patch.object(devportal, "_submit_access_request", return_value=False) as submit_access_request:
+            result = devportal.login_external(loginDocker=False, validateDocs=False)
+
+        self.assertFalse(result)
+        submit_access_request.assert_called_once_with()
+        validate.assert_not_called()
+
+    def test_sima_cli_login_still_validates_against_the_docs_portal(self):
+        from sima_cli.auth import login as perform_login
+
+        for outcome in (_DOCS_UNRESOLVABLE, _StatusResponse(500)):
+            with self.subTest(outcome=outcome):
+                session = _RecordingSession(outcome)
+                with patch.object(devportal.requests, "Session", return_value=session), \
+                     patch.object(devportal, "get_cached_access_token", return_value="docs-token"), \
+                     patch.object(devportal, "get_or_refresh_tokens", return_value=_SIGNED_IN), \
+                     patch.object(devportal, "access_token_has_doc_access", return_value=True), \
+                     patch.object(devportal, "resolve_public_registry") as registry:
+                    result = perform_login.login("external")
+
+                self.assertIsNone(result)
+                # Once before signing in and once after: the docs session is what
+                # `sima-cli login` exists to establish.
+                self.assertEqual(session.requested, [devportal.DUMMY_CHECK_URL] * 2)
+                registry.assert_not_called()
+
+    def test_login_external_returns_the_docs_session_once_it_validates(self):
+        result, session, get_tokens, registry, _ = self._login_external(
+            _StatusResponse(200), force=True, loginDocker=False)
+
+        self.assertIs(result, session)
+        self.assertEqual(session.requested, [devportal.DUMMY_CHECK_URL])
+        get_tokens.assert_called_once_with(force=True)
 
     def test_eula_flow_opens_developer_portal_login_page(self):
         with patch.object(devportal, "is_browser_available", return_value=True), \

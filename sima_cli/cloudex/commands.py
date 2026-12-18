@@ -325,15 +325,19 @@ def _report_no_devkits(waiting):
 def _developer_portal_login(force=False):
     """Sign in to the Developer Portal: the one flow every external path uses.
 
-    `force` skips the two short-circuits that exist for a caller who only wants
-    to be signed in *somehow*: `login_external` returns early when the cached
-    session still validates, and `get_or_refresh_tokens` returns the stored
-    tokens while the access token is inside its lifetime. Neither looks at the
-    refresh token, so neither replaces a dead one.
+    `force` skips the short-circuit that exists for a caller who only wants to
+    be signed in *somehow*: `get_or_refresh_tokens` returns the stored tokens
+    while the access token is inside its lifetime. It does not look at the
+    refresh token, so it never replaces a dead one.
+
+    The documentation portal is not asked whether its session is valid, neither
+    before signing in nor after (`validateDocs=False`): Arthas needs only the
+    stored refresh token, and that check failing -- the staging docs host does
+    not resolve -- used to turn a sign-in that had succeeded into this error.
     """
     from sima_cli.auth.devportal import login_external
 
-    if not login_external(force=force, loginDocker=False):
+    if not login_external(force=force, loginDocker=False, validateDocs=False):
         raise CloudExError("Developer Portal sign-in was not completed.")
 
 

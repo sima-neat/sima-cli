@@ -708,9 +708,34 @@ def test_external_cloudex_login_uses_developer_portal_only(monkeypatch):
     monkeypatch.setattr(commands, "NeatOps", vulcan_login)
     result = CliRunner().invoke(commands.cloudex_group, ["login"], env={"SIMA_CLI_INTERNAL": "0"})
     assert result.exit_code == 0, result.output
-    portal_login.assert_called_once_with(force=False, loginDocker=False)
+    portal_login.assert_called_once_with(force=False, loginDocker=False, validateDocs=False)
     vulcan_login.assert_not_called()
     assert "Developer Portal" in result.output
+
+
+@pytest.mark.parametrize("arguments", [["login", "--environment", "staging"], ["login"]])
+def test_external_cloudex_login_does_not_ask_the_docs_portal(monkeypatch, arguments):
+    """Signed in is signed in: the docs portal's own check is not Arthas's business.
+
+    On staging its host has no DNS record, and that check used to turn a sign-in
+    that had already stored fresh tokens into "sign-in was not completed".
+    """
+    from sima_cli.auth import devportal
+    docs = Mock(side_effect=requests.ConnectionError(
+        "HTTPSConnectionPool(host='docs-dev.sima.ai', port=443): NameResolutionError"))
+    monkeypatch.setattr(devportal.requests.Session, "get", docs)
+    stored = Mock(return_value={"access_token": "docs-token", "refresh_token": "refresh"})
+    monkeypatch.setattr(devportal, "get_or_refresh_tokens", stored)
+    monkeypatch.setattr(devportal, "access_token_has_doc_access", Mock(return_value=True))
+    monkeypatch.setattr(commands, "NeatOps", Mock(side_effect=AssertionError("Vulcan")))
+
+    result = CliRunner().invoke(commands.cloudex_group, arguments, env={"SIMA_CLI_INTERNAL": "0"})
+
+    assert result.exit_code == 0, result.output
+    assert "Signed in to the Developer Portal" in result.output
+    assert "Error validating session" not in result.output
+    stored.assert_called_once_with(force=False)
+    docs.assert_not_called()
 
 
 def test_external_cloudex_logout_preserves_vulcan_credentials(monkeypatch):
@@ -778,7 +803,7 @@ def test_external_staging_variable_alone_still_selects_staging(monkeypatch):
     result = CliRunner().invoke(commands.cloudex_group, ["login", "--environment", "staging"],
                                 env={"SIMA_CLI_INTERNAL": "0", "USE_STAGING_DEV_PORTAL": "1"})
     assert result.exit_code == 0, result.output
-    portal_login.assert_called_once_with(force=False, loginDocker=False)
+    portal_login.assert_called_once_with(force=False, loginDocker=False, validateDocs=False)
 
 
 def test_internal_logout_preserves_developer_portal_credentials(monkeypatch):
@@ -804,7 +829,7 @@ def test_root_external_login_uses_portal_without_internal_initialization(monkeyp
     result = CliRunner().invoke(cli.main, ["cloudex", "login"], env={"SIMA_CLI_INTERNAL": "0"})
     assert result.exit_code == 0, result.output
     initialize.assert_not_called()
-    portal_login.assert_called_once_with(force=False, loginDocker=False)
+    portal_login.assert_called_once_with(force=False, loginDocker=False, validateDocs=False)
     vulcan_api.assert_not_called()
 
 

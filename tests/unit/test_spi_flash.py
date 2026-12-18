@@ -515,7 +515,7 @@ def test_user_file_records_hash(tmp_path):
     assert loaded.sha256 == hashlib.sha256(b"signed blob").hexdigest() and loaded.user_supplied
 
 
-def _prepared(tmp_path, files):
+def _prepared(tmp_path, files, troot=None):
     cache = tmp_path / "cache"
     for relative, data in files.items():
         target = cache / "content" / relative
@@ -527,7 +527,8 @@ def _prepared(tmp_path, files):
     def prepare(reference, board, swtype, internal, flavor, **kwargs):
         calls.append((reference, board, swtype, internal, flavor, kwargs))
         return SimpleNamespace(cache_dir=str(cache), version="3.0.0",
-                               source_archive="modalix-tftp-boot-minimal.tar.gz")
+                               source_archive="modalix-tftp-boot-minimal.tar.gz",
+                               troot_image_path=str(cache / "content" / troot) if troot else None)
     return prepare, calls
 
 
@@ -564,7 +565,19 @@ def test_release_without_troot_blob_names_release_and_archive(tmp_path):
             image.fetch_release_image(None, internal=False, prepare=prepare)
 
 
-def test_release_with_conflicting_troot_blobs_is_refused(tmp_path):
+def test_internal_set_programs_the_selected_blob_not_the_archive_copy(tmp_path, capsys):
+    # sima-cli#509 review: a complete internal set downloads minimal/troot_blob.be to
+    # the top of the content folder; the minimal archive may carry its own copy.
+    prepare, _ = _prepared(tmp_path, {"troot_blob.be": b"selected", "modalix/troot_blob.be": b"archive"},
+                           troot="troot_blob.be")
+    with patch("sima_cli.utils.tag.resolve_version", return_value="3.0.0_daily_B1"):
+        result = image.fetch_release_image("3.0.0_daily_B1", internal=True, prepare=prepare)
+    assert result.data == b"selected"
+    assert result.path.endswith(os.path.join("content", "troot_blob.be"))
+    assert "ignoring the archive's other troot_blob.be: modalix/troot_blob.be" in capsys.readouterr().out
+
+
+def test_release_with_conflicting_troot_blobs_and_no_selection_is_refused(tmp_path):
     prepare, _ = _prepared(tmp_path, {"a/troot_blob.be": b"one", "b/troot_blob.be": b"two"})
     with patch("sima_cli.utils.tag.resolve_version", return_value="3.0.0"):
         with pytest.raises(SpiFlashError, match="2 different troot_blob.be files"):

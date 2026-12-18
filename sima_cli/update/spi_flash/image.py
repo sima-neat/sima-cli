@@ -76,6 +76,13 @@ def _download_failure(reference: str, internal: bool, error: BaseException) -> S
     return SpiFlashError(message + (f": {reason}" if reason else "."), hint)
 
 
+def _relative(path: Path, root: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return str(path)
+
+
 def fetch_release_image(version_or_url: Optional[str], *, internal: bool,
                         allow_daily_fallback: bool = False, prepare=None) -> TrootImage:
     """Download the minimal netboot archive of a release and take troot_blob.be from it.
@@ -117,24 +124,40 @@ def fetch_release_image(version_or_url: Optional[str], *, internal: bool,
         version = reference
     archive = assets.source_archive or "the release archive"
     content = Path(assets.cache_dir) / "content"
-    candidates = sorted(path for path in content.rglob(TROOT_BLOB_NAME) if path.is_file())
     label = f"release {version} ({BOARD}, {SWTYPE})"
-    if not candidates:
-        raise SpiFlashError(
-            f"Release {version} has no {TROOT_BLOB_NAME} in {archive}.",
-            "Choose another release with -v, or give the file with --troot_file.",
-        )
-    blobs = {}
-    for path in candidates:
+    selected = getattr(assets, "troot_image_path", None)
+    if selected and Path(selected).is_file():
+        # The blob netboot selected (for a complete internal set, the one
+        # downloaded explicitly), so --spi-flash and bootimg --netboot agree.
+        path = Path(selected)
         data = path.read_bytes()
-        blobs.setdefault(_digest(data), (path, data))
-    if len(blobs) > 1:
-        names = ", ".join(str(path.relative_to(content)) for path in candidates)
-        raise SpiFlashError(
-            f"Release {version} has {len(candidates)} different {TROOT_BLOB_NAME} files in {archive}: {names}.",
-            "sima-cli cannot tell which one to program. Give the right file with --troot_file.",
-        )
-    digest, (path, data) = next(iter(blobs.items()))
+        digest = _digest(data)
+        ignored = [
+            other for other in sorted(content.rglob(TROOT_BLOB_NAME))
+            if other.is_file() and other.resolve() != path.resolve() and _digest(other.read_bytes()) != digest
+        ]
+        if ignored:
+            names = ", ".join(_relative(other, content) for other in ignored)
+            click.echo(f"ℹ️  Using {_relative(path, content)}; ignoring the archive's other "
+                       f"{TROOT_BLOB_NAME}: {names}.")
+    else:
+        candidates = sorted(path for path in content.rglob(TROOT_BLOB_NAME) if path.is_file())
+        if not candidates:
+            raise SpiFlashError(
+                f"Release {version} has no {TROOT_BLOB_NAME} in {archive}.",
+                "Choose another release with -v, or give the file with --troot_file.",
+            )
+        blobs = {}
+        for candidate in candidates:
+            candidate_data = candidate.read_bytes()
+            blobs.setdefault(_digest(candidate_data), (candidate, candidate_data))
+        if len(blobs) > 1:
+            names = ", ".join(_relative(candidate, content) for candidate in candidates)
+            raise SpiFlashError(
+                f"Release {version} has {len(candidates)} different {TROOT_BLOB_NAME} files in {archive}: {names}.",
+                "sima-cli cannot tell which one to program. Give the right file with --troot_file.",
+            )
+        digest, (path, data) = next(iter(blobs.items()))
     if not data:
         raise SpiFlashError(f"The {TROOT_BLOB_NAME} in release {version} ({archive}) is empty.",
                             "Choose another release with -v, or give the file with --troot_file.")

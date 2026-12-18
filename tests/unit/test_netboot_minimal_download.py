@@ -85,3 +85,16 @@ def test_cache_lock_waits_on_windows(tmp_path):
             assert lock_file.read() == "\0"
 
     assert calls == [2, 2, 2]
+
+
+def test_classification_prefers_the_top_level_troot_blob(tmp_path):
+    # "modalix/troot_blob.be" sorts before "troot_blob.be"; the top-level blob is the
+    # one a complete internal set downloads explicitly (sima-cli#509 review).
+    from sima_cli.update.netboot import _classify_prepared_assets
+
+    content = tmp_path / "content"
+    (content / "modalix").mkdir(parents=True)
+    (content / "modalix" / "troot_blob.be").write_bytes(b"archive")
+    (content / "troot_blob.be").write_bytes(b"selected")
+    assets = _classify_prepared_assets(tmp_path, "modalix", "elxr", require_emmc=False)
+    assert assets.troot_image_path == str(content / "troot_blob.be")

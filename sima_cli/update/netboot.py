@@ -323,7 +323,13 @@ def _classify_prepared_assets(
 ) -> NetbootAssets:
     tftp_root = tftp_root or cache_dir / "content"
     files = sorted(path for path in (cache_dir / "content").rglob("*") if path.is_file())
-    troot_candidates = [path for path in files if path.name == "troot_blob.be"]
+    # Prefer the shallowest tRoot blob: a complete internal set downloads the
+    # selected blob to the top of the content folder, and its minimal archive may
+    # also carry a different copy in a subfolder, which sorts first by name.
+    troot_candidates = sorted(
+        (path for path in files if path.name == "troot_blob.be"),
+        key=lambda path: (len(path.relative_to(cache_dir / "content").parts), str(path)),
+    )
     troot = str(troot_candidates[0]) if troot_candidates else None
 
     if external_emmc_paths:

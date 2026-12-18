@@ -608,7 +608,7 @@ def test_bare_connect_signs_in_through_the_developer_portal(connect, portal):
     result = _invoke(["connect"])
 
     assert result.exit_code == 0, result.output
-    portal.login_external.assert_called_once_with(force=True, loginDocker=False, validateDocs=False)
+    portal.login_external.assert_called_once_with(force=True, loginDocker=False, validateDocs=True)
 
 
 def test_an_abandoned_sign_in_is_an_error_and_lists_nothing(connect, portal, monkeypatch):

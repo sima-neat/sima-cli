@@ -402,8 +402,8 @@ def login_external(force=False, loginDocker=True, validateDocs=True):
     """Sign in to the Developer Portal and return a docs session, or None.
 
     `validateDocs=False` is for a caller that needs only the stored portal
-    tokens, not the documentation portal: sima-cli cloudex exchanges the
-    refresh token for its own audience and never talks to the docs site. It
+    tokens, not the documentation portal: sima-cli cloudex on staging exchanges
+    the refresh token for its own audience and never talks to the docs site. It
     signs in and stores the tokens exactly as below -- the LatestEULA and
     access-request handling included, since both read the token -- but asks
     the docs portal nothing, before or after, and returns the tokens instead

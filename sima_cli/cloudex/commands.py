@@ -325,19 +325,28 @@ def _report_no_devkits(waiting):
 def _developer_portal_login(force=False):
     """Sign in to the Developer Portal: the one flow every external path uses.
 
-    `force` skips the short-circuit that exists for a caller who only wants to
-    be signed in *somehow*: `get_or_refresh_tokens` returns the stored tokens
-    while the access token is inside its lifetime. It does not look at the
-    refresh token, so it never replaces a dead one.
+    `force` skips the two short-circuits that exist for a caller who only wants
+    to be signed in *somehow*: `login_external` returns early when the cached
+    docs session still validates, and `get_or_refresh_tokens` returns the stored
+    tokens while the access token is inside its lifetime. Neither looks at the
+    refresh token, so neither replaces a dead one.
 
-    The documentation portal is not asked whether its session is valid, neither
-    before signing in nor after (`validateDocs=False`): Arthas needs only the
-    stored refresh token, and that check failing -- the staging docs host does
-    not resolve -- used to turn a sign-in that had succeeded into this error.
+    On staging the documentation portal is not asked whether its session is
+    valid, neither before signing in nor after (`validateDocs=False`), so only
+    the second short-circuit applies there. docs-dev.sima.ai was shut down after
+    the Coalition security review (2 Dec 2026) and no longer resolves, and Arthas
+    needs only the stored refresh token: the check used to turn a sign-in that
+    had succeeded into this error. Production keeps asking docs.sima.ai.
+
+    Staging is read from USE_STAGING_DEV_PORTAL at call time, as
+    `configure_portal_environment` reads it: `--environment staging` sets the
+    variable, and `devportal.is_staging` is only refreshed when that option
+    changes it, not when the variable was already set.
     """
-    from sima_cli.auth.devportal import login_external
+    from sima_cli.auth import devportal
 
-    if not login_external(force=force, loginDocker=False, validateDocs=False):
+    if not devportal.login_external(force=force, loginDocker=False,
+                                    validateDocs=not _staging_variable_set()):
         raise CloudExError("Developer Portal sign-in was not completed.")
 
 

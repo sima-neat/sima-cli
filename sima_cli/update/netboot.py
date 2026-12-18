@@ -62,6 +62,9 @@ class NetbootAssets:
     troot_image_path: Optional[str]
     cache_dir: str
     reused_cache: bool = False
+    # Concrete release and source archive the files came from, when downloaded.
+    version: Optional[str] = None
+    source_archive: Optional[str] = None
 
 
 def _netboot_cache_root() -> Path:
@@ -232,15 +235,41 @@ def _read_valid_cache_manifest(cache_dir: Path, identity):
         return None
 
 
-def _prepare_cache_entry(identity, builder):
+def _lock_cache_exclusive(lock_file) -> None:
+    """Take an exclusive lock on an open cache lock file and wait for it.
+
+    The tRoot SPI path prepares this cache on native Windows, which has no
+    fcntl. msvcrt.LK_LOCK gives up after about ten seconds, and another
+    process may hold the lock for a whole download, so keep retrying.
+    """
+    if os.name == "nt":
+        import msvcrt
+
+        lock_file.seek(0, os.SEEK_END)
+        if lock_file.tell() == 0:
+            # Windows byte-range locks need a byte to lock.
+            lock_file.write("\0")
+            lock_file.flush()
+        lock_file.seek(0)
+        while True:
+            try:
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+                return
+            except OSError:
+                continue
     import fcntl
 
+    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+
+
+def _prepare_cache_entry(identity, builder):
     cache_root = _netboot_cache_root()
     cache_root.mkdir(parents=True, exist_ok=True)
     cache_dir = cache_root / _cache_key(identity)
 
+    # Closing the file releases the lock on both POSIX and Windows.
     with _cache_lock_path(cache_dir).open("a+") as lock_file:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        _lock_cache_exclusive(lock_file)
         manifest = _read_valid_cache_manifest(cache_dir, identity)
         if manifest is not None:
             click.echo(f"♻️  Reusing prepared netboot cache: {cache_dir}")
@@ -294,7 +323,13 @@ def _classify_prepared_assets(
 ) -> NetbootAssets:
     tftp_root = tftp_root or cache_dir / "content"
     files = sorted(path for path in (cache_dir / "content").rglob("*") if path.is_file())
-    troot_candidates = [path for path in files if path.name == "troot_blob.be"]
+    # Prefer the shallowest tRoot blob: a complete internal set downloads the
+    # selected blob to the top of the content folder, and its minimal archive may
+    # also carry a different copy in a subfolder, which sorts first by name.
+    troot_candidates = sorted(
+        (path for path in files if path.name == "troot_blob.be"),
+        key=lambda path: (len(path.relative_to(cache_dir / "content").parts), str(path)),
+    )
     troot = str(troot_candidates[0]) if troot_candidates else None
 
     if external_emmc_paths:
@@ -390,7 +425,14 @@ def _prepare_downloaded_netboot_assets(
     internal: bool,
     flavor: str,
     allow_daily_fallback: bool = False,
+    include_emmc: bool = True,
 ) -> NetbootAssets:
+    """Download and cache the netboot files for a release.
+
+    include_emmc=False downloads only the minimal TFTP archive (and, for
+    complete internal sets, the tRoot blob), skipping the eMMC image. The tRoot
+    SPI flash path uses it, since it never writes eMMC.
+    """
     uses_complete_internal_set = (
         internal and swtype == "elxr" and board == "modalix"
         and not version.startswith(("http://", "https://"))
@@ -410,6 +452,10 @@ def _prepare_downloaded_netboot_assets(
         source_identity = {
             "internal_complete_set": internal_selection.cache_identity(),
         }
+        source_archive = (
+            os.path.basename(str(internal_selection.urls[0]))
+            if internal_selection.urls else None
+        )
     else:
         resolved_reference = resolve_image_reference(
             version, board, swtype, internal=internal,
@@ -419,6 +465,7 @@ def _prepare_downloaded_netboot_assets(
             resolved_reference, board, internal=internal,
             flavor=flavor, swtype=swtype, update_type="netboot",
         )
+        source_archive = os.path.basename(str(source_identity).split("?", 1)[0])
     identity = {
         "mode": "download",
         "source": source_identity,
@@ -428,6 +475,9 @@ def _prepare_downloaded_netboot_assets(
         "internal": internal,
         "allow_daily_fallback": allow_daily_fallback,
     }
+    if not include_emmc:
+        # Only set when False so existing netboot cache entries keep their keys.
+        identity["include_emmc"] = False
 
     def build(content_root: Path):
         click.echo(
@@ -443,6 +493,7 @@ def _prepare_downloaded_netboot_assets(
                 flavor,
                 allow_daily_fallback=allow_daily_fallback,
                 destination_dir=str(content_root),
+                **({} if include_emmc else {"include_emmc": False}),
             )
         else:
             file_list = download_image(
@@ -451,6 +502,7 @@ def _prepare_downloaded_netboot_assets(
                 allow_daily_fallback=allow_daily_fallback,
                 destination_dir=str(content_root),
                 reference_is_resolved=True,
+                **({} if include_emmc else {"include_emmc": False}),
             )
         if not isinstance(file_list, list) or not file_list:
             raise RuntimeError("Netboot download did not produce any files.")
@@ -483,6 +535,8 @@ def _prepare_downloaded_netboot_assets(
         cache_dir, board, swtype, require_emmc=False, tftp_root=tftp_root
     )
     assets.reused_cache = reused
+    assets.version = resolved_reference
+    assets.source_archive = source_archive
     return assets
 
 

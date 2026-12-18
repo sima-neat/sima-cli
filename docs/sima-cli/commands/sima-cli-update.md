@@ -25,9 +25,14 @@ sima-cli update [OPTIONS] [VERSION_OR_URL]
 | `--inspect` | Show eLxr 3.0+ A/B slots and overlay customizations without updating (local or --ip). |
 | `--reset-overlay` | Discard local overlay software and settings without updating firmware; reboot to use the clean system (eLxr 3.0+). |
 | `--swap` | Select the available inactive eLxr 3.0+ slot for next boot; use --reboot to restart now. |
-| `--verbose` | Show detailed overlay file categories during eLxr 3.0+ inspection or update. |
+| `--verbose` | Show detailed overlay file categories during eLxr 3.0+ inspection or update, or error details with --spi-flash. |
 | `--signing-cert` | SWUpdate PEM verification certificate, the signer's issuing CA or a self-signed signer: HTTP(S) URL or local file. Defaults to the board's /etc/swupdate/swupdate.crt, else the certificate for the selected channel when configured (eLxr 3.0+). |
 | `--reboot` | Reboot after successful eLxr 3.0+ installation, slot selection, or overlay reset. |
+| `--spi-flash` | Program the Modalix tRoot SPI flash through a Total Phase Aardvark adapter from a Windows, macOS or Linux PC, instead of updating a running board. |
+| `--troot_file` | With --spi-flash, program this troot_blob.be (for example a secure-boot signed blob) instead of downloading the release's. |
+| `--port` | With --spi-flash, the Aardvark port to use. Default: the only connected adapter. |
+| `--no-verify` | With --spi-flash, skip reading the flash back to verify it. |
+| `--retry` | With --spi-flash, SPI transfer retries before restarting from chip erase. (default: 10) |
 
 ## Arguments
 
@@ -63,6 +68,15 @@ Usage: sima-cli update [OPTIONS] [VERSION_OR_URL]
 
   Examples: sima-cli update --swap; sima-cli update --ip 192.168.6.5 --swap
   --reboot
+
+  Use --spi-flash on a Windows, macOS or Linux PC to program the Modalix tRoot
+  SPI flash through a Total Phase Aardvark I2C/SPI Host Adapter. sima-cli
+  takes troot_blob.be from the release's minimal netboot archive (GA by
+  default, -v to choose, -i for internal builds) or from --troot_file, then
+  erases, writes and verifies the flash. It installs the Aardvark library and,
+  on Linux, the USB udev rule after asking; on Windows, install the Total
+  Phase USB driver first; macOS needs no driver. See the tRoot SPI Flash
+  Programming guide.
 
   The bundle is verified against the board's /etc/swupdate/swupdate.crt, else
   the certificate downloaded for the selected channel when configured;
@@ -172,6 +186,16 @@ Usage: sima-cli update [OPTIONS] [VERSION_OR_URL]
 
       sima-cli update --ip 192.168.6.5 --passwd root
 
+      # Program the tRoot SPI flash through an Aardvark from the GA release
+
+      sima-cli update --spi-flash
+
+      # Program a specific release, or your own signed blob
+
+      sima-cli update --spi-flash -v 3.0.0
+
+      sima-cli update --spi-flash --troot_file ./troot_blob.be
+
 Options:
   -v, --version TEXT             Specify version string (e.g., '1.7.0', 'ga',
                                  'beta', or a direct firmware URL). Default is
@@ -208,7 +232,8 @@ Options:
   --swap                         Select the available inactive eLxr 3.0+ slot
                                  for next boot; use --reboot to restart now.
   --verbose                      Show detailed overlay file categories during
-                                 eLxr 3.0+ inspection or update.
+                                 eLxr 3.0+ inspection or update, or error
+                                 details with --spi-flash.
   --signing-cert URL_OR_FILE     SWUpdate PEM verification certificate, the
                                  signer's issuing CA or a self-signed signer:
                                  HTTP(S) URL or local file. Defaults to the
@@ -218,5 +243,19 @@ Options:
   --reboot                       Reboot after successful eLxr 3.0+
                                  installation, slot selection, or overlay
                                  reset.
+  --spi-flash                    Program the Modalix tRoot SPI flash through a
+                                 Total Phase Aardvark adapter from a Windows,
+                                 macOS or Linux PC, instead of updating a
+                                 running board.
+  --troot_file PATH              With --spi-flash, program this troot_blob.be
+                                 (for example a secure-boot signed blob)
+                                 instead of downloading the release's.
+  --port N                       With --spi-flash, the Aardvark port to use.
+                                 Default: the only connected adapter.  [x>=0]
+  --no-verify                    With --spi-flash, skip reading the flash back
+                                 to verify it.
+  --retry N                      With --spi-flash, SPI transfer retries before
+                                 restarting from chip erase.  [default: 10;
+                                 x>=1]
   --help                         Show this message and exit.
 ```

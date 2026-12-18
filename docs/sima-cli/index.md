@@ -81,6 +81,7 @@ pip install sima-cli
 | --- | --- |
 | [Boot Image and Netboot Operations](guides/boot-image-and-netboot.md) | Prepare local or downloaded images, configure remote netboot safely, recover from address changes, and prepare eMMC for flashing with `sima-cli bootimg`. |
 | [SDK Setup and Extension Management](guides/sdk-setup.md) | Choose optional SDK services, browser VS Code extensions, and the Model Compiler installation source when running `sima-cli sdk setup`. |
+| [tRoot SPI Flash Programming](guides/spi-flash.md) | Program the Modalix tRoot SPI flash through a Total Phase Aardvark I2C/SPI Host Adapter from a Windows, macOS or Linux PC with `sima-cli update --spi-flash`. |
 | [System Update Operations](guides/system-updates.md) | Use daily builds, signed eLxr 3.0 SWU bundles, A/B inspection, storage staging, and persistent-overlay handling with `sima-cli update`. |
 | [Neat SDK Networking Setup](sdk-networking/index.md) | The Neat SDK, also known as the Neat Development Environment, runs inside a Docker container. `sima-cli sdk setup` creates the container, prepares the host workspace mount, starts Insight when enabled, and publishes the container ports that the host browser and a DevKit use during development. |
 | [Roll Back SDK Network Changes](sdk-networking/rollback.md) | Use rollback when you want to inspect or undo Linux host networking changes made by SDK setup or network repair. |

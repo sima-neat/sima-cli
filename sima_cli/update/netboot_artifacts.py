@@ -144,21 +144,37 @@ def resolve_netboot_image_selection(requested, board, flavor='headless',
         )
 
 
+def _without_emmc(urls):
+    """Drop the eMMC palette image from a netboot set, keeping its order."""
+    return [url for url in urls
+            if not os.path.basename(str(url).split('?', 1)[0]).lower().endswith('.img.gz')]
+
+
 def download_selected_netboot_image(selection, board, flavor='headless',
-                                    allow_daily_fallback=False, destination_dir=None):
-    """Download a previously resolved selection without changing its build identity."""
+                                    allow_daily_fallback=False, destination_dir=None,
+                                    include_emmc=True):
+    """Download a previously resolved selection without changing its build identity.
+
+    include_emmc=False skips the eMMC palette image; the minimal TFTP archive
+    and tRoot blob are still downloaded and verified.
+    """
     from sima_cli.update.updater import _download_image
 
     if selection.legacy:
         kwargs = ({'destination_dir': destination_dir}
                   if destination_dir is not None else {})
+        if not include_emmc:
+            kwargs['include_emmc'] = False
         return _download_image(
             selection.version, board, True, 'netboot', flavor, 'elxr', **kwargs
         )
 
+    def selected(urls):
+        return urls if include_emmc else _without_emmc(urls)
+
     try:
         return _download_set(
-            selection.urls, board, flavor, mirror=selection.mirror,
+            selected(selection.urls), board, flavor, mirror=selection.mirror,
             destination_dir=destination_dir,
         )
     except Exception as exc:
@@ -175,13 +191,13 @@ def download_selected_netboot_image(selection, board, flavor='headless',
             ) from exc
         build = _mirror_build(selection.version, board, reason, exact=True)
         return _download_set(
-            build['artifacts'], board, flavor, mirror=True,
+            selected(build['artifacts']), board, flavor, mirror=True,
             destination_dir=destination_dir,
         )
 
 
 def download_netboot_image(requested, board, flavor='headless', allow_daily_fallback=False,
-                           destination_dir=None):
+                           destination_dir=None, include_emmc=True):
     selection = resolve_netboot_image_selection(
         requested, board, flavor, allow_daily_fallback=allow_daily_fallback
     )
@@ -191,4 +207,5 @@ def download_netboot_image(requested, board, flavor='headless', allow_daily_fall
         flavor,
         allow_daily_fallback=allow_daily_fallback,
         destination_dir=destination_dir,
+        include_emmc=include_emmc,
     )

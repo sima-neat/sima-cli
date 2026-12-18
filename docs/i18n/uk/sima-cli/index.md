@@ -98,6 +98,7 @@ pip install sima-cli
 | [`sima-cli install`](../../../sima-cli/commands/sima-cli-install.md) | Встановіть пакети SiMa. |
 | [`sima-cli login`](../../../sima-cli/commands/sima-cli-login.md) | Авторизуйтеся на порталі для розробників SiMa. |
 | [`sima-cli logout`](../../../sima-cli/commands/sima-cli-logout.md) | Вийдіть зі системи, видаливши збережені облікові дані та файли конфігурації. |
+| [`sima-cli media`](../../../sima-cli/commands/sima-cli-media.md) | Перегляд і завантаження відео з публічного медіакаталогу Insight. |
 | [`sima-cli mla`](../../../sima-cli/commands/sima-cli-mla.md) | Утиліти для прискорення машинного навчання. |
 | [`sima-cli models`](../../../sima-cli/commands/sima-cli-models.md) | Переглядайте та завантажуйте артефакти Model Registry із виробничого середовища за замовчуванням. |
 | [`sima-cli modelzoo`](../../../sima-cli/commands/sima-cli-modelzoo.md) | Отримайте доступ до моделей із Model Zoo. |
@@ -126,6 +127,7 @@ pip install sima-cli
 - [`sima-cli install`](../../../sima-cli/commands/sima-cli-install.md)
 - [`sima-cli login`](../../../sima-cli/commands/sima-cli-login.md)
 - [`sima-cli logout`](../../../sima-cli/commands/sima-cli-logout.md)
+- [`sima-cli media`](../../../sima-cli/commands/sima-cli-media.md)
 - [`sima-cli mla`](../../../sima-cli/commands/sima-cli-mla.md)
 - [`sima-cli models`](../../../sima-cli/commands/sima-cli-models.md)
 - [`sima-cli modelzoo`](../../../sima-cli/commands/sima-cli-modelzoo.md)
@@ -156,6 +158,8 @@ pip install sima-cli
 - [`sima-cli cloudex release`](../../../sima-cli/commands/sima-cli-cloudex-release.md)
 - [`sima-cli cloudex update`](../../../sima-cli/commands/sima-cli-cloudex-update.md)
 - [`sima-cli device discover`](../../../sima-cli/commands/sima-cli-device-discover.md)
+- [`sima-cli media get`](../../../sima-cli/commands/sima-cli-media-get.md)
+- [`sima-cli media list`](../../../sima-cli/commands/sima-cli-media-list.md)
 - [`sima-cli mla meminfo`](../../../sima-cli/commands/sima-cli-mla-meminfo.md)
 - [`sima-cli models branches`](../../../sima-cli/commands/sima-cli-models-branches.md)
 - [`sima-cli models download`](../../../sima-cli/commands/sima-cli-models-download.md)

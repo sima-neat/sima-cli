@@ -98,6 +98,7 @@ pip install sima-cli
 | [`sima-cli install`](../../../sima-cli/commands/sima-cli-install.md) | 安裝 SiMa 套件。 |
 | [`sima-cli login`](../../../sima-cli/commands/sima-cli-login.md) | 透過 SiMa 開發者入口網站進行驗證。 |
 | [`sima-cli logout`](../../../sima-cli/commands/sima-cli-logout.md) | 登出時，請刪除快取中的憑證和設定檔。 |
+| [`sima-cli media`](../../../sima-cli/commands/sima-cli-media.md) | 列出並下載公開 Insight 媒體目錄中的影片。 |
 | [`sima-cli mla`](../../../sima-cli/commands/sima-cli-mla.md) | 機器學習加速器工具。 |
 | [`sima-cli models`](../../../sima-cli/commands/sima-cli-models.md) | 預設瀏覽並下載正式環境的 Model Registry 成品。 |
 | [`sima-cli modelzoo`](../../../sima-cli/commands/sima-cli-modelzoo.md) | 從 Model Zoo 存取模型。 |
@@ -126,6 +127,7 @@ pip install sima-cli
 - [`sima-cli install`](../../../sima-cli/commands/sima-cli-install.md)
 - [`sima-cli login`](../../../sima-cli/commands/sima-cli-login.md)
 - [`sima-cli logout`](../../../sima-cli/commands/sima-cli-logout.md)
+- [`sima-cli media`](../../../sima-cli/commands/sima-cli-media.md)
 - [`sima-cli mla`](../../../sima-cli/commands/sima-cli-mla.md)
 - [`sima-cli models`](../../../sima-cli/commands/sima-cli-models.md)
 - [`sima-cli modelzoo`](../../../sima-cli/commands/sima-cli-modelzoo.md)
@@ -156,6 +158,8 @@ pip install sima-cli
 - [`sima-cli cloudex release`](../../../sima-cli/commands/sima-cli-cloudex-release.md)
 - [`sima-cli cloudex update`](../../../sima-cli/commands/sima-cli-cloudex-update.md)
 - [`sima-cli device discover`](../../../sima-cli/commands/sima-cli-device-discover.md)
+- [`sima-cli media get`](../../../sima-cli/commands/sima-cli-media-get.md)
+- [`sima-cli media list`](../../../sima-cli/commands/sima-cli-media-list.md)
 - [`sima-cli mla meminfo`](../../../sima-cli/commands/sima-cli-mla-meminfo.md)
 - [`sima-cli models branches`](../../../sima-cli/commands/sima-cli-models-branches.md)
 - [`sima-cli models download`](../../../sima-cli/commands/sima-cli-models-download.md)

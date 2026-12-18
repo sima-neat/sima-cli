@@ -1029,6 +1029,27 @@ def test_stop_does_not_signal_reused_non_forwarder_pid(monkeypatch):
     assert run.call_args.args[0][0] == "ps"
 
 
+def test_forwarder_running_sees_name_past_bsd_ps_truncation(monkeypatch):
+    """The macOS sudo launcher's command line is longer than BSD ps prints by default."""
+    command = " ".join(
+        ["sudo", "-n", "--", "/usr/bin/env", "PATH=" + client.MACOS_TUNNEL_PATH,
+         "/Users/dev/.sima-cli/cloudex/forwarder/1.2.3/" + client.FORWARDER_NAME,
+         "session", "--role", "user", "--config", "/tmp/c.json", "--report", "/tmp/r.json"]
+    )
+    assert command.find(client.FORWARDER_NAME) > 79
+
+    def bsd_ps(args, **_kwargs):
+        # BSD ps cuts the line at the window width (79 columns without a
+        # terminal) unless -ww asks for unlimited width.
+        shown = command if "-ww" in args else command[:79]
+        return SimpleNamespace(returncode=0, stdout=shown + "\n")
+
+    monkeypatch.setattr(client, "_process_running", Mock(return_value=True))
+    monkeypatch.setattr(client.subprocess, "run", bsd_ps)
+
+    assert client._forwarder_running(86573) is True
+
+
 def test_benchmark_requires_bidirectional_metrics(monkeypatch):
     report = {
         "parallel_streams": 8,

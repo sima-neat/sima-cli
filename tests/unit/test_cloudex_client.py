@@ -20,7 +20,7 @@ from sima_cli.cloudex import client, installer
 def host_platform(monkeypatch):
     # Lifecycle tests must not depend on tools installed on the test host.
     monkeypatch.setattr(client, "sys", SimpleNamespace(platform="linux", version_info=sys.version_info))
-    monkeypatch.setattr(client, "_forwarder_supports_stable_addresses", Mock(return_value=False))
+    monkeypatch.setattr(client, "_forwarder_address_schemes", Mock(return_value=frozenset()))
 
 
 def allocation_profile(environment="vulcan-staging"):
@@ -168,11 +168,14 @@ def test_api_signs_allocation_scoped_request(monkeypatch, environment, restored)
 
 
 @pytest.mark.parametrize("path", ["direct", "relay"])
-@pytest.mark.parametrize("stable_capable", [False, True])
+@pytest.mark.parametrize("schemes,expected_scheme", [
+    (frozenset(), None), (frozenset({"stable-v1"}), "stable-v1"),
+    (frozenset({"stable-v1", "stable-v2"}), "stable-v2"),
+])
 @pytest.mark.parametrize("host,bootstrap", [("linux", False), ("darwin", False), ("darwin", True)])
-def test_connect_persists_connected_session_and_removes_ephemeral_config(tmp_path, monkeypatch, host, bootstrap, path, stable_capable):
+def test_connect_persists_connected_session_and_removes_ephemeral_config(tmp_path, monkeypatch, host, bootstrap, path, schemes, expected_scheme):
     client.sys.platform = host
-    monkeypatch.setattr(client, "_forwarder_supports_stable_addresses", Mock(return_value=stable_capable))
+    monkeypatch.setattr(client, "_forwarder_address_schemes", Mock(return_value=schemes))
     which = Mock(return_value="/opt/homebrew/bin/tool")
     if bootstrap:
         which.side_effect = [None, None, "/opt/homebrew/bin/brew",
@@ -261,8 +264,8 @@ def test_connect_persists_connected_session_and_removes_ephemeral_config(tmp_pat
     # A new session would drop the terminal that sudo -n's cached credentials need.
     assert "start_new_session" not in popen.call_args.kwargs
     create_data = {"request_id": result["session_id"]}
-    if stable_capable:
-        create_data["address_scheme"] = "stable-v1"
+    if expected_scheme:
+        create_data["address_scheme"] = expected_scheme
     api.call.assert_called_once_with(
         "POST", "/v1/p2p/ice-sessions", create_data,
         deadline=1060.25,
@@ -710,7 +713,7 @@ def test_connect_reuses_live_tunnel_for_same_allocation(tmp_path, monkeypatch):
     assert result["ice_path"] == "direct"
     api.call.assert_not_called()
     installer.ensure_forwarder.assert_not_called()
-    client._forwarder_supports_stable_addresses.assert_not_called()
+    client._forwarder_address_schemes.assert_not_called()
 
 
 def test_remote_session_id_migrates_from_forwarder_report(tmp_path):

@@ -752,8 +752,11 @@ def _forwarder_running(pid):
     if not _process_running(pid):
         return False
     try:
+        # The recorded PID is sudo's. On macOS its command line carries an
+        # `env PATH=...` prefix that puts the forwarder name past the column
+        # where BSD ps truncates without -ww, so a live tunnel looked stopped.
         result = subprocess.run(
-            ["ps", "-p", str(pid), "-o", "command="],
+            ["ps", "-ww", "-p", str(pid), "-o", "command="],
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

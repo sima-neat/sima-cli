@@ -81,6 +81,7 @@ pip install sima-cli
 | --- | --- |
 | [開機映像與網路開機操作](guides/boot-image-and-netboot.md) | 使用 `sima-cli bootimg` 準備本機或下載的映像、安全設定遠端網路開機、處理位址變更，並準備要燒錄的 eMMC。 |
 | [SDK 設定與擴充功能管理](guides/sdk-setup.md) | 執行 `sima-cli sdk setup` 時，選擇選用 SDK 服務、瀏覽器版 VS Code 擴充功能，以及 Model Compiler 安裝來源。 |
+| [tRoot SPI 快閃記憶體燒錄](guides/spi-flash.md) | 使用 `sima-cli update --spi-flash`，從 Windows、macOS 或 Linux 電腦透過 Total Phase Aardvark I2C/SPI Host Adapter 燒錄 Modalix tRoot SPI 快閃記憶體。 |
 | [系統更新操作](guides/system-updates.md) | 使用 `sima-cli update` 操作每日建置、已簽署的 eLxr 3.0 SWU 組合包、A/B 檢查、儲存空間暫存，以及持久性覆蓋層處理。 |
 | [Neat SDK 網路設定](sdk-networking/index.md) | Neat SDK，也稱為 Neat 開發環境，在 Docker 容器中執行。`sima-cli sdk setup` 會建立容器、準備主機工作區掛載點、在啟用時啟動 Insight，並發布主機瀏覽器和 DevKit 在開發期間使用的容器連接埠。 |
 | [將 SDK 網路變更還原。](sdk-networking/rollback.md) | 當您想要檢查或撤銷 SDK 設定或網路修復所做的 Linux 主機網路變更時，請使用「還原」功能。 |

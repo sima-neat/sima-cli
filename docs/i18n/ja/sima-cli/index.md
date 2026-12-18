@@ -81,6 +81,7 @@ pip install sima-cli
 | --- | --- |
 | [ブートイメージとネットワークブートの操作](guides/boot-image-and-netboot.md) | `sima-cli bootimg` でローカルまたはダウンロードしたイメージを準備し、リモートネットワークブートを安全に設定し、アドレス変更から復旧し、書き込み用の eMMC を準備します。 |
 | [SDK のセットアップと拡張機能の管理](guides/sdk-setup.md) | `sima-cli sdk setup` の実行時に、任意の SDK サービス、ブラウザー版 VS Code の拡張機能、Model Compiler のインストール元を選択します。 |
+| [tRoot SPI フラッシュの書き込み](guides/spi-flash.md) | `sima-cli update --spi-flash` で、Windows、macOS、または Linux の PC から Total Phase Aardvark I2C/SPI Host Adapter を介して Modalix の tRoot SPI フラッシュに書き込みます。 |
 | [システム更新の操作](guides/system-updates.md) | `sima-cli update` で日次ビルド、署名済み eLxr 3.0 SWU バンドル、A/B 検査、ストレージへのステージング、永続オーバーレイの処理を利用します。 |
 | [Neat SDK ネットワーク設定](sdk-networking/index.md) | Neat SDK、別名Neat開発環境は、Dockerコンテナ内で実行されます。`sima-cli sdk setup`は、コンテナを作成し、ホストのワークスペースのマウントを準備し、有効になっている場合はInsightを起動し、ホストのブラウザとDevKitが開発中に使用するコンテナのポートを公開します。 |
 | [SDKネットワークの変更をロールバックする](sdk-networking/rollback.md) | SDK のセットアップまたはネットワークの修復によって行われた Linux ホストのネットワーク変更を検査または元に戻したい場合は、ロールバックを使用してください。 |

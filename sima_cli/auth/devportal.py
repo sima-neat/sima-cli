@@ -398,22 +398,36 @@ def validate_session():
 
     return session, False
 
-def login_external(force=False, loginDocker=True):
+def login_external(force=False, loginDocker=True, validateDocs=True):
+    """Sign in to the Developer Portal and return a docs session, or None.
+
+    `validateDocs=False` is for a caller that needs only the stored portal
+    tokens, not the documentation portal: sima-cli cloudex on staging exchanges
+    the refresh token for its own audience and never talks to the docs site. It
+    signs in and stores the tokens exactly as below -- the LatestEULA and
+    access-request handling included, since both read the token -- but asks
+    the docs portal nothing, before or after, and returns the tokens instead
+    of a session. The docs check would only stand between such a caller and a
+    sign-in that already succeeded: on staging its host does not even resolve.
+    `loginDocker` needs that session, so it does nothing here.
+    """
     global _ACCESS_REQUEST_HANDLED
     _ACCESS_REQUEST_HANDLED = False
 
-    if not force:
+    if not force and validateDocs:
         session, valid = validate_session()
         if valid:
             return session
         if _ACCESS_REQUEST_HANDLED:
             return None
-        
+
     tokens = get_or_refresh_tokens(force=force)
     if not tokens:
         return None
     if not access_token_has_doc_access(tokens):
         return _submit_access_request()
+    if not validateDocs:
+        return tokens
 
     session, valid = validate_session()
     if valid:

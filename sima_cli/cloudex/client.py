@@ -43,6 +43,11 @@ DIAGNOSTIC_LOG_LINES = 50
 ICE_SELECTION_TIMING = re.compile(r"ICE diagnostics phase=selected elapsed_ms=([0-9]{1,6}) pairs=[0-9]{1,6}")
 MAX_DIAGNOSTIC_TIMING_MS = 900_000
 LEASE_EXPIRED = "lease expired"
+# Tunnel address schemes, best first. stable-v1 is 10.252 only; stable-v2
+# accepts any of 10.251-10.254, one range per cloud environment.
+ADDRESS_SCHEME_V1 = "stable-v1"
+ADDRESS_SCHEME_V2 = "stable-v2"
+ADDRESS_SCHEME_PREFERENCE = (ADDRESS_SCHEME_V2, ADDRESS_SCHEME_V1)
 SAFE_FORWARDER_STAGES = {
     "session configuration accepted",
     "joined authenticated signaling session",
@@ -747,8 +752,11 @@ def _forwarder_running(pid):
     if not _process_running(pid):
         return False
     try:
+        # The recorded PID is sudo's. On macOS its command line carries an
+        # `env PATH=...` prefix that puts the forwarder name past the column
+        # where BSD ps truncates without -ww, so a live tunnel looked stopped.
         result = subprocess.run(
-            ["ps", "-p", str(pid), "-o", "command="],
+            ["ps", "-ww", "-p", str(pid), "-o", "command="],
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -992,39 +1000,55 @@ def _own_process_group():
     return {"preexec_fn": os.setpgrp}
 
 
-def _forwarder_supports_stable_addresses(forwarder):
-    """Old or operator-pinned binaries keep using the legacy address scheme."""
+def _forwarder_address_schemes(forwarder):
+    """Return the address schemes the pinned forwarder binary lists.
+
+    Old or operator-pinned binaries list none and keep the legacy scheme.
+    """
     try:
         result = subprocess.run([str(forwarder), "--capabilities"], check=True,
                                 capture_output=True, text=True, timeout=2)
         payload = json.loads(result.stdout)
     except (OSError, subprocess.SubprocessError, ValueError, TypeError):
-        return False
+        return frozenset()
     schemes = payload.get("address_schemes") if isinstance(payload, dict) else None
-    return isinstance(schemes, list) and "stable-v1" in schemes
+    if not isinstance(schemes, list):
+        return frozenset()
+    return frozenset(scheme for scheme in schemes if isinstance(scheme, str))
 
 
-def _create_ice_session(api, request_id, stable_addresses, deadline):
-    data = {"request_id": request_id}
-    if stable_addresses:
-        data["address_scheme"] = "stable-v1"
+def _api_error_message(exc):
+    """The server's refusal text, from a JSON {"error": ...} envelope or bare."""
     try:
+        envelope = json.loads(exc.detail)
+    except (TypeError, ValueError):
+        return exc.detail  # Retain compatibility with an unwrapped error message.
+    return envelope.get("error") if isinstance(envelope, dict) else None
+
+
+def _create_ice_session(api, request_id, address_schemes, deadline):
+    def create(scheme):
+        data = {"request_id": request_id}
+        if scheme:
+            data["address_scheme"] = scheme
         return api.call("POST", "/v1/p2p/ice-sessions", data, deadline=deadline)
+
+    scheme = next((s for s in ADDRESS_SCHEME_PREFERENCE if s in address_schemes), None)
+    try:
+        return create(scheme)
     except APIError as exc:
-        # Older servers reject extra fields before creating a session. Retry
-        # only that exact refusal, using the same idempotency key and deadline.
-        if not (stable_addresses and exc.status == 400):
+        # Both refusals below are validation errors returned before a session
+        # is created, so each retry reuses the same idempotency key and
+        # deadline. Every other error, and any error on a retry, is final.
+        if not (scheme and exc.status == 400):
             raise
-        detail = exc.detail
-        try:
-            envelope = json.loads(detail)
-        except (TypeError, ValueError):
-            pass  # Retain compatibility with an unwrapped error message.
-        else:
-            detail = envelope.get("error") if isinstance(envelope, dict) else None
-        if detail != "ICE session creation requires request_id only":
-            raise
-        return api.call("POST", "/v1/p2p/ice-sessions", {"request_id": request_id}, deadline=deadline)
+        refusal = _api_error_message(exc)
+        if refusal == "ICE session creation requires request_id only":
+            return create(None)  # Older servers reject any extra field.
+        if (refusal == "unsupported address_scheme" and scheme == ADDRESS_SCHEME_V2
+                and ADDRESS_SCHEME_V1 in address_schemes):
+            return create(ADDRESS_SCHEME_V1)  # Servers that predate stable-v2.
+        raise
 
 
 def connect(profile, store, progress, attempts=None, transport="auto", *, report_diagnostics=None):
@@ -1040,7 +1064,7 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
     # Pin the installed version before probing, so a later symlink switch
     # cannot make the session use a different binary than the one negotiated.
     forwarder = Path(ensure_forwarder(progress=progress)).resolve()
-    stable_addresses = _forwarder_supports_stable_addresses(forwarder)
+    address_schemes = _forwarder_address_schemes(forwarder)
     plan = _attempt_plan(transport, attempts)
     last_error = None
     budgets = []
@@ -1079,7 +1103,7 @@ def connect(profile, store, progress, attempts=None, transport="auto", *, report
             TRANSPORT_LABELS.get(selected_transport, selected_transport), number, len(plan)
         ))
         try:
-            allocated = _create_ice_session(api, session_id, stable_addresses, attempt_deadline)
+            allocated = _create_ice_session(api, session_id, address_schemes, attempt_deadline)
             if not isinstance(allocated, dict):
                 raise CloudExError("CloudEx API returned an invalid session configuration")
             remote_session_id = allocated.get("session_id")

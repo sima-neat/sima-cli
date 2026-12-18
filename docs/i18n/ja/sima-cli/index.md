@@ -99,6 +99,7 @@ pip install sima-cli
 | [`sima-cli install`](../../../sima-cli/commands/sima-cli-install.md) | SiMaパッケージをインストールしてください。 |
 | [`sima-cli login`](../../../sima-cli/commands/sima-cli-login.md) | SiMa開発者ポータルで認証を行ってください。 |
 | [`sima-cli logout`](../../../sima-cli/commands/sima-cli-logout.md) | キャッシュされた認証情報と設定ファイルを削除することでログアウトできます。 |
+| [`sima-cli media`](../../../sima-cli/commands/sima-cli-media.md) | 公開 Insight メディアカタログの動画を一覧表示してダウンロードします。 |
 | [`sima-cli mla`](../../../sima-cli/commands/sima-cli-mla.md) | 機械学習アクセラレータ用ユーティリティ。 |
 | [`sima-cli models`](../../../sima-cli/commands/sima-cli-models.md) | デフォルトで本番環境の Model Registry アーティファクトを参照・ダウンロードします。 |
 | [`sima-cli modelzoo`](../../../sima-cli/commands/sima-cli-modelzoo.md) | Model Zooからモデルにアクセスしてください。 |
@@ -127,6 +128,7 @@ pip install sima-cli
 - [`sima-cli install`](../../../sima-cli/commands/sima-cli-install.md)
 - [`sima-cli login`](../../../sima-cli/commands/sima-cli-login.md)
 - [`sima-cli logout`](../../../sima-cli/commands/sima-cli-logout.md)
+- [`sima-cli media`](../../../sima-cli/commands/sima-cli-media.md)
 - [`sima-cli mla`](../../../sima-cli/commands/sima-cli-mla.md)
 - [`sima-cli models`](../../../sima-cli/commands/sima-cli-models.md)
 - [`sima-cli modelzoo`](../../../sima-cli/commands/sima-cli-modelzoo.md)
@@ -157,6 +159,8 @@ pip install sima-cli
 - [`sima-cli cloudex release`](../../../sima-cli/commands/sima-cli-cloudex-release.md)
 - [`sima-cli cloudex update`](../../../sima-cli/commands/sima-cli-cloudex-update.md)
 - [`sima-cli device discover`](../../../sima-cli/commands/sima-cli-device-discover.md)
+- [`sima-cli media get`](../../../sima-cli/commands/sima-cli-media-get.md)
+- [`sima-cli media list`](../../../sima-cli/commands/sima-cli-media-list.md)
 - [`sima-cli mla meminfo`](../../../sima-cli/commands/sima-cli-mla-meminfo.md)
 - [`sima-cli models branches`](../../../sima-cli/commands/sima-cli-models-branches.md)
 - [`sima-cli models download`](../../../sima-cli/commands/sima-cli-models-download.md)

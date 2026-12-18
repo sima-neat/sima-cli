@@ -608,7 +608,7 @@ def test_bare_connect_signs_in_through_the_developer_portal(connect, portal):
     result = _invoke(["connect"])
 
     assert result.exit_code == 0, result.output
-    portal.login_external.assert_called_once_with(force=True, loginDocker=False)
+    portal.login_external.assert_called_once_with(force=True, loginDocker=False, validateDocs=True)
 
 
 def test_an_abandoned_sign_in_is_an_error_and_lists_nothing(connect, portal, monkeypatch):
@@ -1006,10 +1006,10 @@ def test_a_revoked_refresh_token_is_replaced_even_while_the_access_token_lives(
     `invalid_grant` while the cached access token may be valid for hours --
     after a revocation, or after a rotated token this process failed to persist.
 
-    An unforced sign-in short-circuits on that live access token, in two
-    separate places, and leaves the dead refresh token on disk; the exchange
-    then fails a second time on the same credential and the automatic sign-in
-    this command promises never happens.
+    An unforced sign-in short-circuits on that live access token and leaves the
+    dead refresh token on disk; the exchange then fails a second time on the
+    same credential and the automatic sign-in this command promises never
+    happens.
     """
     path = tmp_path / ".tokens.json"
     path.write_text(json.dumps({"access_token": "docs-token", "refresh_token": "revoked",
@@ -1020,7 +1020,7 @@ def test_a_revoked_refresh_token_is_replaced_even_while_the_access_token_lives(
     monkeypatch.setattr(arthas, "_local_configuration", lambda: dict(LOCAL))
     monkeypatch.setattr(arthas, "_published_audience", lambda *_a: AUDIENCE)
 
-    def portal_login(force=False, loginDocker=True):
+    def portal_login(force=False, loginDocker=True, validateDocs=True):
         # What the real one does: unforced, a live access token means "already
         # signed in" and the refresh token is never touched.
         if force:

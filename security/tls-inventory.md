@@ -57,6 +57,7 @@ The `trust_env` choice itself predates the TLS policy.
 | CloudEx API, allocation services | `sima_cli/cloudex/client.py` (`CloudExAPI.call`, `json_request`) | requests | CloudEx/Arthas API, NeatOps, Developer Portal allocation API | yes |
 | Auth0 device login and refresh | `sima_cli/auth/auth0.py` | requests | Auth0 tenant | yes |
 | Model Registry | `sima_cli/models/client.py` (`_new_session`) | requests, retry adapter | Model Registry and its download redirects | yes |
+| Insight media catalog (`sima-cli media`) | `sima_cli/media/catalog.py` (`new_session`) | requests, retry adapter | `artifacts.neat.sima.ai/media-assets` index and video files | yes |
 | Vulcan artifacts, CloudEx forwarder metadata | `sima_cli/vulcan/artifacts.py` (`ArtifactClient`) | requests | `artifacts.neat.sima.ai` and redirects | yes (default session) |
 | Downloads | `sima_cli/download/downloader.py`, `sima_cli/download/parallel.py` | requests | Artifactory, `artifacts.neat.sima.ai`, arbitrary URLs | yes |
 | Developer Portal session and EULA | `sima_cli/auth/devportal.py` | requests (cookie session) | Developer Portal, `docs.sima.ai` downloads | yes |

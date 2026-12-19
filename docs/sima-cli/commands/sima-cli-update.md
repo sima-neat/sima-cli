@@ -14,7 +14,7 @@ sima-cli update [OPTIONS] [VERSION_OR_URL]
 
 | Name | Description |
 | --- | --- |
-| `-v, --version` | Specify version string (e.g., '1.7.0', 'ga', 'beta', or a direct firmware URL). Default is GA if not specifiedOverrides positional argument if both are given. |
+| `-v, --version` | Specify a version, release channel, or firmware URL. Overrides the positional argument. On Modalix eLxr 2.1.3.1 or earlier, use -v 2.1.3 to update in place. |
 | `--ip` | Target device IP address for remote firmware update. |
 | `-y, --yes` | Assume yes for update confirmation prompts and select the newest matching full-system build. |
 | `-p, --passwd` | Password for remote board SSH or local ELXR sudo authentication. (default: edgeai) |
@@ -79,8 +79,9 @@ Usage: sima-cli update [OPTIONS] [VERSION_OR_URL]
   Mirror downloads verify the indexed size and SHA-256 before signed
   installation. A missing build or failed download stops before installation.
   A connection loss after installation starts requires inspecting the board
-  before retrying. Devices running eLxr 2.1.3 retain the APT update flow. To
-  move one to 3.0, follow the conversion guide:
+  before retrying. On Modalix eLxr 2.1.3.1 or earlier, use sima-cli update -v
+  2.1.3 on the board to update through APT. To move to 3.0, follow the
+  conversion guide:
 
   https://developer.sima.ai/hardware/reference/tech-notes/convert-2-1-3-to-3-0-0
 
@@ -141,14 +142,13 @@ Usage: sima-cli update [OPTIONS] [VERSION_OR_URL]
 
       sima-cli update -v 1.7.0 -y
 
-      # Update legacy eLxr (<3.0) to the latest official release without
-      prompts
+      # Update legacy Modalix eLxr to 2.1.3 without prompts
 
-      sima-cli update -y
+      sima-cli update -v 2.1.3 -y
 
       # Update ELXR from the internal mirror without prompts
 
-      sima-cli -i update -y
+      sima-cli -i update -v 2.1.3 -y
 
       # Select and install a PCIe host package from the daily build catalog
       (Linux only)
@@ -162,21 +162,21 @@ Usage: sima-cli update [OPTIONS] [VERSION_OR_URL]
       # Update legacy eLxr (<3.0) from the public pre-release mirror without
       prompts
 
-      sima-cli -y update -f -y
+      sima-cli update -v 2.1.3 -f -y
 
       # Validate the eLxr update path without installing
 
-      sima-cli update --dryrun
+      sima-cli update -v 2.1.3 --dryrun
 
       # Provide root password for remote updates
 
       sima-cli update --ip 192.168.6.5 --passwd root
 
 Options:
-  -v, --version TEXT             Specify version string (e.g., '1.7.0', 'ga',
-                                 'beta', or a direct firmware URL). Default is
-                                 GA if not specifiedOverrides positional
-                                 argument if both are given.
+  -v, --version TEXT             Specify a version, release channel, or
+                                 firmware URL. Overrides the positional
+                                 argument. On Modalix eLxr 2.1.3.1 or earlier,
+                                 use -v 2.1.3 to update in place.
   --ip TEXT                      Target device IP address for remote firmware
                                  update.
   -y, --yes                      Assume yes for update confirmation prompts

@@ -275,6 +275,18 @@ class TestUnsupportedElxrSpecificVersionUpdate(unittest.TestCase):
             passwd="custom-password",
         )
 
+    def test_remote_legacy_request_does_not_update_the_local_elxr_board(self):
+        with patch('sima_cli.update.updater.get_environment_type', return_value=('board', 'modalix')), \
+                patch('sima_cli.update.updater.get_local_board_info',
+                      return_value=('modalix', '2.1.3', 'modalix', False, 'elxr')), \
+                patch('sima_cli.update.updater.is_devkit_running_elxr', return_value=True), \
+                patch('sima_cli.update.updater.update_elxr') as apt, \
+                patch('sima_cli.update.updater.click.echo') as echo:
+            assert perform_update('2.1.3', ip='192.0.2.1') is False
+
+        apt.assert_not_called()
+        assert 'sima-cli update -v 2.1.3' in echo.call_args.args[0]
+
     @patch("sima_cli.update.elxr.click.confirm")
     @patch("sima_cli.update.elxr._resolve_simaai_ota", return_value="simaai-ota")
     @patch("sima_cli.update.elxr.subprocess.check_call")

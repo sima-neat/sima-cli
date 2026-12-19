@@ -337,8 +337,8 @@ def download(ctx, url, dest):
 @click.option(
     "-v", "--version",
     "version_option",
-    help="Specify version string (e.g., '1.7.0', 'ga', 'beta', or a direct firmware URL). Default is GA if not specified"
-         "Overrides positional argument if both are given."
+    help="Specify a version, release channel, or firmware URL. Overrides the positional argument. "
+         "On Modalix eLxr 2.1.3.1 or earlier, use -v 2.1.3 to update in place."
 )
 @click.option("--ip", help="Target device IP address for remote firmware update.")
 @click.option(
@@ -425,8 +425,9 @@ def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, 
     Mirror downloads verify the indexed size and SHA-256 before signed
     installation. A missing build or failed download stops before installation.
     A connection loss after installation starts requires inspecting the board
-    before retrying. Devices running eLxr 2.1.3 retain the APT update flow.
-    To move one to 3.0, follow the conversion guide:
+    before retrying. On Modalix eLxr 2.1.3.1 or earlier, use
+    sima-cli update -v 2.1.3 on the board to update through APT.
+    To move to 3.0, follow the conversion guide:
 
     \b
     https://developer.sima.ai/hardware/reference/tech-notes/convert-2-1-3-to-3-0-0
@@ -485,13 +486,13 @@ def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, 
 
         sima-cli update -v 1.7.0 -y
 
-        # Update legacy eLxr (<3.0) to the latest official release without prompts
+        # Update legacy Modalix eLxr to 2.1.3 without prompts
 
-        sima-cli update -y
+        sima-cli update -v 2.1.3 -y
 
         # Update ELXR from the internal mirror without prompts
 
-        sima-cli -i update -y
+        sima-cli -i update -v 2.1.3 -y
 
         # Select and install a PCIe host package from the daily build catalog (Linux only)
 
@@ -503,11 +504,11 @@ def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, 
 
         # Update legacy eLxr (<3.0) from the public pre-release mirror without prompts
 
-        sima-cli -y update -f -y
+        sima-cli update -v 2.1.3 -f -y
 
         # Validate the eLxr update path without installing
 
-        sima-cli update --dryrun
+        sima-cli update -v 2.1.3 --dryrun
 
         # Provide root password for remote updates
 
@@ -554,7 +555,8 @@ def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, 
                          internal=ctx.obj.get("internal", False),
                          auto_confirm=yes or ctx.obj.get("yes", False), dryrun=dryrun,
                          signing_cert=signing_cert, reboot=reboot, inspect=inspect_state, force=force,
-                         troot_only=troot_only, flavor=flavor, local_elxr=is_elxr, verbose=verbose, swap=swap, reset_overlay=reset_overlay):
+                         troot_only=troot_only, flavor=flavor, local_elxr=is_elxr, verbose=verbose, swap=swap,
+                         reset_overlay=reset_overlay, explicit_version=bool(version_option)):
             return
     except (click.ClickException, click.Abort):
         raise

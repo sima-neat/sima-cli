@@ -740,7 +740,7 @@ def perform_update(
                 click.echo(f"❌ You've requested updating {devkit_name} to full image, this is only supported for the Modalix DevKit")
                 return
 
-            if is_devkit_running_elxr():
+            if not ip and is_devkit_running_elxr():
                 return update_elxr(
                     version_or_url,
                     internal=internal,
@@ -751,12 +751,13 @@ def perform_update(
                 )
             
             elif fwtype.lower() == 'elxr':
+                command = 'sima-cli update -v 2.1.3' if version_or_url == '2.1.3' else 'sima-cli update'
                 click.echo(
                     click.style(
                         "⚠️  ELXR does not support remote update.\n"
                         "   Please connect the DevKit to the Internet\n"
                         "   and run:  ", fg="yellow"
-                    ) + click.style("sima-cli update", fg="cyan", bold=True)
+                    ) + click.style(command, fg="cyan", bold=True)
                 )
                 return False                
                 

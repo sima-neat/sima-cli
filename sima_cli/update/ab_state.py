@@ -7,6 +7,13 @@ from rich.text import Text
 from sima_cli.update.rootfs import ROOT_IDENTITY_SCRIPT, FALLBACK_IDENTITY_SCRIPT
 
 
+# Target.run merges stderr into the output, including warnings from sudo itself. Print the
+# state after a marker so the raw snapshot matches $(simaai-ab-info) in the locked rechecks.
+STATE_MARKER = '--- sima-cli A/B state ---'
+STATE_SCRIPT = ('state=$(simaai-ab-info) || exit\n'
+                "printf '%s\\n' '" + STATE_MARKER + "' \"$state\"")
+
+
 def parse_state(output):
     fields = {}
     for line in output.splitlines():
@@ -51,7 +58,7 @@ def parse_state(output):
 
 
 def inspect_target(target, display=True):
-    output = target.run('simaai-ab-info')
+    output = target.run(STATE_SCRIPT).split(STATE_MARKER + '\n', 1)[-1]
     # These queries do not change the slot, upgrade flag, or boot counter.
     extra = target.run('simaai-trootctl bootcount', check=False)
     state = parse_state(output)

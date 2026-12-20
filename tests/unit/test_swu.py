@@ -1304,6 +1304,40 @@ def test_installer_rechecks_rollback_under_lock(tmp_path, signed, monkeypatch, c
         assert '-e update,full' in (tmp_path / 'args').read_text()
 
 
+def _noisy_target(tmp_path, monkeypatch, body):
+    """A local Target whose sudo and inspector both warn on stderr."""
+    from sima_cli.update.swu_target import Target
+    tools = tmp_path / 'noisy'
+    tools.mkdir()
+    for name, script in {
+        'sudo': 'echo "sudo: unable to resolve host modalix" >&2; shift 3; cat >/dev/null; exec "$@"',
+        'simaai-ab-info': 'echo "inspector warning" >&2; ' + body,
+    }.items():
+        (tools / name).write_text('#!/bin/sh\n' + script + '\n')
+        (tools / name).chmod(0o755)
+    monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
+    return Target()
+
+
+def test_recovery_recheck_ignores_stderr_warnings(tmp_path, signed, monkeypatch):
+    from sima_cli.update.ab_state import inspect_target
+    monkeypatch.setattr(swu, 'BOARD_CA', str(tmp_path / 'absent.crt'))
+    (tmp_path / 'ab-info').write_text(ROLLBACK_STATE)
+    target = _noisy_target(tmp_path, monkeypatch, 'cat ' + shlex.quote(str(tmp_path / 'ab-info')))
+    state = inspect_target(target, display=False)
+    assert state['raw'] == ROLLBACK_STATE.rstrip('\n')
+    result = _run_installer(tmp_path, signed(), tmp_path / 'ca.crt', recovery_state=state['raw'])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert '-e update,full' in (tmp_path / 'args').read_text()
+
+
+def test_failed_state_inspection_keeps_its_diagnostics(tmp_path, monkeypatch):
+    from sima_cli.update.ab_state import inspect_target
+    target = _noisy_target(tmp_path, monkeypatch, 'exit 3')
+    with pytest.raises(click.ClickException, match=r'(?s)exit 3.*inspector warning'):
+        inspect_target(target, display=False)
+
+
 def test_rollback_rejects_partial_request_before_install():
     with patch('sima_cli.update.local.get_local_board_info',
                return_value=('modalix', '3.0.1.9_pib_B0', '', False, 'elxr')), \

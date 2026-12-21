@@ -65,6 +65,9 @@ class NetbootAssets:
     # Concrete release and source archive the files came from, when downloaded.
     version: Optional[str] = None
     source_archive: Optional[str] = None
+    # True only when troot_image_path is a blob downloaded on its own (complete
+    # internal sets), not a file picked from an archive's contents.
+    troot_explicit: bool = False
 
 
 def _netboot_cache_root() -> Path:
@@ -537,6 +540,17 @@ def _prepare_downloaded_netboot_assets(
     assets.reused_cache = reused
     assets.version = resolved_reference
     assets.source_archive = source_archive
+    explicit_troot = cache_dir / "content" / "troot_blob.be"
+    if (
+        internal_selection is not None
+        and any(
+            os.path.basename(str(url).split("?", 1)[0]) == "troot_blob.be"
+            for url in internal_selection.urls
+        )
+        and explicit_troot.is_file()
+    ):
+        assets.troot_image_path = str(explicit_troot)
+        assets.troot_explicit = True
     return assets
 
 

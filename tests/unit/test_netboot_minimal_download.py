@@ -67,6 +67,7 @@ def test_prepared_assets_record_release_and_keep_existing_cache_keys(tmp_path):
     assert minimal.version == "3.0.0"
     assert minimal.source_archive == "modalix-tftp-boot-minimal.tar.gz"
     assert minimal.troot_image_path.endswith("troot_blob.be")
+    assert minimal.troot_explicit is False   # public archive: the blob came from the archive
 
 
 def test_cache_lock_waits_on_windows(tmp_path):
@@ -98,3 +99,28 @@ def test_classification_prefers_the_top_level_troot_blob(tmp_path):
     (content / "troot_blob.be").write_bytes(b"selected")
     assets = _classify_prepared_assets(tmp_path, "modalix", "elxr", require_emmc=False)
     assert assets.troot_image_path == str(content / "troot_blob.be")
+
+
+def test_internal_set_marks_its_separately_downloaded_troot_blob_explicit(tmp_path):
+    from sima_cli.update import netboot_artifacts
+
+    base = "https://artifacts.example/soc-images/modalix/3.0.0_B1/artifacts/"
+    selection = netboot_artifacts.NetbootImageSelection(
+        "3.0.0_B1", urls=(base + "minimal/modalix-tftp-boot-minimal.tar.gz",
+                          base + "palette/modalix.img.gz", base + "minimal/troot_blob.be"))
+
+    def fake_download(_selection, _board, _flavor, **kwargs):
+        destination = Path(kwargs["destination_dir"])
+        (destination / "troot_blob.be").write_bytes(b"selected")
+        (destination / "modalix").mkdir()
+        (destination / "modalix" / "troot_blob.be").write_bytes(b"archive")
+        return [str(destination / "modalix" / "Image"), str(destination / "troot_blob.be")]
+
+    with patch.object(netboot.tempfile, "gettempdir", return_value=str(tmp_path)), \
+            patch.object(netboot_artifacts, "resolve_netboot_image_selection", return_value=selection), \
+            patch.object(netboot_artifacts, "download_selected_netboot_image", side_effect=fake_download):
+        assets = netboot._prepare_downloaded_netboot_assets(
+            "3.0.0_B1", "modalix", "elxr", True, "headless", include_emmc=False)
+
+    assert assets.troot_explicit is True
+    assert Path(assets.troot_image_path).read_bytes() == b"selected"

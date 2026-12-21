@@ -126,9 +126,10 @@ def fetch_release_image(version_or_url: Optional[str], *, internal: bool,
     content = Path(assets.cache_dir) / "content"
     label = f"release {version} ({BOARD}, {SWTYPE})"
     selected = getattr(assets, "troot_image_path", None)
-    if selected and Path(selected).is_file():
-        # The blob netboot selected (for a complete internal set, the one
-        # downloaded explicitly), so --spi-flash and bootimg --netboot agree.
+    if getattr(assets, "troot_explicit", False) and selected and Path(selected).is_file():
+        # A complete internal set downloads its troot_blob.be on its own; its
+        # minimal archive may carry a different copy, which is not the one to use.
+        # Anything else is taken from the archive and must be unambiguous below.
         path = Path(selected)
         data = path.read_bytes()
         digest = _digest(data)

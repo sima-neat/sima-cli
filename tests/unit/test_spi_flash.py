@@ -515,7 +515,7 @@ def test_user_file_records_hash(tmp_path):
     assert loaded.sha256 == hashlib.sha256(b"signed blob").hexdigest() and loaded.user_supplied
 
 
-def _prepared(tmp_path, files, troot=None):
+def _prepared(tmp_path, files, troot=None, explicit=False):
     cache = tmp_path / "cache"
     for relative, data in files.items():
         target = cache / "content" / relative
@@ -528,7 +528,8 @@ def _prepared(tmp_path, files, troot=None):
         calls.append((reference, board, swtype, internal, flavor, kwargs))
         return SimpleNamespace(cache_dir=str(cache), version="3.0.0",
                                source_archive="modalix-tftp-boot-minimal.tar.gz",
-                               troot_image_path=str(cache / "content" / troot) if troot else None)
+                               troot_image_path=str(cache / "content" / troot) if troot else None,
+                               troot_explicit=explicit)
     return prepare, calls
 
 
@@ -569,12 +570,23 @@ def test_internal_set_programs_the_selected_blob_not_the_archive_copy(tmp_path, 
     # sima-cli#509 review: a complete internal set downloads minimal/troot_blob.be to
     # the top of the content folder; the minimal archive may carry its own copy.
     prepare, _ = _prepared(tmp_path, {"troot_blob.be": b"selected", "modalix/troot_blob.be": b"archive"},
-                           troot="troot_blob.be")
+                           troot="troot_blob.be", explicit=True)
     with patch("sima_cli.utils.tag.resolve_version", return_value="3.0.0_daily_B1"):
         result = image.fetch_release_image("3.0.0_daily_B1", internal=True, prepare=prepare)
     assert result.data == b"selected"
     assert result.path.endswith(os.path.join("content", "troot_blob.be"))
     assert "ignoring the archive's other troot_blob.be: modalix/troot_blob.be" in capsys.readouterr().out
+
+
+def test_public_archive_with_conflicting_blobs_is_refused_even_with_a_netboot_pick(tmp_path):
+    # Codex review on #509: netboot always records some troot_image_path; for an
+    # archive-only release that pick must not hide two different blobs.
+    prepare, _ = _prepared(tmp_path, {"troot_blob.be": b"one", "modalix/troot_blob.be": b"two"},
+                           troot="troot_blob.be", explicit=False)
+    with patch("sima_cli.utils.tag.resolve_version", return_value="3.0.0"):
+        with pytest.raises(SpiFlashError, match="2 different troot_blob.be files") as raised:
+            image.fetch_release_image("3.0.0", internal=False, prepare=prepare)
+    assert "--troot_file" in raised.value.format_message()
 
 
 def test_release_with_conflicting_troot_blobs_and_no_selection_is_refused(tmp_path):

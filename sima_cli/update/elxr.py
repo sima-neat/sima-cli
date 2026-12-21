@@ -706,6 +706,12 @@ def update_elxr(
         else:
             # version_or_url specified by user (non-interactive)
             versions = _get_available_palette_versions()
+            is_conversion_prerequisite = version_or_url == "2.1.3"
+            if is_conversion_prerequisite and version_or_url not in versions:
+                raise click.ClickException(
+                    f"simaai-palette-modalix version {version_or_url} is unavailable "
+                    "from the configured APT repositories. Check the APT sources before retrying."
+                )
             installed_version = _get_installed_palette_version()
             installed_distro_version = _get_installed_elxr_distro_version()
             latest_version = versions[0] if versions else None
@@ -729,9 +735,15 @@ def update_elxr(
                 desc = f"Update to stable version {version_or_url}"
                 break
 
+            current_version = installed_distro_version or installed_version
+            if is_conversion_prerequisite:
+                raise click.ClickException(
+                    f"Updating from {current_version or 'the installed version'} to {version_or_url} is unsupported "
+                    "by the legacy eLxr APT update policy."
+                )
             _show_unsupported_specific_elxr_update(
                 requested_version=version_or_url,
-                current_version=installed_distro_version or installed_version,
+                current_version=current_version,
                 latest_version=latest_version,
             )
             return

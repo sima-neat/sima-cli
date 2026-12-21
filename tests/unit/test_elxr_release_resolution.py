@@ -58,6 +58,27 @@ def test_legacy_cli_uses_apt_without_release_metadata(legacy_ota, args, version)
     download.assert_not_called()
 
 
+@pytest.mark.parametrize('legacy_ota', ['2.1.2'], indirect=True)
+@pytest.mark.parametrize('available_versions,expected_error', [
+    (['2.1.2'], 'simaai-palette-modalix version 2.1.3 is unavailable'),
+    ([], 'simaai-palette-modalix version 2.1.3 is unavailable'),
+    (['2.2.0', '2.1.3', '2.1.2'], 'Updating from 2.1.2 to 2.1.3 is unsupported'),
+])
+def test_legacy_cli_fails_when_required_package_cannot_be_installed(
+    legacy_ota, monkeypatch, available_versions, expected_error,
+):
+    commands, download = legacy_ota
+    monkeypatch.setattr(elxr, '_get_available_palette_versions', lambda: available_versions)
+
+    result = CliRunner().invoke(cli.main, ['update', '-y', '-v', '2.1.3'], obj={})
+
+    assert result.exit_code == 1, result.output
+    assert expected_error in result.output
+    assert 'without a version' not in result.output
+    commands.assert_called_once_with(['sudo', '-n', 'apt', 'update'])
+    download.assert_not_called()
+
+
 @pytest.mark.parametrize('legacy_ota,args', [
     ('2.0.0', []),
     ('2.1.2', ['-y']),

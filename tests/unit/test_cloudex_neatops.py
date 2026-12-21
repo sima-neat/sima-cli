@@ -791,7 +791,7 @@ def test_internal_cloudex_login_selects_vulcan_production(monkeypatch, arguments
     result = CliRunner().invoke(main, arguments, env=environment)
     assert result.exit_code == 0, result.output
     factory.assert_called_once_with("production")
-    login.assert_called_once_with(factory.return_value)
+    login.assert_called_once_with(factory.return_value, device_code=False)
     portal_login.assert_not_called()
 
 
@@ -1003,3 +1003,277 @@ def test_request_displays_location(command_api, monkeypatch, explicit_device):
     assert "Toronto [lab]" in result.stdout
     if not explicit_device:
         assert "Location" in result.stdout
+
+
+DASHBOARD = neatops.DASHBOARDS["staging"]
+STARTED = {"device_code": "private-device", "user_code": "ABCD-EFGH",
+           "verification_uri": DASHBOARD + "/#cli-login",
+           "verification_uri_complete": DASHBOARD + "/?user_code=ABCD-EFGH#cli-login",
+           "expires_in": 600, "interval": 5}
+APPROVED = (200, {"authorization_code": "private-code", "redirect_uri": DASHBOARD + "/"})
+PENDING = (400, {"error": "authorization_pending"})
+
+
+def id_token(**claims):
+    body = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return "e30." + body + ".signature"
+
+
+class DeviceServer:
+    """Answer the NeatOps and Cognito calls of one sign-in, on a clock that only sleep moves."""
+
+    def __init__(self, monkeypatch):
+        self.now, self.sleeps, self.requests = 1000.0, [], []
+        self.started, self.answers = (200, dict(STARTED)), [APPROVED]
+        self.exchanged = (200, tokens(id_token=id_token(email="dev@example.com")))
+        monkeypatch.setattr(neatops.time, "monotonic", lambda: self.now)
+        monkeypatch.setattr(neatops.time, "sleep", self.sleep)
+        monkeypatch.setattr(neatops, "_json_request", self.request)
+
+    def sleep(self, seconds):
+        assert seconds > 0
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+    def request(self, method, url, **kwargs):
+        self.requests.append((url, kwargs))
+        if url.endswith("/oauth2/token"):
+            return self.exchanged
+        if url.endswith("/cli/login"):
+            return self.started
+        assert url == DASHBOARD + "/api/cli/login/token"
+        # The last answer repeats, so an endless wait must end by itself.
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+
+@pytest.fixture
+def device(api, monkeypatch):
+    api.config["auth"]["deviceLogin"] = {"enabled": True, "path": "/cli/login"}
+    monkeypatch.setattr(neatops, "_is_headless", lambda: True)
+    monkeypatch.setattr(neatops, "LoginServer", Mock(side_effect=AssertionError("loopback used")))
+    return DeviceServer(monkeypatch)
+
+
+def test_device_login_waits_for_approval_then_exchanges_its_own_verifier(api, device):
+    device.answers = [PENDING, PENDING, APPROVED]
+    announced = Mock()
+    assert api.login(announced) == "dev@example.com"
+    announced.assert_called_once_with(STARTED["verification_uri_complete"], "ABCD-EFGH", 600)
+    assert device.sleeps == [5, 5, 5]
+    url, started = device.requests[0]
+    assert url == DASHBOARD + "/api/cli/login"
+    body = started["json"]
+    assert set(body) == {"client_id", "code_challenge", "code_challenge_method", "client"}
+    assert body["client_id"] == "sso-client" and body["code_challenge_method"] == "S256"
+    assert set(body["client"]) == {"name", "version", "os"} and all(body["client"].values())
+    assert device.requests[1][1]["json"] == {"client_id": "sso-client", "device_code": "private-device"}
+    url, exchange = device.requests[-1]
+    assert url == "https://login.example.com/oauth2/token"
+    verifier = exchange["data"].pop("code_verifier")
+    assert exchange["data"] == {"client_id": "sso-client", "grant_type": "authorization_code",
+                                "code": "private-code", "redirect_uri": DASHBOARD + "/"}
+    digest = hashlib.sha256(verifier.encode()).digest()
+    assert base64.urlsafe_b64encode(digest).decode().rstrip("=") == body["code_challenge"]
+    assert verifier not in json.dumps([kwargs for _url, kwargs in device.requests[:-1]])
+    assert api.access_token() == "private-access"
+
+
+def test_device_login_slows_down_when_asked(api, device):
+    device.answers = [(400, {"error": "slow_down"}), PENDING, (400, {"error": "slow_down"}), APPROVED]
+    api.login(Mock())
+    assert device.sleeps == [5, 10, 10, 15]
+
+
+@pytest.mark.parametrize("failure", [CloudExError("NeatOps is unavailable"), (429, {}), (500, {}), (503, {})])
+def test_device_login_survives_failures_while_polling(api, device, failure):
+    device.answers = [failure, PENDING, failure, APPROVED]
+    api.login(Mock())
+    assert api.access_token() == "private-access"
+
+
+@pytest.mark.parametrize("answer", [PENDING, CloudExError("NeatOps is unavailable"), (503, {})])
+def test_device_login_stops_waiting_when_the_code_expires(api, device, answer):
+    device.answers = [answer]
+    with pytest.raises(CloudExError, match="expired before it was approved; run .*--environment staging"):
+        api.login(Mock())
+    assert sum(device.sleeps) == 600
+
+
+@pytest.mark.parametrize("answer,message", [
+    ((400, {"error": "access_denied"}), "denied in the browser; run sima-cli -i cloudex login --environment staging"),
+    ((400, {"error": "expired_token"}), "code expired; run sima-cli -i cloudex login --environment staging"),
+    ((400, {"error": "invalid_request", "detail": "private-detail"}), "rejected"),
+    ((400, {}), "rejected"), ((400, {"error": ["access_denied"]}), "rejected"),
+    ((302, {}), "rejected"), ((403, {"error": "authorization_pending"}), "rejected"),
+    ((200, {}), "invalid sign-in response"),
+    ((200, {"authorization_code": 7, "redirect_uri": DASHBOARD + "/"}), "invalid sign-in response"),
+    ((200, {"authorization_code": "private-code"}), "invalid sign-in address"),
+    ((200, {"authorization_code": "private-code", "redirect_uri": "https://evil.example/"}), "invalid sign-in address"),
+])
+def test_failed_device_login_explains_itself_and_keeps_credentials(api, device, answer, message):
+    api._save(tokens(access_token="previous"))
+    before = api.path.read_bytes()
+    device.answers = [PENDING, answer]
+    with pytest.raises(CloudExError, match=message) as failure:
+        api.login(Mock())
+    assert "private" not in str(failure.value) and "evil" not in str(failure.value)
+    assert api.path.read_bytes() == before
+    assert not any(url.endswith("/oauth2/token") for url, _ in device.requests)
+
+
+def test_rejected_exchange_after_device_login_keeps_credentials(api, device):
+    api._save(tokens(access_token="previous"))
+    before = api.path.read_bytes()
+    device.exchanged = (400, {"error": "invalid_grant"})
+    with pytest.raises(CloudExError, match="rejected"):
+        api.login(Mock())
+    assert api.path.read_bytes() == before
+
+
+@pytest.mark.parametrize("field", ["verification_uri", "verification_uri_complete"])
+@pytest.mark.parametrize("url", [
+    "https://evil.example/", "http://ops.stg.neat.sima.ai/", DASHBOARD + ".evil.example/",
+    DASHBOARD + "@evil.example/", DASHBOARD + ":8443/", DASHBOARD + "\\@evil.example/",
+    neatops.DASHBOARDS["production"] + "/", DASHBOARD + "/\x1b[2J", DASHBOARD + "/\n", DASHBOARD + "/a b", None, 7,
+])
+def test_device_login_never_shows_an_address_outside_the_dashboard(api, device, field, url):
+    device.started[1][field] = url
+    announced = Mock()
+    with pytest.raises(CloudExError, match="invalid sign-in address"):
+        api.login(announced)
+    announced.assert_not_called()
+    assert len(device.requests) == 1
+
+
+@pytest.mark.parametrize("change", [
+    {"device_code": None}, {"device_code": ""}, {"user_code": None}, {"user_code": "\x1b[31m-ABCD"},
+    {"user_code": "ABCD-EFGH\n"}, {"interval": None}, {"interval": "5"}, {"interval": 0}, {"interval": True},
+    {"interval": float("nan")}, {"expires_in": None}, {"expires_in": -1}, {"expires_in": "600"},
+    {"expires_in": float("nan")},
+])
+def test_device_login_rejects_malformed_responses(api, device, change):
+    device.started[1].update(change)
+    announced = Mock()
+    with pytest.raises(CloudExError, match="invalid device-code sign-in response"):
+        api.login(announced)
+    announced.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [302, 400, 404, 429, 500])
+def test_device_login_that_cannot_start_never_falls_back(api, device, status):
+    device.started = (status, {"message": "private-detail"})
+    with pytest.raises(CloudExError, match="HTTP {}".format(status)) as failure:
+        api.login(Mock())
+    assert "private" not in str(failure.value)
+    assert not api.path.exists()
+
+
+def test_device_login_bounds_server_supplied_times(api, device):
+    device.started[1].update(interval=10 ** 400, expires_in=float("inf"))
+    device.answers = [PENDING]
+    announced = Mock()
+    with pytest.raises(CloudExError, match="expired"):
+        api.login(announced)
+    assert announced.call_args.args[2] == neatops.MAX_CODE_LIFETIME
+    assert max(device.sleeps) == neatops.MAX_POLL_INTERVAL
+    assert sum(device.sleeps) == neatops.MAX_CODE_LIFETIME
+
+
+def test_device_login_never_polls_without_a_pause(api, device):
+    device.started[1]["interval"] = 0.001
+    api.login(Mock())
+    assert device.sleeps == [neatops.MIN_POLL_INTERVAL]
+
+
+@pytest.mark.parametrize("advertised", [
+    None, True, {}, {"enabled": False, "path": "/cli/login"}, {"enabled": "true", "path": "/cli/login"},
+    {"enabled": True}, {"enabled": True, "path": "@evil.example/login"}, {"enabled": True, "path": "/../login"},
+    {"enabled": True, "path": "//evil.example"}, {"enabled": True, "path": "/cli/login?x=1"},
+])
+def test_server_without_device_login_keeps_the_browser_flow(api, monkeypatch, advertised):
+    if advertised is not None:
+        api.config["auth"]["deviceLogin"] = advertised
+    monkeypatch.setattr(neatops, "_is_headless", lambda: True)
+    browser = Mock(return_value="browser-code")
+    monkeypatch.setattr(api, "_browser_authorization", browser)
+    exchange = Mock(return_value=tokens())
+    monkeypatch.setattr(api, "_exchange", exchange)
+    assert api.login(Mock()) is None
+    assert exchange.call_args.args[0]["code"] == "browser-code"
+    assert exchange.call_args.args[0]["redirect_uri"] == neatops.REDIRECT_URI
+    with pytest.raises(CloudExError, match="does not support device-code sign-in"):
+        api.login(Mock(), device_code=True)
+    browser.assert_called_once()
+
+
+def test_machine_with_a_browser_keeps_the_browser_flow_unless_forced(api, device, monkeypatch):
+    monkeypatch.setattr(neatops, "_is_headless", lambda: False)
+    browser = Mock(return_value="browser-code")
+    monkeypatch.setattr(api, "_browser_authorization", browser)
+    api.login(Mock())
+    browser.assert_called_once()
+    assert [url for url, _ in device.requests] == ["https://login.example.com/oauth2/token"]
+    assert api.login(Mock(), device_code=True) == "dev@example.com"
+    browser.assert_called_once()
+
+
+@pytest.fixture
+def desktop(monkeypatch):
+    """A local machine with a browser: no headless signal is present."""
+    from sima_cli.network import network
+    from sima_cli.utils import env
+    for name in ("HEADLESS_CLIENT", "KUBERNETES_SERVICE_HOST", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(neatops.webbrowser, "get", Mock())
+    process = Mock()
+    process.name.return_value = "bash"
+    process.parents.return_value = []
+    monkeypatch.setattr(network.psutil, "Process", lambda: process)
+    present = set()
+    monkeypatch.setattr(env.os.path, "exists", lambda path: path in present)
+    return process, present
+
+
+def test_desktop_is_not_headless(desktop):
+    assert neatops._is_headless() is False
+
+
+@pytest.mark.parametrize("name,value", [
+    ("HEADLESS_CLIENT", "1"), ("KUBERNETES_SERVICE_HOST", "10.0.0.1"), ("SSH_CONNECTION", "a b"),
+    ("SSH_CLIENT", "a b"), ("SSH_TTY", "/dev/pts/1"),
+])
+def test_headless_environment_variables(desktop, monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    assert neatops._is_headless() is True
+
+
+@pytest.mark.parametrize("path", ["/.dockerenv", "/run/.containerenv"])
+def test_containers_are_headless(desktop, path):
+    desktop[1].add(path)
+    assert neatops._is_headless() is True
+
+
+def test_palette_sdk_is_headless(desktop, monkeypatch):
+    monkeypatch.setattr("sima_cli.utils.env.is_palette_sdk", lambda: True)
+    assert neatops._is_headless() is True
+
+
+def test_machine_without_a_browser_is_headless(desktop, monkeypatch):
+    monkeypatch.setattr(neatops.webbrowser, "get", Mock(side_effect=neatops.webbrowser.Error))
+    assert neatops._is_headless() is True
+
+
+def test_ssh_is_detected_after_sudo_and_an_unreadable_process_tree_is_not_headless(desktop):
+    from sima_cli.network import network
+    desktop[0].name.return_value = "sshd"
+    assert neatops._is_headless() is True
+    desktop[0].name.side_effect = network.psutil.AccessDenied()
+    assert neatops._is_headless() is False
+
+
+@pytest.mark.parametrize("token", [None, "", "not-a-jwt", id_token(), id_token(email=7), id_token(email="a\x1b[2J@b")])
+def test_missing_or_unprintable_email_is_not_shown(token):
+    assert neatops._account_email(tokens(id_token=token)) is None

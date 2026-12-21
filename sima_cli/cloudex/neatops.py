@@ -4,6 +4,8 @@ import base64
 import hashlib
 import json
 import os
+import platform
+import re
 import secrets
 import stat
 import tempfile
@@ -13,13 +15,26 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from .client import CloudExError, DEFAULT_ROOT, LoginRequired, https_origin, json_request
+from sima_cli.__version__ import __version__
+
+from .client import (
+    CloudExError,
+    DEFAULT_ROOT,
+    LoginRequired,
+    _host_diagnostic_context,
+    https_origin,
+    json_request,
+)
 
 DASHBOARDS = {
     "production": "https://ops.neat.sima.ai",
     "staging": "https://ops.stg.neat.sima.ai",
 }
 REDIRECT_URI = "http://127.0.0.1:47182/callback"
+# Bounds in seconds for what the server says about a device-code sign-in, so a
+# bad value can neither hammer the service nor keep the terminal waiting.
+MIN_POLL_INTERVAL, MAX_POLL_INTERVAL = 1, 60
+MAX_CODE_LIFETIME = 900
 
 
 def _origin(value):
@@ -28,6 +43,36 @@ def _origin(value):
 
 def _json_request(method, url, **kwargs):
     return json_request(method, url, "NeatOps", **kwargs)
+
+
+def _is_headless():
+    """Whether a browser on this machine is unlikely to reach the CLI's loopback port."""
+    from sima_cli.auth.auth0 import is_browser_available
+    from sima_cli.network.network import _is_ssh_session
+    from sima_cli.utils.env import is_container
+
+    if not is_browser_available() or is_container():
+        return True
+    try:
+        return _is_ssh_session()
+    except RuntimeError:
+        return False  # Unknown: keep the browser sign-in this machine has always used.
+
+
+def _account_email(tokens):
+    """Read the email to display from the ID token; it authorizes nothing."""
+    from sima_cli.auth.auth0 import decode_jwt_payload, extract_email
+
+    claims = decode_jwt_payload(tokens.get("id_token"))
+    email = extract_email(claims) if isinstance(claims, dict) else None
+    return email if isinstance(email, str) and email and email.isprintable() else None
+
+
+def _positive_seconds(value, maximum):
+    """Return a server-supplied duration capped at maximum, or None if it is not one."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
+        return None
+    return min(value, maximum)
 
 
 class LoginServer(HTTPServer):
@@ -119,10 +164,104 @@ class NeatOps:
             raise CloudExError("NeatOps sign-in expired or was rejected; run sima-cli -i cloudex login again")
         return tokens
 
-    def login(self, announce, timeout=180):
-        auth = self.configuration()["auth"]
+    def _device_login_url(self):
+        """Return the device-code endpoint the dashboard advertises, or None."""
+        config = self.configuration()
+        advertised = config["auth"].get("deviceLogin")
+        if not isinstance(advertised, dict) or advertised.get("enabled") is not True:
+            return None
+        path = advertised.get("path")
+        if not isinstance(path, str) or not re.fullmatch(r"(/[A-Za-z0-9_-]+)+", path):
+            return None
+        return config["apiBase"] + path
+
+    def _dashboard_url(self, value):
+        """Accept a server-supplied URL only on the dashboard's own origin."""
+        if (not isinstance(value, str) or not re.fullmatch(r"[!-\[\]-~]+", value)
+                or not value.startswith(self.dashboard + "/")):
+            raise CloudExError("NeatOps returned an invalid sign-in address")
+        return value
+
+    def login(self, announce, timeout=180, *, device_code=False):
+        """Sign in and return the account's email, or None if the tokens omit it.
+
+        announce receives the URL to open. For a device-code sign-in it also
+        receives the code to compare and its lifetime in seconds. That method is
+        used when device_code demands it, or when the dashboard advertises it
+        and this machine is headless; timeout applies only to the other one.
+        """
+        endpoint = self._device_login_url()
+        if device_code and endpoint is None:
+            raise CloudExError("NeatOps ({}) does not support device-code sign-in yet; run sima-cli -i cloudex "
+                               "login --environment {} without --device-code".format(self.environment, self.environment))
         verifier = secrets.token_urlsafe(48)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+        if endpoint is not None and (device_code or _is_headless()):
+            code, redirect_uri = self._device_authorization(endpoint, challenge, announce)
+        else:
+            code, redirect_uri = self._browser_authorization(challenge, announce, timeout), REDIRECT_URI
+        tokens = self._exchange({"grant_type": "authorization_code", "code": code,
+                                 "code_verifier": verifier, "redirect_uri": redirect_uri})
+        self._save(tokens)
+        return _account_email(tokens)
+
+    def _device_authorization(self, endpoint, challenge, announce):
+        """Have a browser on any computer approve this sign-in, and collect its code.
+
+        NeatOps relays a one-time Cognito authorization code, never tokens, and
+        the code is useless without the PKCE verifier, which stays here.
+        """
+        client_id = self.configuration()["auth"]["clientId"]
+        retry = "run sima-cli -i cloudex login --environment {} --device-code".format(self.environment)
+        status, started = _json_request("POST", endpoint, json={
+            "client_id": client_id, "code_challenge": challenge, "code_challenge_method": "S256",
+            "client": {"name": "sima-cli", "version": __version__,
+                       "os": _host_diagnostic_context().get("host_os") or platform.system()}})
+        if status != 200:
+            raise CloudExError("NeatOps could not start device-code sign-in (HTTP {}); wait a minute, then {}".format(status, retry))
+        device_code, user_code = started.get("device_code"), started.get("user_code")
+        interval = _positive_seconds(started.get("interval"), MAX_POLL_INTERVAL)
+        lifetime = _positive_seconds(started.get("expires_in"), MAX_CODE_LIFETIME)
+        if (not isinstance(device_code, str) or not device_code or interval is None or lifetime is None
+                or not isinstance(user_code, str) or not re.fullmatch(r"[A-Z0-9]{4}-[A-Z0-9]{4}", user_code)):
+            raise CloudExError("NeatOps returned an invalid device-code sign-in response")
+        self._dashboard_url(started.get("verification_uri"))
+        url = self._dashboard_url(started.get("verification_uri_complete"))
+        interval = max(interval, MIN_POLL_INTERVAL)
+        deadline = time.monotonic() + lifetime
+        announce(url, user_code, lifetime)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise CloudExError("The sign-in code expired before it was approved; {} for a new one".format(retry))
+            time.sleep(min(interval, remaining))
+            try:
+                status, answer = _json_request("POST", endpoint + "/token",
+                                               json={"client_id": client_id, "device_code": device_code})
+            except CloudExError:
+                continue  # A dropped connection is often brief; the code is still valid.
+            if status == 200:
+                code = answer.get("authorization_code")
+                if not isinstance(code, str) or not code:
+                    raise CloudExError("NeatOps returned an invalid sign-in response; {} again".format(retry))
+                return code, self._dashboard_url(answer.get("redirect_uri"))
+            if status == 429 or status >= 500:
+                continue
+            error = answer.get("error") if status == 400 else None
+            if error == "authorization_pending":
+                continue
+            if error == "slow_down":
+                interval += 5
+                continue
+            if error == "access_denied":
+                raise CloudExError("The sign-in was denied in the browser; {} to try again".format(retry))
+            if error == "expired_token":
+                raise CloudExError("The sign-in code expired; {} for a new one".format(retry))
+            raise CloudExError("NeatOps rejected the device-code sign-in (HTTP {}); {} again".format(status, retry))
+
+    def _browser_authorization(self, challenge, announce, timeout):
+        """Open a browser on this computer and collect its code on the loopback port."""
+        auth = self.configuration()["auth"]
         state = secrets.token_urlsafe(32)
         parameters = {"response_type": "code", "client_id": auth["clientId"], "redirect_uri": REDIRECT_URI,
                       "scope": "openid email profile", "state": state, "code_challenge_method": "S256",
@@ -151,8 +290,7 @@ class NeatOps:
             raise CloudExError("NeatOps sign-in timed out; run sima-cli -i cloudex login again")
         if result.get("error"):
             raise CloudExError("NeatOps sign-in was cancelled or rejected")
-        self._save(self._exchange({"grant_type": "authorization_code", "code": result["code"],
-                                   "code_verifier": verifier, "redirect_uri": REDIRECT_URI}))
+        return result["code"]
 
     def _read_session(self):
         try:

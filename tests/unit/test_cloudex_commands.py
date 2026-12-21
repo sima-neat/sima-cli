@@ -688,3 +688,79 @@ def test_list_counts_connections_hidden_after_inspection_too(monkeypatch):
     assert "live-board" in result.output
     assert "2 connections ended at their recorded time." in " ".join(result.output.split())
 
+
+@pytest.fixture
+def device_login(monkeypatch, tmp_path):
+    """A NeatOps deployment that signs this headless machine in with a device code."""
+    from sima_cli.cloudex import neatops
+
+    dashboard = neatops.DASHBOARDS["production"]
+    claims = base64.urlsafe_b64encode(b'{"email": "dev@example.com"}').decode().rstrip("=")
+    responses = {
+        dashboard + "/cli-config.json": (200, {"apiBase": dashboard + "/api", "auth": {
+            "enabled": True, "domain": "https://login.example.com", "clientId": "client",
+            "redirectUri": neatops.REDIRECT_URI, "deviceLogin": {"enabled": True, "path": "/cli/login"}}}),
+        dashboard + "/api/cli/login": (200, {
+            "device_code": "private-device", "user_code": "ABCD-EFGH", "expires_in": 600, "interval": 5,
+            "verification_uri": dashboard + "/#cli-login",
+            "verification_uri_complete": dashboard + "/?user_code=ABCD-EFGH#cli-login"}),
+        dashboard + "/api/cli/login/token": (200, {
+            "authorization_code": "private-code", "redirect_uri": dashboard + "/"}),
+        "https://login.example.com/oauth2/token": (200, {
+            "access_token": "private-access", "id_token": "e30." + claims + ".private-signature",
+            "refresh_token": "private-refresh", "expires_in": 3600}),
+        dashboard + "/api/devkits": (200, {"devices": []}),
+    }
+    monkeypatch.setattr(neatops, "DEFAULT_ROOT", tmp_path)
+    monkeypatch.setattr(neatops, "_is_headless", lambda: True)
+    monkeypatch.setattr(neatops, "_json_request", lambda method, url, **kwargs: responses[url])
+    monkeypatch.setattr(neatops.time, "sleep", lambda seconds: None)
+    return responses
+
+
+def test_devices_json_device_login_leaves_only_json_on_stdout(device_login):
+    result = invoke_main(["cloudex", "devices", "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {"devices": []}
+    assert "https://ops.neat.sima.ai/?user_code=ABCD-EFGH#cli-login" in result.stderr
+    assert "shows this code: ABCD-EFGH" in result.stderr
+    assert "expires in 10 minutes" in result.stderr
+    assert "as dev@example.com" in result.stderr
+    assert "private" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("arguments", [["login"], ["login", "--device-code"]])
+def test_login_prints_the_code_on_stderr_and_names_the_account(device_login, tmp_path, arguments):
+    result = invoke_main(["cloudex"] + arguments)
+    assert result.exit_code == 0, result.output
+    assert "ABCD-EFGH" in result.stderr and "ABCD-EFGH" not in result.stdout
+    assert "Signed in to NeatOps (production) as dev@example.com" in result.stdout
+    assert "private" not in result.stdout + result.stderr
+    assert (tmp_path / "neatops-production.json").exists()
+
+
+def test_forced_device_code_needs_server_support(device_login):
+    del device_login["https://ops.neat.sima.ai/cli-config.json"][1]["auth"]["deviceLogin"]
+    result = invoke_main(["cloudex", "login", "--device-code"])
+    assert result.exit_code == 1
+    assert "does not support device-code sign-in yet" in result.stderr
+
+
+def test_device_code_without_internal_is_refused_before_any_sign_in(monkeypatch):
+    portal = Mock()
+    monkeypatch.setattr("sima_cli.auth.devportal.login_external", portal)
+    result = CliRunner().invoke(commands.cloudex_group, ["login", "--device-code"], env={"SIMA_CLI_INTERNAL": "0"})
+    assert result.exit_code == 2
+    assert "requires -i" in result.stderr and "Developer Portal" in result.stderr
+    portal.assert_not_called()
+
+
+def test_interrupted_device_login_exits_cleanly_and_saves_nothing(device_login, monkeypatch, tmp_path):
+    from sima_cli.cloudex import neatops
+
+    monkeypatch.setattr(neatops.time, "sleep", Mock(side_effect=KeyboardInterrupt))
+    result = invoke_main(["cloudex", "devices", "--json"])
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert result.stdout == "" and "Aborted!" in result.stderr
+    assert not (tmp_path / "neatops-production.json").exists()

@@ -1034,6 +1034,7 @@ class DeviceServer:
         assert seconds > 0
         self.sleeps.append(seconds)
         self.now += seconds
+        assert self.now <= 1000 + neatops.MAX_CODE_LIFETIME, "still waiting after the code expired"
 
     def request(self, method, url, **kwargs):
         self.requests.append((url, kwargs))
@@ -1042,7 +1043,7 @@ class DeviceServer:
         if url.endswith("/cli/login"):
             return self.started
         assert url == DASHBOARD + "/api/cli/login/token"
-        # The last answer repeats, so an endless wait must end by itself.
+        # The last answer repeats; sleep fails a wait that outlives the code.
         answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
         if isinstance(answer, BaseException):
             raise answer
@@ -1128,7 +1129,7 @@ def test_rejected_exchange_after_device_login_keeps_credentials(api, device):
     api._save(tokens(access_token="previous"))
     before = api.path.read_bytes()
     device.exchanged = (400, {"error": "invalid_grant"})
-    with pytest.raises(CloudExError, match="rejected"):
+    with pytest.raises(CloudExError, match="rejected; run sima-cli -i cloudex login --environment staging"):
         api.login(Mock())
     assert api.path.read_bytes() == before
 

@@ -161,7 +161,8 @@ class NeatOps:
         if status == 400 and parameters.get("grant_type") == "refresh_token" and tokens.get("error") == "invalid_grant":
             raise LoginRequired("NeatOps sign-in expired; run sima-cli -i cloudex login again")
         if status != 200:
-            raise CloudExError("NeatOps sign-in expired or was rejected; run sima-cli -i cloudex login again")
+            raise CloudExError("NeatOps sign-in expired or was rejected; run sima-cli -i cloudex login --environment {} again"
+                               .format(self.environment))
         return tokens
 
     def _device_login_url(self):

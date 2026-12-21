@@ -83,7 +83,7 @@ def test_boot_state_panel_fits_its_content():
     assert panel.renderable.columns[1].justify == 'right'
 
 
-def test_rollback_inspection_shows_status_and_reflash_guidance():
+def test_rollback_inspection_after_restart_describes_full_recovery():
     state = parse_state(ROLLBACK_STATE)
     state['bootcount'] = '0'
     stream = StringIO()
@@ -93,8 +93,11 @@ def test_rollback_inspection_shows_status_and_reflash_guidance():
     assert 'Boot mode' in output and 'normal boot' in output
     assert 'Rolled back' in output and 'yes' in output
     assert 'Rollback detected' in output
-    assert 'cannot accept an OTA update' in output
-    assert 'Re-flash the board' in output
+    assert 'Slot A was retired' in output
+    assert 'signed full-system update' in output
+    assert 'Restart the board' not in output
+    assert 'upgrade-flag clr' not in output
+    assert 'cannot accept an OTA update' not in output
 
 
 def test_inspect_never_checks_for_self_update_or_installs():
@@ -483,7 +486,7 @@ def test_clean_reset_rejects_unsupported_bundle_before_backup(tmp_path):
 
 def run_install(tmp_path, *, fail=False, dryrun=False, root='/data', ip='192.0.2.1',
                 key_directory=None, auto_confirm=True, source_version=None, reboot=False,
-                source_name='bundle.swu'):
+                source_name='bundle.swu', before_state=STATE, after_state=None):
     bundle = tmp_path / source_name
     bundle.write_bytes(b'signed bundle fixture')
     source = (swu_artifacts.BundleSource(str(bundle), source_version)
@@ -508,8 +511,9 @@ def run_install(tmp_path, *, fail=False, dryrun=False, root='/data', ip='192.0.2
     target.lifecycle = lifecycle
     def inspect(*args, **kwargs):
         lifecycle.append('inspect')
-        return parse_state(STATE.replace('next-boot: A', 'next-boot: B').replace('upgrade_available: no', 'upgrade_available: yes'))
-    with patch.object(swu, 'Target', return_value=target), patch.object(swu, 'preflight', return_value=parse_state(STATE)), \
+        return parse_state(after_state or STATE.replace('next-boot: A', 'next-boot: B')
+                           .replace('upgrade_available: no', 'upgrade_available: yes'))
+    with patch.object(swu, 'Target', return_value=target), patch.object(swu, 'preflight', return_value=parse_state(before_state)), \
             patch.object(swu, 'resolve_bundle', return_value=source) as resolve, patch.object(swu, 'inspect_target', side_effect=inspect), \
             patch.object(swu, '_select_staging_root', return_value=root), \
             patch.object(swu, 'prepare_key', return_value=(key_directory + '/public.pem' if key_directory else '/tmp/test-signing-cert.pem', key_directory)), \
@@ -611,10 +615,11 @@ def signed(tmp_path):
     return bundle
 
 
-def _run_installer(tmp_path, bundle, key, code=0, factory=False, override=False):
+def _run_installer(tmp_path, bundle, key, code=0, factory=False, override=False, recovery_state=None):
     """Run the real installer script with stand-in board tools; swupdate records its arguments and input."""
     for name, body in {
         'pgrep': 'exit 1', 'flock': 'exit 0',
+        'simaai-ab-info': 'cat ' + shlex.quote(str(tmp_path / 'ab-info')),
         'simaai-trootctl': ('printf \'control block : blank/invalid -> factory (boots slot A)\\nrunning slot: A\\nnormal boot\\n\''
                            if factory else 'echo "upgrade_available: no"'),
         'swupdate-progress': f'echo "[ ==== ] 1 of 2 50% (rootfs.ext4.gz)"; touch {tmp_path}/shown; exec sleep 20',
@@ -625,7 +630,7 @@ def _run_installer(tmp_path, bundle, key, code=0, factory=False, override=False)
         path.write_text('#!/bin/sh\n' + body + '\n')
         path.chmod(0o755)
     (tmp_path / 'tmp').mkdir(exist_ok=True)
-    script = swu.install_script(str(bundle), key and str(key), override=override)
+    script = swu.install_script(str(bundle), key and str(key), override=override, recovery_state=recovery_state)
     result = subprocess.run(['sh', '-c', script.replace('/run/lock/sima-cli-swupdate.lock', str(tmp_path / 'lock'))],
                             env={**os.environ, 'PATH': f'{tmp_path}:{os.environ["PATH"]}', 'TMPDIR': str(tmp_path / 'tmp')},
                             capture_output=True, text=True, timeout=10)
@@ -1041,10 +1046,44 @@ def test_current_pending_flag_blocks_preflight():
             swu.preflight(MagicMock(), '/tmp/test-signing-cert.pem')
 
 
-def test_rollback_state_blocks_preflight_with_reflash_guidance():
-    with patch.object(swu, 'inspect_target', return_value=parse_state(ROLLBACK_STATE)):
-        with pytest.raises(click.ClickException, match='Re-flash the board'):
-            swu.preflight(MagicMock(), '/tmp/test-signing-cert.pem')
+@pytest.mark.parametrize('running', ['A', 'B'])
+def test_recovery_preflight_allows_full_update_after_restart(running):
+    raw = ROLLBACK_STATE
+    if running == 'A':
+        raw = re.sub(r'\b[AB]\b', lambda m: 'A' if m[0] == 'B' else 'B', raw)
+    state = parse_state(raw)
+    with patch.object(swu, 'inspect_target', return_value=state):
+        assert swu.preflight(MagicMock(), None) == state
+
+
+@pytest.mark.parametrize('old,new,message', [
+    ('normal boot', 'rollback boot', 'Restart the board once'),
+    ('normal boot', 'unknown', 'Cannot verify the rollback state'),
+    ('slots valid        : B', 'slots valid        : A,B', 'Cannot verify the rollback state'),
+    ('next-boot slot (CB): B', 'next-boot slot (CB): A', 'Cannot verify the rollback state'),
+    ('upgrade_available  : no', 'upgrade_available  : yes', 'upgrade-flag clr'),
+    ('upgrade_available  : no', '', 'Cannot verify the upgrade flag'),
+])
+def test_rollback_inspect_and_preflight_agree_on_blocker(old, new, message):
+    state = parse_state(ROLLBACK_STATE.replace(old, new))
+    stream = StringIO()
+    with patch('sima_cli.update.ab_state.Console', return_value=Console(file=stream, width=80)):
+        render_state(state)
+    assert message in stream.getvalue()
+    target = MagicMock()
+    with patch.object(swu, 'inspect_target', return_value=state):
+        with pytest.raises(click.ClickException, match=message):
+            swu.preflight(target, None)
+    assert not any('upgrade-flag clr' in call.args[0] for call in target.run.call_args_list)
+
+
+def test_first_rollback_boot_requires_restart_before_flag_clear():
+    state = parse_state(ROLLBACK_STATE.replace('normal boot', 'rollback boot')
+                        .replace('upgrade_available  : no', 'upgrade_available  : yes'))
+    with patch.object(swu, 'inspect_target', return_value=state):
+        with pytest.raises(click.ClickException, match='Restart the board once') as error:
+            swu.preflight(MagicMock(), None)
+    assert 'upgrade-flag clr' not in str(error.value)
 
 
 @pytest.mark.parametrize('token', [None, '', '  '])
@@ -1142,7 +1181,7 @@ def test_device_installer_cleans_only_its_download_after_success(tmp_path, signe
     with patch.object(swu, 'STAGING_PATTERN', re.escape(str(staging))):
         script = swu.install_script(str(staging / 'bundle.swu'), None, staging=str(staging))
     script = script.replace('/run/lock/sima-cli-swupdate.lock', str(tmp_path / 'update.lock'))
-    result = subprocess.run(['sh', '-c', script], env={**os.environ, 'PATH': str(tools) + ':/usr/bin:/bin'},
+    result = subprocess.run(['sh', '-c', script], env={**os.environ, 'PATH': f'{tools}:{os.environ["PATH"]}'},
                             capture_output=True, text=True)
     assert result.returncode == exit_code, result.stderr
     assert staging.exists() is (exit_code != 0)
@@ -1231,3 +1270,79 @@ def test_official_release_overlay_identity(metadata, version, expected):
     else:
         assert expected in reason
         assert 'B3.0.' not in reason
+
+
+RECOVERY_PENDING = (CURRENT_CONTROL_STATE.replace('slot (CB) : B', 'slot (CB) : A')
+                    .replace('upgrade_available   : no', 'upgrade_available   : yes'))
+
+
+def test_rollback_recovery_only_installs_full_and_rechecks_snapshot(tmp_path):
+    target = run_install(tmp_path, before_state=ROLLBACK_STATE, after_state=RECOVERY_PENDING)
+    script = next(c.args[0] for c in target.run.call_args_list if 'swupdate -v' in c.args[0])
+    assert script.index('flock -n') < script.index('current=$(simaai-ab-info)') < script.index('swupdate -v')
+    assert '-e update,full' in script
+    assert 'update,os' not in script and 'update,firmware' not in script
+
+
+@pytest.mark.parametrize('field,value', [('slots valid         : A,B', 'slots valid         : B'),
+                                         ('rolled back         : no', 'rolled back         : yes')])
+def test_incomplete_recovery_stops_before_reboot(tmp_path, field, value):
+    with pytest.raises(click.ClickException, match='both slots were restored'):
+        run_install(tmp_path, before_state=ROLLBACK_STATE, after_state=RECOVERY_PENDING.replace(field, value), reboot=True)
+
+
+@pytest.mark.parametrize('changed', [False, True])
+def test_installer_rechecks_rollback_under_lock(tmp_path, signed, monkeypatch, changed):
+    monkeypatch.setattr(swu, 'BOARD_CA', str(tmp_path / 'absent.crt'))
+    (tmp_path / 'ab-info').write_text(RECOVERY_PENDING if changed else ROLLBACK_STATE)
+    result = _run_installer(tmp_path, signed(), tmp_path / 'ca.crt', recovery_state=ROLLBACK_STATE)
+    if changed:
+        assert result.returncode != 0 and 'A/B state changed' in result.stdout
+        assert not (tmp_path / 'args').exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert '-e update,full' in (tmp_path / 'args').read_text()
+
+
+def _noisy_target(tmp_path, monkeypatch, body):
+    """A local Target whose sudo and inspector both warn on stderr."""
+    from sima_cli.update.swu_target import Target
+    tools = tmp_path / 'noisy'
+    tools.mkdir()
+    for name, script in {
+        'sudo': 'echo "sudo: unable to resolve host modalix" >&2; shift 3; cat >/dev/null; exec "$@"',
+        'simaai-ab-info': 'echo "inspector warning" >&2; ' + body,
+    }.items():
+        (tools / name).write_text('#!/bin/sh\n' + script + '\n')
+        (tools / name).chmod(0o755)
+    monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
+    return Target()
+
+
+def test_recovery_recheck_ignores_stderr_warnings(tmp_path, signed, monkeypatch):
+    from sima_cli.update.ab_state import inspect_target
+    monkeypatch.setattr(swu, 'BOARD_CA', str(tmp_path / 'absent.crt'))
+    (tmp_path / 'ab-info').write_text(ROLLBACK_STATE)
+    target = _noisy_target(tmp_path, monkeypatch, 'cat ' + shlex.quote(str(tmp_path / 'ab-info')))
+    state = inspect_target(target, display=False)
+    assert state['raw'] == ROLLBACK_STATE.rstrip('\n')
+    result = _run_installer(tmp_path, signed(), tmp_path / 'ca.crt', recovery_state=state['raw'])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert '-e update,full' in (tmp_path / 'args').read_text()
+
+
+def test_failed_state_inspection_keeps_its_diagnostics(tmp_path, monkeypatch):
+    from sima_cli.update.ab_state import inspect_target
+    target = _noisy_target(tmp_path, monkeypatch, 'exit 3')
+    with pytest.raises(click.ClickException, match=r'(?s)exit 3.*inspector warning'):
+        inspect_target(target, display=False)
+
+
+def test_rollback_rejects_partial_request_before_install():
+    with patch('sima_cli.update.local.get_local_board_info',
+               return_value=('modalix', '3.0.1.9_pib_B0', '', False, 'elxr')), \
+            patch.object(swu, 'inspect_target', return_value=parse_state(ROLLBACK_STATE)), \
+            patch.object(swu, 'update_system') as install:
+        with pytest.raises(click.ClickException, match='full-system updates only'):
+            swu.handle_update('recovery.swu', local_elxr=True, troot_only=True, auto_confirm=True)
+    install.assert_not_called()

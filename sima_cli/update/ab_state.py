@@ -7,6 +7,13 @@ from rich.text import Text
 from sima_cli.update.rootfs import ROOT_IDENTITY_SCRIPT, FALLBACK_IDENTITY_SCRIPT
 
 
+# Target.run merges stderr into the output, including warnings from sudo itself. Print the
+# state after a marker so the raw snapshot matches $(simaai-ab-info) in the locked rechecks.
+STATE_MARKER = '--- sima-cli A/B state ---'
+STATE_SCRIPT = ('state=$(simaai-ab-info) || exit\n'
+                "printf '%s\\n' '" + STATE_MARKER + "' \"$state\"")
+
+
 def parse_state(output):
     fields = {}
     for line in output.splitlines():
@@ -51,7 +58,7 @@ def parse_state(output):
 
 
 def inspect_target(target, display=True):
-    output = target.run('simaai-ab-info')
+    output = target.run(STATE_SCRIPT).split(STATE_MARKER + '\n', 1)[-1]
     # These queries do not change the slot, upgrade flag, or boot counter.
     extra = target.run('simaai-trootctl bootcount', check=False)
     state = parse_state(output)
@@ -73,6 +80,28 @@ def inspect_target(target, display=True):
     if display:
         render_state(state)
     return state
+
+
+def rollback_blocker(state):
+    """Return the next required action before a signed full recovery."""
+    mode = state.get('boot mode', '').lower()
+    if mode == 'rollback boot':
+        return 'Restart the board once before updating, then run sima-cli update --inspect.'
+    running = state.get('running slot')
+    other = 'B' if running == 'A' else 'A'
+    if (mode != 'normal boot' or state.get('rolled_back') != 'yes'
+            or running not in ('A', 'B') or state.get('active slot') != running
+            or state.get('next-boot') != running or state.get('fallback slot') != other
+            or state.get('validity ' + running) != 'valid'
+            or state.get('validity ' + other) != 'invalid'):
+        return 'Cannot verify the rollback state. Check simaai-ab-info before updating.'
+    flag = state.get('upgrade_available', '').lower()
+    if flag == 'yes':
+        return ('The failed activation is still pending. Run sudo simaai-trootctl '
+                'upgrade-flag clr on the board, then run sima-cli update --inspect.')
+    if flag != 'no':
+        return 'Cannot verify the upgrade flag. Check simaai-trootctl get-active-slot before updating.'
+    return None
 
 
 def render_state(state):
@@ -104,8 +133,14 @@ def render_state(state):
         grid.add_row(label, value)
     console.print(Panel(grid, title='Boot state', width=72))
     if state.get('rollback') == 'rollback':
-        console.print(Panel(
-            'This board has rolled back and cannot accept an OTA update.\n\n'
-            'Re-flash the board to re-enable A/B updates.',
-            title='Rollback detected', border_style='red', width=72,
-        ))
+        blocker = rollback_blocker(state)
+        retired = state.get('fallback slot')
+        message = 'The board rolled back.'
+        if retired in ('A', 'B') and state.get('validity ' + retired) == 'invalid':
+            message += f' Slot {retired} was retired.'
+        if blocker:
+            message += '\n' + blocker
+        message += ('\nA signed full-system update restores the retired slot. '
+                    'Partial updates and slot swaps cannot restore it. '
+                    'Consider reflashing only if full recovery fails.')
+        console.print(Panel(Text(message), title='Rollback detected', border_style='yellow', width=72))

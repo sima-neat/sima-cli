@@ -13,7 +13,7 @@ import requests
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn
 
 from sima_cli.download import download_file_from_url
-from sima_cli.update.ab_state import inspect_target
+from sima_cli.update.ab_state import inspect_target, rollback_blocker
 from sima_cli.update.overlay import inspect_overlay, package_identity_label
 from sima_cli.update.swu_artifacts import (
     release_tuple, resolve_bundle, bundle_size, is_mirror_source, fallback_for_bundle,
@@ -64,11 +64,17 @@ verify smimesign 2>"$t/err" || verify codesign 2>/dev/null || {
 '''
 
 
-def install_script(bundle, key, clean_overlay=False, staging=None, override=False):
+def install_script(bundle, key, clean_overlay=False, staging=None, override=False, recovery_state=None):
     """override: key is an explicit --signing-cert and replaces the board's own CA."""
     if staging is not None:
         if not re.fullmatch(STAGING_PATTERN, staging) or bundle != staging + '/bundle.swu':
             raise ValueError('Cleanup requires the current update staging directory')
+    recheck = ''
+    if recovery_state is not None:
+        # The bundle download can take minutes. Recheck the rollback snapshot under the install lock.
+        recheck = ('current=$(simaai-ab-info)\n'
+                   'test "$current" = ' + shlex.quote(recovery_state.rstrip('\n')) +
+                   " || { echo 'A/B state changed. Run update --inspect before retrying.'; exit 1; }\n")
     cleanup = ''
     if staging is not None:
         cleanup = (
@@ -91,7 +97,7 @@ flock -n 9 || { echo 'Another sima-cli update is running'; exit 1; }
 if pgrep -x swupdate >/dev/null; then
     echo 'SWUpdate is already running; inspect it before starting another install'; exit 1
 fi
-state=$(simaai-trootctl get-active-slot)
+''' + recheck + r'''state=$(simaai-trootctl get-active-slot)
 if ! printf '%s\n' "$state" | grep -Eq 'upgrade_available[[:space:]]*:[[:space:]]*no([,[:space:]]|$)'; then
     # A factory control block is the supported initial state before the first A/B update.
     if printf '%s\n' "$state" | grep -Eq 'upgrade_available[[:space:]]*:' ||
@@ -374,10 +380,10 @@ test "$(date +%Y)" -ge 2024 || { echo 'Set the system clock before signed update
     if state.get('running slot') not in ('A', 'B') or state.get('active slot') != state.get('running slot'):
         raise click.ClickException('Cannot establish a consistent running A/B slot. Inspect the system before updating.')
     if state.get('rollback') == 'rollback':
-        raise click.ClickException(
-            'This board has rolled back and cannot accept an OTA update. '
-            'Re-flash the board to re-enable A/B updates.'
-        )
+        # This path always selects update,full. Partial updates cannot revive a retired slot.
+        blocker = rollback_blocker(state)
+        if blocker:
+            raise click.ClickException(blocker)
     factory_boot = (state.get('factory') and state.get('running slot') == 'A'
                     and state.get('rollback') == 'normal'
                     and state.get('upgrade_available') == 'unknown')
@@ -560,6 +566,7 @@ def update_system(requested, board, ip=None, passwd='edgeai', internal=False,
         target.sync_clock(dryrun=dryrun)
         key, key_directory = prepare_key(target, dryrun=dryrun, signing_cert=signing_cert, internal=internal)
         before = preflight(target, key)
+        recovering = before.get('rollback') == 'rollback'
         overlay_report = inspect_overlay(target, state=before, details=verbose)
         phase = "resolving the update bundle"
         source = resolve_bundle(requested, board, internal, allow_external_fallback=allow_external_fallback,
@@ -663,13 +670,17 @@ def update_system(requested, board, ip=None, passwd='edgeai', internal=False,
             installing = True
             with InstallProgress() as progress:
                 target.run(install_script(remote, key, clean_overlay=reset_overlay,
-                                          staging=staging, override=signing_cert is not None),
+                                          staging=staging, override=signing_cert is not None,
+                                          recovery_state=before['raw'] if recovering else None),
                            stream=progress)
             complete = True
         after = inspect_target(target)
         expected_slot = 'B' if before['running slot'] == 'A' else 'A'
         if after.get('next-boot', '').upper() != expected_slot or after.get('upgrade_available', '').lower() != 'yes':
             raise click.ClickException('SWUpdate exited successfully, but pending activation could not be verified. Run update --inspect before rebooting.')
+        if recovering and (after.get('rollback') != 'normal' or after.get('validity A') != 'valid'
+                           or after.get('validity B') != 'valid'):
+            raise click.ClickException('Cannot verify that both slots were restored. Run update --inspect before rebooting.')
         click.echo('Full system installed. Reboot required; the new slot is not yet health-confirmed.')
         if reboot:
             expected = getattr(source, 'version', None)

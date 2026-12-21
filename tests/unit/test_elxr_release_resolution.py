@@ -13,8 +13,10 @@ from sima_cli.utils import tag
 
 
 @pytest.fixture
-def legacy_ota(monkeypatch):
-    board_info = lambda: ('modalix', '2.1.3', 'modalix', False, 'elxr')
+def legacy_ota(monkeypatch, request):
+    running = getattr(request, 'param', '2.1.3')
+    board_info = lambda: ('modalix', running, 'modalix', False, 'elxr')
+    installed_release = '2.1.2' if running == '2.1.2' else '2.1.3'
     for module in (cli, updater):
         monkeypatch.setattr(module, 'get_environment_type', lambda: ('board', 'elxr'))
         monkeypatch.setattr(module, 'is_devkit_running_elxr', lambda: True)
@@ -25,7 +27,8 @@ def legacy_ota(monkeypatch):
         'is_devkit_running_elxr': True, '_ensure_elxr_repo_channel': True,
         '_resolve_simaai_ota': 'simaai-ota',
         '_get_available_palette_versions': ['2.1.3.1', '2.1.3'],
-        '_get_installed_palette_version': '2.1.3', '_get_installed_elxr_distro_version': '2.1.3',
+        '_get_installed_palette_version': installed_release,
+        '_get_installed_elxr_distro_version': installed_release,
     }.items():
         monkeypatch.setattr(elxr, name, Mock(return_value=value))
     monkeypatch.setattr(elxr, 'print_current_versions', Mock())
@@ -38,11 +41,15 @@ def legacy_ota(monkeypatch):
     return commands, download
 
 
-@pytest.mark.parametrize('args,version', [(['update', '-y'], None),
-    (['update', '-y', '-v', '2.1.3.1'], '2.1.3.1')])
-def test_213_cli_uses_apt_without_release_metadata(legacy_ota, args, version):
+@pytest.mark.parametrize('legacy_ota,args,version', [
+    ('2.1.2', ['--version=2.1.3'], '2.1.3'),
+    ('2.1.3', ['-v', '2.1.3'], '2.1.3'),
+    ('2.1.3.1', ['-v', '2.1.3'], '2.1.3'),
+    ('2.1.3.2', [], None),
+], indirect=['legacy_ota'])
+def test_legacy_cli_uses_apt_without_release_metadata(legacy_ota, args, version):
     commands, download = legacy_ota
-    result = CliRunner().invoke(cli.main, args, obj={})
+    result = CliRunner().invoke(cli.main, ['update', '-y', *args], obj={})
     assert result.exit_code == 0, result.output
     expected = ['sudo', '-n', 'simaai-ota', '-f', '-o']
     if version:
@@ -51,12 +58,58 @@ def test_213_cli_uses_apt_without_release_metadata(legacy_ota, args, version):
     download.assert_not_called()
 
 
+@pytest.mark.parametrize('legacy_ota', ['2.1.2'], indirect=True)
+@pytest.mark.parametrize('available_versions,expected_error', [
+    (['2.1.2'], 'simaai-palette-modalix version 2.1.3 is unavailable'),
+    ([], 'simaai-palette-modalix version 2.1.3 is unavailable'),
+    (['2.2.0', '2.1.3', '2.1.2'], 'Updating from 2.1.2 to 2.1.3 is unsupported'),
+])
+def test_legacy_cli_fails_when_required_package_cannot_be_installed(
+    legacy_ota, monkeypatch, available_versions, expected_error,
+):
+    commands, download = legacy_ota
+    monkeypatch.setattr(elxr, '_get_available_palette_versions', lambda: available_versions)
+
+    result = CliRunner().invoke(cli.main, ['update', '-y', '-v', '2.1.3'], obj={})
+
+    assert result.exit_code == 1, result.output
+    assert expected_error in result.output
+    assert 'without a version' not in result.output
+    commands.assert_called_once_with(['sudo', '-n', 'apt', 'update'])
+    download.assert_not_called()
+
+
+@pytest.mark.parametrize('legacy_ota,args', [
+    ('2.0.0', []),
+    ('2.1.2', ['-y']),
+    ('2.1.3', ['-f', '-y']),
+    ('2.1.3', ['-v', '3.0.0']),
+    ('2.1.3', ['-v', '2.1.3.1']),
+    ('2.1.3.1', []),
+    ('"2.1.3.1_pib_B7"', ['--dryrun']),
+    ('2.1.3.1', ['2.1.3']),
+    ('2.1.3.1', ['2.1.3', '--version=']),
+    ('2.1.3.1', ['-v', '2.1.2']),
+    ('2.1.3.1', ['-v', '3.0.0']),
+], indirect=['legacy_ota'])
+def test_legacy_cli_requires_213_pin_before_apt(legacy_ota, args):
+    commands, download = legacy_ota
+    result = CliRunner().invoke(cli.main, ['update', *args], obj={})
+    assert result.exit_code == 1, result.output
+    assert 'The firmware update mechanism changed from eLxr 2.1.3 to 3.0.0.' in result.output
+    assert swu.ELXR_3_CONVERSION_DOC_URL in result.output
+    if '3.0.0' not in args:
+        assert 'sima-cli update -v 2.1.3' in result.output
+    commands.assert_not_called()
+    download.assert_not_called()
+
+
 @pytest.mark.parametrize('selector', ['ga', 'beta', 'alpha', 'qa'])
 def test_213_cli_rejects_channels_without_release_metadata(legacy_ota, selector):
     commands, download = legacy_ota
     result = CliRunner().invoke(cli.main, ['update', selector, '-y'], obj={})
     assert result.exit_code == 1, result.output
-    assert 'Release-channel selectors are not supported' in result.output
+    assert 'sima-cli update -v 2.1.3' in result.output
     commands.assert_not_called()
     download.assert_not_called()
 

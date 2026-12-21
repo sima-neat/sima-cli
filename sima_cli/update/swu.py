@@ -24,6 +24,10 @@ from sima_cli.update.rootfs import ROOT_DEVICE_SCRIPT
 from sima_cli.update.swu_certificate import load_certificate, certificate_source
 
 ELXR_3_CONVERSION_DOC_URL = "https://developer.sima.ai/hardware/reference/tech-notes/convert-2-1-3-to-3-0-0"
+ELXR_3_CONVERSION_GUIDANCE = (
+    'The firmware update mechanism changed from eLxr 2.1.3 to 3.0.0. '
+    f'Follow the conversion guide: {ELXR_3_CONVERSION_DOC_URL}'
+)
 
 
 BOARD_CA = '/etc/swupdate/swupdate.crt'
@@ -733,8 +737,9 @@ def update_system(requested, board, ip=None, passwd='edgeai', internal=False,
 def handle_update(requested, ip=None, passwd='edgeai', internal=False, auto_confirm=False,
                   dryrun=False, reboot=False, inspect=False,
                   force=False, troot_only=False, flavor='auto', local_elxr=False,
-                  signing_cert=None, verbose=False, swap=False, reset_overlay=False):
-    """Return False for legacy platforms; handle all eLxr 3.0+ operations here."""
+                  signing_cert=None, verbose=False, swap=False, reset_overlay=False,
+                  *, explicit_version=False):
+    """Validate legacy requests and handle eLxr 3.0+ operations."""
     if not (ip or local_elxr or inspect or swap or reset_overlay):
         if signing_cert is not None:
             raise click.ClickException('--signing-cert requires a local eLxr 3.0+ DevKit or --ip.')
@@ -750,21 +755,21 @@ def handle_update(requested, ip=None, passwd='edgeai', internal=False, auto_conf
     running = release_tuple(version, image_revision=True)
     requested_release = release_tuple(requested)
     if reset_overlay:
-        if fwtype != 'elxr' or not running or running < (3, 0, 0) or board != 'modalix':
+        if fwtype != 'elxr' or not running or running < (3, 0, 0, 0) or board != 'modalix':
             raise click.ClickException('Overlay reset requires a reachable Modalix eLxr 3.0+ board.')
         from sima_cli.update.reset_overlay import reset_system_overlay
         reset_system_overlay(ip=ip, passwd=passwd, auto_confirm=auto_confirm,
                              dryrun=dryrun, reboot=reboot, verbose=verbose)
         return True
     if swap:
-        if fwtype != 'elxr' or not running or running < (3, 0, 0) or board != 'modalix':
+        if fwtype != 'elxr' or not running or running < (3, 0, 0, 0) or board != 'modalix':
             raise click.ClickException('Slot swapping requires a reachable Modalix eLxr 3.0+ board.')
         from sima_cli.update.swap import swap_slots
         swap_slots(ip=ip, passwd=passwd, auto_confirm=auto_confirm,
                    dryrun=dryrun, reboot=reboot, verbose=verbose)
         return True
     if inspect:
-        if fwtype != 'elxr' or not running or running < (3, 0, 0):
+        if fwtype != 'elxr' or not running or running < (3, 0, 0, 0):
             raise click.ClickException('A/B inspection requires a reachable eLxr 3.0+ board.')
         target = Target(ip, passwd)
         try:
@@ -775,17 +780,24 @@ def handle_update(requested, ip=None, passwd='edgeai', internal=False, auto_conf
         return True
     if fwtype == 'elxr' and not running:
         raise click.ClickException('Cannot determine the target eLxr firmware version.')
-    if fwtype != 'elxr' or running < (3, 0, 0):
+    if fwtype != 'elxr' or running < (3, 0, 0, 0):
         explicit_swu = bool(requested and unquote(urlparse(requested).path).lower().endswith('.swu'))
         if fwtype == 'elxr' and (explicit_swu or reboot or signing_cert is not None or
                                  (requested_release and requested_release >= (3, 0, 0))):
             raise click.ClickException(
                 f'This DevKit is running eLxr {version.strip()}; this firmware version does not support '
                 'the SWUpdate command. SWUpdate requires eLxr 3.0+ with the A/B layout. '
-                f'To convert it to eLxr 3.0, follow {ELXR_3_CONVERSION_DOC_URL}'
+                f'{ELXR_3_CONVERSION_GUIDANCE}'
             )
         if reboot or signing_cert is not None:
             raise click.ClickException('--reboot and --signing-cert require the eLxr 3.0+ SWUpdate flow.')
+        if (fwtype == 'elxr' and board == 'modalix' and running <= (2, 1, 3, 1)
+                and not (explicit_version and requested == '2.1.3')):
+            raise click.ClickException(
+                f'This board is running eLxr {version.strip()}. '
+                'To update it to eLxr 2.1.3, run `sima-cli update -v 2.1.3` on the board. '
+                f'{ELXR_3_CONVERSION_GUIDANCE}'
+            )
         return False
     if troot_only or flavor == 'full':
         raise click.ClickException('eLxr 3.0+ supports signed full-system updates only; --troot_only and legacy --flavor full are not supported.')

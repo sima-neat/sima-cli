@@ -82,6 +82,19 @@ temporarily mounts the peer root read-only with journal replay disabled and then
 restores its prior LVM activation state. Missing or unverifiable metadata remains
 unknown.
 
+### Restore a retired slot after rollback
+
+Run `sima-cli update --inspect`. If the boot mode is `rollback boot`, restart
+once and inspect again. A normal boot can still show `Rolled back: yes`.
+Only if inspection identifies a failed activation as pending, run
+`sudo simaai-trootctl upgrade-flag clr` on the board and inspect again.
+
+Install a known-good signed full bundle with `sima-cli update image.swu`,
+replacing `image.swu` with the bundle path. A swap or partial update cannot
+restore the retired slot. After a successful install, leave the new activation
+pending and reboot. Verify that both slots are valid, the restored slot is
+running, and both the pending and rollback flags are clear.
+
 ## Persistent-overlay customization handling
 
 Inspection and regular 3.0 updates show a read-only overlay overview. The report

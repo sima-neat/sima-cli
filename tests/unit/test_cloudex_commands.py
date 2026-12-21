@@ -739,6 +739,18 @@ def test_login_prints_the_code_on_stderr_and_names_the_account(device_login, tmp
     assert (tmp_path / "neatops-production.json").exists()
 
 
+@pytest.mark.parametrize("environment,email,hint", [
+    ("production", "dev@example.com", "Not you? Run sima-cli -i cloudex logout.\n"),
+    ("staging", "dev@example.com", "Not you? Run sima-cli -i cloudex logout --environment staging.\n"),
+    ("production", None, None),
+])
+def test_login_says_how_to_leave_an_account_it_names(capsys, environment, email, hint):
+    commands._neatops_login(Mock(environment=environment, login=Mock(return_value=email)))
+    output = capsys.readouterr().out
+    assert "Signed in to NeatOps ({})".format(environment) in output
+    assert output.endswith(hint) if hint else "Not you?" not in output
+
+
 def test_forced_device_code_needs_server_support(device_login):
     del device_login["https://ops.neat.sima.ai/cli-config.json"][1]["auth"]["deviceLogin"]
     result = invoke_main(["cloudex", "login", "--device-code"])

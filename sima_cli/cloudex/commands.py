@@ -1504,6 +1504,10 @@ def _neatops_login(api, device_code=False):
     email = api.login(_announce_neatops_login, device_code=device_code)
     console.print("[green]Signed in to NeatOps ({}){}[/green]".format(
         api.environment, " as " + escape(email) if email else ""))
+    if email:
+        # A device code can be approved from another account than the one meant.
+        console.print("Not you? Run sima-cli -i cloudex logout{}.".format(_environment_suffix(api.environment)),
+                      markup=False, soft_wrap=True)
 
 
 def _neatops_api(environment):

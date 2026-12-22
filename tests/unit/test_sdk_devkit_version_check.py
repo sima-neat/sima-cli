@@ -100,3 +100,19 @@ def test_interactive_setup_reports_version_check_failure_not_credentials():
                 "sdk", dict(DEVKIT_ENV, noninteractive=False, bootstrap_interactive=True)
             )
     assert "password" not in str(error.value)
+
+
+def test_interactive_retry_fails_on_version_check_failure():
+    first = Mock(
+        returncode=1,
+        stdout="Permission denied, please try again.\n__SIMA_DEVKIT_BOOTSTRAP_STATUS=source_failed\n",
+        stderr="",
+    )
+    retry = Mock(returncode=42, stdout=None, stderr=None)
+    with patch("sima_cli.sdk.utils._configure_container_registry_environment"), \
+         patch("sima_cli.sdk.utils.subprocess.run", side_effect=[first, retry]) as run, \
+         patch("sima_cli.sdk.utils.sys.stdin.isatty", return_value=True), \
+         patch("sima_cli.sdk.utils.sys.stdout.isatty", return_value=True):
+        with pytest.raises(RuntimeError, match="version check failed"):
+            bootstrap_devkit_container("sdk", dict(DEVKIT_ENV, noninteractive=False))
+    assert run.call_count == 2

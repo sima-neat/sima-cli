@@ -3279,6 +3279,8 @@ exit "$BOOTSTRAP_RC"
                 f"✅ DevKit bootstrap completed in container '{container_name}' after interactive authentication."
             )
             return
+        if interactive_proc.returncode == 42:
+            raise RuntimeError(_devkit_version_check_failed_message(container_name))
         print(
             f"⚠️ DevKit bootstrap interactive retry failed in container '{container_name}' "
             f"(exit={interactive_proc.returncode})."

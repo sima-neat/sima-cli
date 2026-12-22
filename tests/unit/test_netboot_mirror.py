@@ -189,3 +189,28 @@ def test_cli_passes_explicit_fallback_policy(force_args, expected):
                                           'modalix', '--fwtype', 'elxr', '-n'] + force_args)
     assert result.exit_code == 0, result.output
     assert setup.call_args.kwargs['allow_daily_fallback'] is expected
+
+
+def test_index_without_palette_is_complete_for_spi_flash():
+    # update --spi-flash needs only the minimal archive and the tRoot blob.
+    without_palette = [p for p in FILES if '/palette/' not in p]
+    with patch.object(artifacts.requests, 'Session') as session:
+        session.return_value.__enter__.return_value.get.return_value.json.return_value = {
+            'schema_version': 1, 'platform': 'modalix', 'builds': [manifest(paths=without_palette)]}
+        assert artifacts.mirror_bundles('modalix', VERSION, netboot=True) == []
+        builds = artifacts.mirror_bundles('modalix', VERSION, netboot=True, include_emmc=False)
+    assert [source.split(VERSION + '/', 1)[1] for source in builds[0]['artifacts']] == without_palette
+
+
+def test_selection_without_emmc_does_not_look_up_the_palette_image():
+    with patch.object(net, '_list_available_firmware_versions_internal', return_value=[{'version': VERSION}]), \
+            patch.object(net, '_matching_builds', side_effect=lambda builds, _requested: builds), \
+            patch.object(net, '_choose', return_value={'version': VERSION}), \
+            patch.object(net, 'resolve_elxr_palette_image',
+                         side_effect=RuntimeError('Expected one palette disk image; found 0')) as palette:
+        selection = net.resolve_netboot_image_selection(VERSION, 'modalix', include_emmc=False)
+        with pytest.raises(RuntimeError, match='palette'):
+            net.resolve_netboot_image_selection(VERSION, 'modalix')
+    assert [str(url).rsplit('/artifacts/', 1)[1] for url in selection.urls] == [
+        'minimal/modalix-tftp-boot-minimal.tar.gz', 'minimal/troot_blob.be']
+    assert palette.call_count == 1   # only the eMMC (bootimg --netboot) path looked it up

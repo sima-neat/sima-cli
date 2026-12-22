@@ -59,15 +59,17 @@ def _choose(builds, mirror=False):
     return next(b for b in builds if b['version'] == selected)
 
 
-def _mirror_build(requested, board, reason, exact=False):
+def _mirror_build(requested, board, reason, exact=False, include_emmc=True):
     click.echo(f'{reason} Using the public daily platform mirror for netboot.')
-    builds = mirror_bundles(board, requested, netboot=True)
+    builds = mirror_bundles(board, requested, netboot=True,
+                            **({} if include_emmc else {'include_emmc': False}))
     if exact:
         builds = [b for b in builds if b['version'] == requested]
     if not builds:
         raise click.ClickException(
             f"The daily mirror has no complete netboot files for '{requested}'. "
-            'Required: minimal TFTP archive, palette eMMC image, and tRoot blob. TFTP was not started.'
+            + ('Required: minimal TFTP archive, palette eMMC image, and tRoot blob. TFTP was not started.'
+               if include_emmc else 'Required: minimal TFTP archive and tRoot blob.')
         )
     return _choose(builds, mirror=True)
 
@@ -108,8 +110,13 @@ def _download_set(urls, board, flavor, mirror, destination_dir=None):
 
 
 def resolve_netboot_image_selection(requested, board, flavor='headless',
-                                    allow_daily_fallback=False):
-    """Resolve a selector to one concrete, complete netboot build."""
+                                    allow_daily_fallback=False, include_emmc=True):
+    """Resolve a selector to one concrete, complete netboot build.
+
+    include_emmc=False (tRoot SPI flash) neither looks up nor requires the
+    palette eMMC image: a build with a missing or duplicated palette upload
+    still has the minimal archive and tRoot blob that path needs.
+    """
     selected = None
     try:
         builds = _list_available_firmware_versions_internal(
@@ -118,9 +125,9 @@ def resolve_netboot_image_selection(requested, board, flavor='headless',
         if release_tuple(selected) < (3, 0, 0):
             return NetbootImageSelection(selected, legacy=True)
         base = f'{ARTIFACTORY_BASE_URL}/soc-images/{elxr_firmware_path(board, selected)}/{selected}/artifacts/'
-        urls = (base + f'minimal/{board}-tftp-boot-minimal.tar.gz',
-                resolve_elxr_palette_image(base + 'palette/', board),
-                base + 'minimal/troot_blob.be')
+        urls = (base + f'minimal/{board}-tftp-boot-minimal.tar.gz',) + (
+            (resolve_elxr_palette_image(base + 'palette/', board),) if include_emmc else ()
+        ) + (base + 'minimal/troot_blob.be',)
         return NetbootImageSelection(selected, urls=urls)
     except Exception as exc:
         reason = artifactory_failure_reason(exc, post_selection=selected is not None)
@@ -137,28 +144,45 @@ def resolve_netboot_image_selection(requested, board, flavor='headless',
                 'TFTP was not started.'
             ) from exc
         build = _mirror_build(
-            selected or requested, board, reason, exact=selected is not None
+            selected or requested, board, reason, exact=selected is not None,
+            **({} if include_emmc else {'include_emmc': False})
         )
         return NetbootImageSelection(
             build['version'], urls=tuple(build['artifacts']), mirror=True
         )
 
 
+def _without_emmc(urls):
+    """Drop the eMMC palette image from a netboot set, keeping its order."""
+    return [url for url in urls
+            if not os.path.basename(str(url).split('?', 1)[0]).lower().endswith('.img.gz')]
+
+
 def download_selected_netboot_image(selection, board, flavor='headless',
-                                    allow_daily_fallback=False, destination_dir=None):
-    """Download a previously resolved selection without changing its build identity."""
+                                    allow_daily_fallback=False, destination_dir=None,
+                                    include_emmc=True):
+    """Download a previously resolved selection without changing its build identity.
+
+    include_emmc=False skips the eMMC palette image; the minimal TFTP archive
+    and tRoot blob are still downloaded and verified.
+    """
     from sima_cli.update.updater import _download_image
 
     if selection.legacy:
         kwargs = ({'destination_dir': destination_dir}
                   if destination_dir is not None else {})
+        if not include_emmc:
+            kwargs['include_emmc'] = False
         return _download_image(
             selection.version, board, True, 'netboot', flavor, 'elxr', **kwargs
         )
 
+    def selected(urls):
+        return urls if include_emmc else _without_emmc(urls)
+
     try:
         return _download_set(
-            selection.urls, board, flavor, mirror=selection.mirror,
+            selected(selection.urls), board, flavor, mirror=selection.mirror,
             destination_dir=destination_dir,
         )
     except Exception as exc:
@@ -173,17 +197,19 @@ def download_selected_netboot_image(selection, board, flavor='headless',
                 'Retry with -f/--force to allow daily mirror downloads, or restore Artifactory access. '
                 'TFTP was not started.'
             ) from exc
-        build = _mirror_build(selection.version, board, reason, exact=True)
+        build = _mirror_build(selection.version, board, reason, exact=True,
+                              **({} if include_emmc else {'include_emmc': False}))
         return _download_set(
-            build['artifacts'], board, flavor, mirror=True,
+            selected(build['artifacts']), board, flavor, mirror=True,
             destination_dir=destination_dir,
         )
 
 
 def download_netboot_image(requested, board, flavor='headless', allow_daily_fallback=False,
-                           destination_dir=None):
+                           destination_dir=None, include_emmc=True):
     selection = resolve_netboot_image_selection(
-        requested, board, flavor, allow_daily_fallback=allow_daily_fallback
+        requested, board, flavor, allow_daily_fallback=allow_daily_fallback,
+        **({} if include_emmc else {'include_emmc': False})
     )
     return download_selected_netboot_image(
         selection,
@@ -191,4 +217,5 @@ def download_netboot_image(requested, board, flavor='headless', allow_daily_fall
         flavor,
         allow_daily_fallback=allow_daily_fallback,
         destination_dir=destination_dir,
+        include_emmc=include_emmc,
     )

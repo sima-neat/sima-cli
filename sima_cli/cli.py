@@ -670,7 +670,7 @@ def _run_update_spi_flash(ctx, *, version_option, version_positional, ip, yes, p
     if conflicts:
         raise click.UsageError(f"--spi-flash cannot be combined with {', '.join(conflicts)}.")
     version_or_url = version_option or version_positional
-    if troot_file and version_or_url:
+    if troot_file is not None and version_or_url:
         raise click.UsageError("--troot_file cannot be combined with -v/--version or a version argument.")
 
     from sima_cli.update.spi_flash import run_spi_flash

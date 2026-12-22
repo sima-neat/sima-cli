@@ -117,10 +117,11 @@ def test_internal_set_marks_its_separately_downloaded_troot_blob_explicit(tmp_pa
         return [str(destination / "modalix" / "Image"), str(destination / "troot_blob.be")]
 
     with patch.object(netboot.tempfile, "gettempdir", return_value=str(tmp_path)), \
-            patch.object(netboot_artifacts, "resolve_netboot_image_selection", return_value=selection), \
+            patch.object(netboot_artifacts, "resolve_netboot_image_selection", return_value=selection) as resolve, \
             patch.object(netboot_artifacts, "download_selected_netboot_image", side_effect=fake_download):
         assets = netboot._prepare_downloaded_netboot_assets(
             "3.0.0_B1", "modalix", "elxr", True, "headless", include_emmc=False)
 
     assert assets.troot_explicit is True
+    assert resolve.call_args.kwargs["include_emmc"] is False
     assert Path(assets.troot_image_path).read_bytes() == b"selected"

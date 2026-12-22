@@ -739,6 +739,26 @@ def test_cli_spi_options_require_spi_flash(args):
     handle_update.assert_not_called()
 
 
+def test_empty_troot_file_fails_instead_of_programming_the_release_image():
+    # `--troot_file "$SIGNED_BLOB"` with the variable unset must not fall back to GA.
+    with patch("sima_cli.cli.check_for_update", return_value=False), \
+         patch("sima_cli.cli.get_environment_type", return_value=("host", "linux")), \
+         patch.object(command, "detect_host", return_value=LINUX), \
+         patch.object(prereqs, "ensure_aardvark_api") as library, \
+         patch.object(command, "fetch_release_image") as fetch:
+        result = CliRunner().invoke(main, ["-y", "update", "--spi-flash", "--troot_file", ""], obj={})
+    assert result.exit_code == 1
+    assert "--troot_file was given an empty path" in result.output
+    library.assert_not_called()
+    fetch.assert_not_called()
+
+
+def test_empty_troot_file_with_a_version_is_a_usage_error():
+    result, run, _, _ = _invoke(["update", "--spi-flash", "--troot_file", "", "-v", "3.0.0"])
+    assert result.exit_code == 2 and "cannot be combined" in result.output
+    run.assert_not_called()
+
+
 def test_unsupported_os_is_blocked_before_any_download_or_usb_access():
     bsd = HostInfo("FreeBSD", "x86_64", "FreeBSD 14 (x86_64)")
     with patch("sima_cli.cli.check_for_update", return_value=False), \

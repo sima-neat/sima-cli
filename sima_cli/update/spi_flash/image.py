@@ -37,6 +37,11 @@ def _digest(data: bytes) -> str:
 
 def load_user_file(path: str) -> TrootImage:
     """Read a user-supplied blob, checking it is a real, non-empty file that fits."""
+    if not path.strip():
+        raise SpiFlashError(
+            "--troot_file was given an empty path.",
+            "Give the path to the troot_blob.be file. An unset shell variable gives an empty path.",
+        )
     target = Path(path).expanduser()
     if not target.exists():
         raise SpiFlashError(f"--troot_file {path}: the file does not exist.", "Check the path and run this command again.")

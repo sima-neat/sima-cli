@@ -175,13 +175,13 @@ def _run(*, version_or_url, troot_file, internal, auto_confirm, port, verify, re
     host = detect_host()
     check_host(host, env_type)
 
-    if troot_file:
+    if troot_file is not None:
         image = load_user_file(troot_file)   # fail fast on a bad path, before touching USB
 
     api, transport = _check_prerequisites(host, auto_confirm, port)
     programming_started = False
     try:
-        if not troot_file:
+        if troot_file is None:
             if internal:
                 from sima_cli.utils.config_loader import internal_resource_exists
 

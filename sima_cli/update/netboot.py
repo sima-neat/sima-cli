@@ -450,6 +450,7 @@ def _prepare_downloaded_netboot_assets(
             board,
             flavor,
             allow_daily_fallback=allow_daily_fallback,
+            **({} if include_emmc else {"include_emmc": False}),
         )
         resolved_reference = internal_selection.version
         source_identity = {

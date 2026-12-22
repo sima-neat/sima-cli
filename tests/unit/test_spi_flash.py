@@ -78,8 +78,9 @@ def test_transient_spi_failure_is_retried_in_place():
     warnings = []
     reporter = programmer.NullReporter()
     reporter.warn = warnings.append
-    # JEDEC ok, write-enable ok, chip erase fails twice then succeeds.
-    api.fail_plan = [None, None, -202, -202]
+    # JEDEC ok, write-enable ok, chip erase fails twice then succeeds. Before each
+    # retry: a status read and a fresh Write Enable (both succeed).
+    api.fail_plan = [None, None, -202, None, None, -202]
 
     result = _program(api, _image(300), reporter=reporter)
 
@@ -87,10 +88,44 @@ def test_transient_spi_failure_is_retried_in_place():
     assert any("succeeded after 3 attempts" in warning for warning in warnings)
 
 
+@pytest.mark.parametrize("verify", [False, True])
+def test_short_page_write_is_retried_with_a_fresh_write_enable(verify):
+    # #509 review (Ji Fan): the flash clears Write Enable after a cut-short page write,
+    # so a bare resend was ignored; --no-verify then reported success on a wrong flash.
+    api = FakeAardvarkApi()
+    data = _image(600)
+    # JEDEC, WREN, erase, status x4, WREN + page 0, status, WREN, then page 1 is cut short.
+    api.fail_plan = [None] * 10 + [None, None, ("short", 100)]
+    warnings = []
+    reporter = programmer.NullReporter()
+    reporter.warn = warnings.append
+
+    result = _program(api, data, verify=verify, reporter=reporter)
+
+    assert bytes(api.flash.memory[:len(data)]) == data
+    assert result.attempts == 1 and api.flash.erases == 1
+    assert any("Page write at address 0x000100 succeeded after 2 attempts" in w for w in warnings)
+
+
+@pytest.mark.parametrize("failure, erases", [(("short", 0), 1), (("sent", -6), 2)])
+def test_failed_chip_erase_is_retried_with_a_fresh_write_enable(failure, erases):
+    # The erase command never reached the flash, or it ran but the adapter reported an
+    # error: the retry waits for the flash, sends Write Enable again and erases.
+    api = FakeAardvarkApi()
+    data = _image(300)
+    api.fail_plan = [None, None, failure]
+
+    result = _program(api, data)
+
+    assert bytes(api.flash.memory[:len(data)]) == data
+    assert result.attempts == 1 and api.flash.erases == erases
+
+
 def test_persistent_failure_restarts_from_chip_erase_with_a_fresh_session():
     api = FakeAardvarkApi()
-    # JEDEC, WREN(erase), erase, status x4 (3 busy + ready), WREN(page 0), page 0 fails 3x.
-    api.fail_plan = [None] * 8 + [-6, -6, -6]
+    # JEDEC, WREN(erase), erase, status x4 (3 busy + ready), WREN(page 0), then page 0
+    # fails 3x, with a status read and a fresh Write Enable before each retry.
+    api.fail_plan = [None] * 8 + [-6, None, None, -6, None, None, -6]
 
     result = _program(api, _image(300), retries=3)
 
@@ -660,6 +695,42 @@ def test_end_to_end_on_macos_needs_no_usb_setup(tmp_path, monkeypatch, capsys):
     assert bytes(api.flash.memory[:len(data)]) == data
     assert "macOS 15.1 (arm64)" in output.out and "programmed and verified" in output.out
     _assert_board_released(api)
+
+
+def test_failed_board_release_is_reported(tmp_path, monkeypatch, capsys):
+    # #509 review (Ji Fan): aa_gpio_set reports errors as return codes; a failed release
+    # left the core in reset while the run ended as programmed and verified, silently.
+    path = tmp_path / "troot_blob.be"
+    data = _image(1000)
+    path.write_bytes(data)
+    api = FakeAardvarkApi()
+    api.gpio_fail_values = {SDA}   # the final "release core reset" step returns -6
+    monkeypatch.setattr(command, "detect_host", lambda: LINUX)
+    monkeypatch.setattr(prereqs, "ensure_aardvark_api", lambda *_a: api)
+    monkeypatch.setattr(prereqs, "ensure_linux_usb_access", lambda *_a: None)
+    monkeypatch.setattr(aardvark.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(programmer.time, "sleep", lambda _s: None)
+
+    command.run_spi_flash(version_or_url=None, troot_file=str(path), internal=False,
+                          auto_confirm=True, port=None)
+
+    output = capsys.readouterr()
+    text = output.out + output.err
+    assert bytes(api.flash.memory[:len(data)]) == data
+    assert "Could not release FORCE_RECOVERY and the core reset" in text
+    assert "could not release the board from recovery mode" in text
+    assert "programmed and verified" in text
+    assert not api.open_handles
+
+
+def test_failed_switch_into_recovery_mode_stops_before_erase():
+    api = FakeAardvarkApi()
+    api.gpio_fail_values = {SCL}   # asserting FORCE_RECOVERY returns -6
+    with pytest.raises(SpiFlashError) as raised:
+        _program(api, _image(300))
+    assert "could not switch the board into recovery mode" in raised.value.message
+    assert not isinstance(raised.value, FlashIncompleteError)
+    assert api.flash.erases == 0 and not api.open_handles
 
 
 def test_declining_the_prompt_leaves_board_untouched(tmp_path, monkeypatch):

@@ -126,6 +126,7 @@ class AardvarkTransport:
         self.warn = warn
         self.sleep = sleep
         self.handle: Optional[int] = None
+        self.release_failed = False   # set when restore_board could not release the board
         self.unique_id = 0
         self.firmware = 0
         self.hardware = 0
@@ -220,30 +221,55 @@ class AardvarkTransport:
             self.bitrate_khz = bitrate
         api.aa_gpio_direction(handle, api.AA_GPIO_SDA | api.AA_GPIO_SCL)
 
+    def _gpio_set(self, value: int) -> Optional[str]:
+        """Drive SDA/SCL. aardvark_py reports errors as negative return codes, not exceptions."""
+        result = self.api.aa_gpio_set(self.handle, value)
+        if isinstance(result, int) and result < 0:
+            return self.status_string(result)
+        return None
+
     def enter_programming_mode(self) -> None:
         """Hold the core in reset, then switch the SPI mux to the flash."""
         api = self.api
-        api.aa_gpio_set(self.handle, api.AA_GPIO_SCL | api.AA_GPIO_SDA)
-        self.sleep(GPIO_SETTLE_SECONDS)
-        # SDA low: FORCE_RECOVERY asserted, mux connects the flash to the Aardvark.
-        api.aa_gpio_set(self.handle, api.AA_GPIO_SCL)
+        problem = self._gpio_set(api.AA_GPIO_SCL | api.AA_GPIO_SDA)
+        if problem is None:
+            self.sleep(GPIO_SETTLE_SECONDS)
+            # SDA low: FORCE_RECOVERY asserted, mux connects the flash to the Aardvark.
+            problem = self._gpio_set(api.AA_GPIO_SCL)
+        if problem is not None:
+            raise SpiFlashError(
+                f"The Aardvark could not switch the board into recovery mode: {problem}.",
+                "Unplug and replug the Aardvark, then run this command again. The flash was not changed.",
+            )
         self.sleep(GPIO_SETTLE_SECONDS)
 
-    def _release_mux(self) -> None:
+    def _release_mux(self) -> Optional[str]:
         api = self.api
-        api.aa_gpio_set(self.handle, api.AA_GPIO_SCL | api.AA_GPIO_SDA)
+        return self._gpio_set(api.AA_GPIO_SCL | api.AA_GPIO_SDA)
 
-    def restore_board(self) -> None:
-        """Return the mux to the SoC, then release the core reset. Never raises."""
+    def restore_board(self) -> bool:
+        """Return the mux to the SoC, then release the core reset.
+
+        Never raises. Returns False, warns and sets release_failed when either
+        step fails, so the board may still be held in reset.
+        """
         if self.handle is None:
-            return
+            return True
         api = self.api
         try:
-            self._release_mux()
+            problem = self._release_mux()
             self.sleep(0.2)
-            api.aa_gpio_set(self.handle, api.AA_GPIO_SDA)
+            problem = self._gpio_set(api.AA_GPIO_SDA) or problem
         except Exception as error:  # adapter unplugged, for example
-            self.warn(f"Could not release FORCE_RECOVERY and the core reset: {error}")
+            problem = str(error)
+        if problem is None:
+            return True
+        self.release_failed = True
+        self.warn(
+            f"Could not release FORCE_RECOVERY and the core reset ({problem}). The board may still be "
+            "held in reset: power it off and disconnect the Aardvark before using it."
+        )
+        return False
 
     def close(self) -> None:
         if self.handle is None:

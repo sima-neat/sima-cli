@@ -6,6 +6,10 @@ Commands, page size, read chunk and retry policy match the script:
 * when a transfer still fails, the adapter is closed and reopened and
   programming restarts from chip erase, as restarting the script did.
 
+A retried chip erase or page write first waits for the flash and sends Write
+Enable again: the flash clears Write Enable after every write command, even a
+cut-short one, so the script's bare resend was silently ignored.
+
 Changes from the script, as requested in sima-cli#507: the JEDEC ID is read
 before erasing (so an unpowered or miswired board fails before anything is
 written), busy-waits have a timeout, full restarts are bounded, verify is on
@@ -104,10 +108,18 @@ class SpiFlash:
         self.sleep = sleep
         self.clock = clock
 
-    def transfer(self, data_out: bytes, description: str, read: bool = False) -> bytes:
+    def transfer(self, data_out: bytes, description: str, read: bool = False,
+                 before_retry: Optional[Callable[[], None]] = None) -> bytes:
+        """Send one SPI transfer, retrying a failed or short transfer.
+
+        before_retry runs before each resend; write commands use it to send
+        Write Enable again.
+        """
         expected = len(data_out)
         reason = "no response"
         for attempt in range(1, self.retries + 1):
+            if attempt > 1 and before_retry is not None:
+                before_retry()
             try:
                 count, data_in = self.transport.spi_transfer(data_out, read)
             except Exception as error:  # e.g. the USB device disappeared mid-call
@@ -143,9 +155,17 @@ class SpiFlash:
     def write_enable(self, description: str = "Write Enable") -> None:
         self.transfer(bytes([CMD_WRITE_ENABLE]), description)
 
+    def _rearm(self, description: str, timeout: float) -> Callable[[], None]:
+        """Before resending a write command: let any partial write finish, then Write Enable."""
+        def rearm():
+            self.wait_ready(description, timeout)
+            self.write_enable(f"Write Enable before retrying {description[0].lower()}{description[1:]}")
+        return rearm
+
     def chip_erase(self) -> None:
         self.write_enable("Write Enable before chip erase")
-        self.transfer(bytes([CMD_CHIP_ERASE]), "Chip Erase")
+        self.transfer(bytes([CMD_CHIP_ERASE]), "Chip Erase",
+                      before_retry=self._rearm("Chip Erase", ERASE_TIMEOUT_SECONDS))
         self.wait_ready("Chip Erase", ERASE_TIMEOUT_SECONDS)
 
     def program(self, data: bytes, on_progress: Callable[[int], None] = lambda _n: None) -> None:
@@ -155,7 +175,11 @@ class SpiFlash:
             page = data[address:address + PAGE_SIZE]
             self.write_enable(f"Write Enable before page 0x{address:06X}")
             command = bytes([CMD_PAGE_PROGRAM, (address >> 16) & 0xFF, (address >> 8) & 0xFF, address & 0xFF])
-            self.transfer(command + page, f"Page write at address 0x{address:06X}")
+            # A cut-short page write may have programmed part of the page; resending
+            # the same bytes is safe, as NOR programming only clears bits.
+            self.transfer(command + page, f"Page write at address 0x{address:06X}",
+                          before_retry=self._rearm(f"Page write at address 0x{address:06X}",
+                                                   PAGE_PROGRAM_TIMEOUT_SECONDS))
             self.wait_ready(f"Page write at address 0x{address:06X}", PAGE_PROGRAM_TIMEOUT_SECONDS)
             # Advance only after the page is programmed.
             written += len(page)

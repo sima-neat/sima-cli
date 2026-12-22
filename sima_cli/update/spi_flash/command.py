@@ -213,4 +213,7 @@ def _run(*, version_or_url, troot_file, internal, auto_confirm, port, verify, re
         click.secho("✅ tRoot SPI flash programmed and verified.", fg="green")
     else:
         click.secho("✅ tRoot SPI flash programmed (read-back verify skipped with --no-verify).", fg="green")
+    if transport.release_failed:
+        click.secho("⚠️  sima-cli could not release the board from recovery mode (see the warning above).",
+                    fg="yellow")
     click.echo("Next: power off the board, disconnect the Aardvark, and power it on again.")

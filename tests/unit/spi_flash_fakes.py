@@ -20,10 +20,14 @@ class SimulatedFlash:
         self.corrupt_offset = None
 
     def transfer(self, out):
+        if not out:
+            return b""
         if not self.connected:
             return bytes([0xFF] * len(out))
         command = out[0]
         response = bytearray(len(out))
+        if self.busy_polls and command in (0x06, 0x02, 0xC7):
+            return bytes(response)   # like real NOR: ignored while a write is in progress
         if command == 0x9F:
             response[1:4] = bytes(self.jedec)
         elif command == 0x06:
@@ -72,7 +76,11 @@ class FakeAardvarkApi:
         self.open_handles = set()
         self.opens = 0
         self.closes = 0
-        self.fail_plan = []                 # per-transfer results: None = ok, int = status, "raise"
+        # per-transfer results: None = ok, int = status, "raise", or ("short", n): only the
+        # first n bytes reach the flash before chip select is released, or ("sent", status):
+        # the whole transfer reaches the flash but the adapter reports status.
+        self.fail_plan = []
+        self.gpio_fail_values = set()       # aa_gpio_set values that return -6 instead
         self.interrupt_on_page = None
         self.unplug_on_page = None
         self.pages_written = 0
@@ -128,6 +136,8 @@ class FakeAardvarkApi:
     def aa_gpio_set(self, handle, value):
         if handle not in self.open_handles:
             raise RuntimeError("invalid handle")
+        if value in self.gpio_fail_values:
+            return -6   # AA_COMMUNICATION_ERROR, reported as a return code like the real API
         self.gpio_log.append(value)
         # SDA low = FORCE_RECOVERY asserted = mux connects flash to the Aardvark.
         self.flash.connected = not (value & self.AA_GPIO_SDA)
@@ -149,6 +159,12 @@ class FakeAardvarkApi:
             planned = self.fail_plan.pop(0)
             if planned == "raise":
                 raise OSError("usb gone")
+            if isinstance(planned, tuple) and planned[0] == "short":
+                self.flash.transfer(out[:planned[1]])
+                return planned[1], data_in
+            if isinstance(planned, tuple) and planned[0] == "sent":
+                self.flash.transfer(out)
+                return planned[1], data_in
             if planned is not None:
                 return planned, data_in
         response = self.flash.transfer(out)

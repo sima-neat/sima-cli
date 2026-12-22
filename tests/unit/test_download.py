@@ -135,6 +135,10 @@ def server(tmp_path):
     (root / "linked/a.bin").write_text("a")
     (root / "linked/index.html").write_text(
         '<a href="a.bin">a.bin</a> <a href="https://example.invalid/about">About</a>')
+    (root / "colon").mkdir()
+    (root / "colon/model:v2.onnx").write_text("m")
+    (root / "colon/index.html").write_text(
+        '<a href="model:v2.onnx">model:v2.onnx</a> <a href="mailto:support@example.invalid">Mail</a>')
     for name, href in (("anchor", "#top"), ("parent", ".."), ("self", ".")):
         (root / name).mkdir()
         (root / name / "a.bin").write_text("a")
@@ -176,6 +180,7 @@ def test_download_command_fails_when_a_folder_file_is_skipped(server, tmp_path):
     ("my%20models", ["c.bin"]),
     ("my models", ["c.bin"]),
     ("linked/", ["a.bin"]),
+    ("colon/", ["model:v2.onnx"]),
     ("anchor/", ["a.bin"]),
     ("parent/", ["a.bin"]),
     ("self/", ["a.bin"]),

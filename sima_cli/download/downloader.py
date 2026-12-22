@@ -83,9 +83,11 @@ def _list_directory_files(url: str, internal: bool = False) -> List[str]:
 
         import re
         hrefs = re.findall(r'href="([^"?/][^"?]*)"', response.text)
-        # Absolute links (https:, mailto:) and page anchors (#top) are not files in the folder.
+        # Absolute links (https://, mailto:) and page anchors (#top) are not files in the folder.
+        # A file name may contain a colon, so other "name:" prefixes are kept.
         files = [href for href in hrefs if href not in ("..", ".") and not href.endswith("/")
-                 and not href.startswith("#") and not urlparse(href).scheme]
+                 and not href.startswith("#") and "://" not in href
+                 and urlparse(href).scheme != "mailto"]
 
         if not files:
             raise RuntimeError("No files found or listing is not permitted.")

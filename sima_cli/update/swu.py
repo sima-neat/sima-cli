@@ -733,15 +733,20 @@ def update_system(requested, board, ip=None, passwd='edgeai', internal=False,
 def handle_update(requested, ip=None, passwd='edgeai', internal=False, auto_confirm=False,
                   dryrun=False, reboot=False, inspect=False,
                   force=False, troot_only=False, flavor='auto', local_elxr=False,
-                  signing_cert=None, verbose=False, swap=False, reset_overlay=False):
+                  signing_cert=None, verbose=False, swap=False, reset_overlay=False,
+                  troot_file=None, accept_troot_risk=False):
     """Return False for legacy platforms; handle all eLxr 3.0+ operations here."""
+    if troot_file is not None or accept_troot_risk:
+        if not troot_only or not (ip or local_elxr) or inspect or swap or reset_overlay:
+            raise click.UsageError('Standalone tRoot programming requires a local eLxr 3.0+ DevKit or --ip.')
     if not (ip or local_elxr or inspect or swap or reset_overlay):
         if signing_cert is not None:
             raise click.ClickException('--signing-cert requires a local eLxr 3.0+ DevKit or --ip.')
         return False
     if ip:
         from sima_cli.update.remote import get_remote_board_info
-        info = get_remote_board_info(ip, passwd)
+        info = (get_remote_board_info(ip, passwd, strict=True) if troot_file is not None
+                else get_remote_board_info(ip, passwd))
     else:
         from sima_cli.update.local import get_local_board_info
         info = get_local_board_info()
@@ -773,9 +778,13 @@ def handle_update(requested, ip=None, passwd='edgeai', internal=False, auto_conf
         finally:
             target.close()
         return True
+    if troot_only and (not board or not fwtype):
+        raise click.ClickException('Cannot identify the tRoot target. Check connectivity and SSH host keys.')
     if fwtype == 'elxr' and not running:
         raise click.ClickException('Cannot determine the target eLxr firmware version.')
     if fwtype != 'elxr' or running < (3, 0, 0):
+        if troot_file is not None or accept_troot_risk or (fwtype == 'elxr' and troot_only):
+            raise click.UsageError('Standalone tRoot programming requires eLxr 3.0+.')
         explicit_swu = bool(requested and unquote(urlparse(requested).path).lower().endswith('.swu'))
         if fwtype == 'elxr' and (explicit_swu or reboot or signing_cert is not None or
                                  (requested_release and requested_release >= (3, 0, 0))):
@@ -787,8 +796,14 @@ def handle_update(requested, ip=None, passwd='edgeai', internal=False, auto_conf
         if reboot or signing_cert is not None:
             raise click.ClickException('--reboot and --signing-cert require the eLxr 3.0+ SWUpdate flow.')
         return False
-    if troot_only or flavor == 'full':
-        raise click.ClickException('eLxr 3.0+ supports signed full-system updates only; --troot_only and legacy --flavor full are not supported.')
+    if troot_only:
+        from sima_cli.update.troot import update_troot
+        if board != 'modalix' or not troot_file or requested or force or signing_cert is not None or flavor != 'auto':
+            raise click.UsageError('On Modalix eLxr 3.0+, use --troot_only --troot_file PATH without OTA options.')
+        update_troot(troot_file, ip, passwd, auto_confirm, accept_troot_risk, dryrun, reboot)
+        return True
+    if flavor == 'full':
+        raise click.ClickException('eLxr 3.0+ does not support legacy --flavor full.')
     if requested_release and requested_release < (3, 0, 0):
         raise click.ClickException('A/B SWUpdate requires an eLxr 3.0+ bundle; use recovery for older layouts.')
     if board != 'modalix':

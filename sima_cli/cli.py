@@ -372,7 +372,7 @@ def download(ctx, url, dest):
     "-t", "--troot_only",
     is_flag=True,
     default=False,
-    help="Only update tRoot and not the root file system, compatible with Yocto system only, used for Yocto to eLxr conversion."
+    help="Update only tRoot for Yocto conversion or qualified eLxr 3.0+ devices with --troot_file. Incompatible SPI firmware can prevent boot. OS rollback may not help and external recovery may be required."
 )
 @click.option(
     "--dryrun",
@@ -386,14 +386,15 @@ def download(ctx, url, dest):
 @click.option("--verbose", is_flag=True, help="Show detailed overlay file categories during eLxr 3.0+ inspection or update, or error details with --spi-flash.")
 @click.option("--signing-cert", metavar="URL_OR_FILE", help="SWUpdate PEM verification certificate, the signer's issuing CA or a self-signed signer: HTTP(S) URL or local file. Defaults to the board's /etc/swupdate/swupdate.crt, else the certificate for the selected channel when configured (eLxr 3.0+).")
 @click.option("--reboot", is_flag=True, help="Reboot after successful eLxr 3.0+ installation, slot selection, or overlay reset.")
+@click.option("--accept-troot-risk", is_flag=True, help="With --yes and eLxr --troot_only, acknowledge possible boot failure and external SPI recovery.")
 @click.option("--spi-flash", "spi_flash", is_flag=True, help="Program the Modalix tRoot SPI flash through a Total Phase Aardvark adapter from a Windows, macOS or Linux PC, instead of updating a running board.")
-@click.option("--troot_file", "troot_file", metavar="PATH", help="With --spi-flash, program this troot_blob.be (for example a secure-boot signed blob) instead of downloading the release's.")
+@click.option("--troot_file", "troot_file", metavar="PATH", help="Use a local troot_blob.be with --spi-flash or eLxr --troot_only. The latter requires signed .json and .json.sig sidecars.")
 @click.option("--port", "spi_port", type=click.IntRange(min=0), metavar="N", help="With --spi-flash, the Aardvark port to use. Default: the only connected adapter.")
 @click.option("--no-verify", "no_verify", is_flag=True, help="With --spi-flash, skip reading the flash back to verify it.")
 @click.option("--retry", "spi_retry", type=click.IntRange(min=1), default=10, show_default=True, metavar="N", help="With --spi-flash, SPI transfer retries before restarting from chip erase.")
 @click.pass_context
 def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, troot_only, dryrun, inspect_state, verbose, reboot, signing_cert, swap, reset_overlay,
-           spi_flash, troot_file, spi_port, no_verify, spi_retry):
+           spi_flash, troot_file, spi_port, no_verify, spi_retry, accept_troot_risk):
     """
     Update a SiMa DevKit, remote device, or Linux PCIe host.
 
@@ -404,6 +405,11 @@ def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, 
 
     eLxr 3.0+ uses signed full-system SWU bundles. Use --inspect for A/B
     state, --ip for remote updates, and --reboot to reboot after installation.
+
+    For a qualified eLxr 3.0+ board, preview a standalone SPI update with
+    sima-cli update --troot_only --troot_file ./troot_blob.be --dryrun.
+    Stop applications and keep power connected through verification. If the
+    outcome is uncertain, do not reboot or retry. Save logs and contact support.
 
     Use --reset-overlay to discard local software and settings without updating
     firmware or switching slots. Save needed files first; the saved inventory
@@ -539,6 +545,13 @@ def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, 
         sima-cli update --spi-flash --troot_file ./troot_blob.be
 
     """
+    if accept_troot_risk and (not troot_only or spi_flash or not (yes or ctx.obj.get("yes"))):
+        raise click.UsageError("--accept-troot-risk requires --troot_only and --yes on eLxr.")
+    if troot_only and not spi_flash:
+        if version_or_url and version_or_url.endswith(".be") and troot_file is None:
+            troot_file, version_or_url = version_or_url, None
+        if troot_file is not None and (version_option is not None or version_or_url is not None or not troot_file):
+            raise click.UsageError("Supply one tRoot file without a release selector.")
     # Prioritize explicit --version option over positional argument
     if spi_flash:
         _run_update_spi_flash(
@@ -552,7 +565,7 @@ def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, 
         return
     spi_only = [
         name for name, used in (
-            ("--troot_file", troot_file is not None),
+            ("--troot_file", troot_file is not None and not troot_only),
             ("--port", spi_port is not None),
             ("--no-verify", no_verify),
             ("--retry", ctx.get_parameter_source("spi_retry") != click.core.ParameterSource.DEFAULT),
@@ -599,7 +612,8 @@ def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, 
                          internal=ctx.obj.get("internal", False),
                          auto_confirm=yes or ctx.obj.get("yes", False), dryrun=dryrun,
                          signing_cert=signing_cert, reboot=reboot, inspect=inspect_state, force=force,
-                         troot_only=troot_only, flavor=flavor, local_elxr=is_elxr, verbose=verbose, swap=swap, reset_overlay=reset_overlay):
+                         troot_only=troot_only, troot_file=troot_file, accept_troot_risk=accept_troot_risk,
+                         flavor=flavor, local_elxr=is_elxr, verbose=verbose, swap=swap, reset_overlay=reset_overlay):
             return
     except (click.ClickException, click.Abort):
         raise
@@ -625,9 +639,6 @@ def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, 
     if not is_elxr:
         version_or_url = resolve_version(version_or_url)
     
-    if is_elxr and troot_only:
-        click.secho("⚠️  Running update on eLxr with troot_only flag is not supported, this setting is ignored..", fg='yellow')
-
     click.echo(f"➡️  Updating with {version_or_url}")
 
     # Extract context and run update logic

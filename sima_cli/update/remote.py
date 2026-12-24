@@ -61,7 +61,7 @@ def wait_for_ssh(ip: str, timeout: int = 120,
     return success
 
 
-def get_remote_board_info(ip: str, passwd: str = DEFAULT_PASSWORD) -> Tuple[str, str, str, bool, str]:
+def get_remote_board_info(ip: str, passwd: str = DEFAULT_PASSWORD, *, strict=False) -> Tuple[str, str, str, bool, str]:
     """
     Connect to the remote board and retrieve board type, build version,
     devkit model, full_image flag, and fwtype (from DISTRO).
@@ -82,7 +82,10 @@ def get_remote_board_info(ip: str, passwd: str = DEFAULT_PASSWORD) -> Tuple[str,
 
     try:
         ssh = paramiko.SSHClient()
-        ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        if strict:
+            ssh.load_system_host_keys()
+        else:
+            ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         ssh.connect(ip, username=DEFAULT_USER, password=passwd, timeout=10)
 
         # Retrieve build info
@@ -224,9 +227,12 @@ def run_remote_command(ssh, command: str, password: str = DEFAULT_PASSWORD,
             raise RuntimeError(f"Remote command failed with exit status {exit_code}: {display_command}")
 
 
-def init_ssh_session(ip: str, password: str = DEFAULT_PASSWORD, timeout: float = 10):
+def init_ssh_session(ip: str, password: str = DEFAULT_PASSWORD, timeout: float = 10, *, strict=False):
     ssh = paramiko.SSHClient()
-    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    if strict:
+        ssh.load_system_host_keys()
+    else:
+        ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
 
     timer = threading.Timer(timeout, ssh.close)
     timer.daemon = True

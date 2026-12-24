@@ -17,6 +17,51 @@ APT. This path never reads `releases.json` and does not accept release-channel
 selectors. To move from eLxr 2.1.3 to 3.0+, follow the
 [Convert from 2.1.3 to 3.0.0](https://developer.sima.ai/hardware/reference/tech-notes/convert-2-1-3-to-3-0-0) guide.
 
+## Standalone tRoot update on Modalix eLxr 3.0+ boards
+
+> **Warning — updating tRoot alone can prevent both OS slots from booting.**
+> This operation writes boot-critical SPI firmware while leaving eLxr in place.
+> Switching OS slots may not restore the old firmware. Recovery may require an
+> external SPI programmer. Stop applications and provide stable power. Never
+> reboot, power off or disconnect while programming or verifying.
+
+Supply the same local `troot_blob.be` used by Net Boot. No additional signing
+key or approval files are required. Use only a trusted image intended for your
+board, carrier, secure-boot configuration and installed OS versions. The CLI
+cannot authenticate the raw blob, determine its build or prevent a downgrade
+before writing. A wrong signing key can prevent boot. Compare the displayed
+SHA-256 with a trusted release digest when available. Transfer checks and SPI
+readback check the bytes written, not firmware authenticity or compatibility.
+
+For a remote board, first verify its SSH host key independently and save it
+in your known hosts. Omit `--ip` when running on the board. Check the board
+identity, current firmware, OS slot and blob digest before applying.
+
+```bash
+sima-cli update --ip 192.0.2.1 --troot_only --troot_file ./troot_blob.be --dryrun
+sima-cli update --ip 192.0.2.1 --troot_only --troot_file ./troot_blob.be
+```
+
+The prompt defaults to **No**. Unattended programming requires both `--yes`
+and `--accept-troot-risk`. Neither bypasses verification. The existing Yocto
+conversion command continues to take a release selector without `--troot_file`.
+
+The board runs `simaai-trootctl full-flash` independently of the SSH session.
+**If verification fails, the session drops or the result is unknown, keep
+power connected. Do not retry or reboot.** Save the printed diagnostic
+directory's `flash.log` and `tool.log` before contacting support. These files
+are under `/run` and disappear on reboot. A timeout does not stop the worker.
+
+After verified programming, reboot manually or specify `--reboot` when applying.
+With remote automatic reboot, the CLI checks the new boot ID, device identity,
+tRoot build, normal boot state and unchanged OS slot and versions. For local
+or manual reboots, compare `sudo simaai-trootctl version` and
+`sima-cli update --inspect` with the preview after startup.
+
+Compare the running tRoot build with the intended release. Remote automatic
+verification flags a lower release or a build timestamp that did not advance.
+This check occurs after reboot and cannot prevent an incompatible flash.
+
 ## Internal daily updates on eLxr 3.0+
 
 Internal mode displays a pre-release warning. On Modalix devices already running

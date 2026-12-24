@@ -372,7 +372,7 @@ def download(ctx, url, dest):
     "-t", "--troot_only",
     is_flag=True,
     default=False,
-    help="Update only tRoot for Yocto conversion or qualified eLxr 3.0+ devices with --troot_file. Incompatible SPI firmware can prevent boot. OS rollback may not help and external recovery may be required."
+    help="Update only tRoot for Yocto conversion or Modalix eLxr 3.0+ devices with --troot_file. Incompatible SPI firmware can prevent boot. OS rollback may not help and external recovery may be required."
 )
 @click.option(
     "--dryrun",
@@ -388,7 +388,7 @@ def download(ctx, url, dest):
 @click.option("--reboot", is_flag=True, help="Reboot after successful eLxr 3.0+ installation, slot selection, or overlay reset.")
 @click.option("--accept-troot-risk", is_flag=True, help="With --yes and eLxr --troot_only, acknowledge possible boot failure and external SPI recovery.")
 @click.option("--spi-flash", "spi_flash", is_flag=True, help="Program the Modalix tRoot SPI flash through a Total Phase Aardvark adapter from a Windows, macOS or Linux PC, instead of updating a running board.")
-@click.option("--troot_file", "troot_file", metavar="PATH", help="Use a local troot_blob.be with --spi-flash or eLxr --troot_only. The latter requires signed .json and .json.sig sidecars.")
+@click.option("--troot_file", "troot_file", metavar="PATH", help="Use a local troot_blob.be with --spi-flash or eLxr --troot_only. Use a trusted, compatible image. The CLI cannot check the blob signature.")
 @click.option("--port", "spi_port", type=click.IntRange(min=0), metavar="N", help="With --spi-flash, the Aardvark port to use. Default: the only connected adapter.")
 @click.option("--no-verify", "no_verify", is_flag=True, help="With --spi-flash, skip reading the flash back to verify it.")
 @click.option("--retry", "spi_retry", type=click.IntRange(min=1), default=10, show_default=True, metavar="N", help="With --spi-flash, SPI transfer retries before restarting from chip erase.")
@@ -406,7 +406,7 @@ def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, 
     eLxr 3.0+ uses signed full-system SWU bundles. Use --inspect for A/B
     state, --ip for remote updates, and --reboot to reboot after installation.
 
-    For a qualified eLxr 3.0+ board, preview a standalone SPI update with
+    For a Modalix eLxr 3.0+ board, preview a standalone SPI update with
     sima-cli update --troot_only --troot_file ./troot_blob.be --dryrun.
     Stop applications and keep power connected through verification. If the
     outcome is uncertain, do not reboot or retry. Save logs and contact support.

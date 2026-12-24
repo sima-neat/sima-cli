@@ -1,28 +1,25 @@
-"""Qualified standalone SPI updates on running Modalix eLxr systems."""
-import hashlib
-import json
+"""Standalone SPI updates on running Modalix eLxr systems."""
 import re
 import shlex
 import time
 from pathlib import Path
 
 import click
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.serialization import load_pem_public_key
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from paramiko import SSHException
 
 from sima_cli.update.ab_state import parse_state
+from sima_cli.update.spi_flash.image import load_user_file
 from sima_cli.update.swap import swap_destination
 from sima_cli.update.swu_target import Target
 
 WARNING = """WARNING: Updating only tRoot writes boot-critical SPI firmware.
-The installed OS stays unchanged. Incompatible firmware can prevent both slots
+Use only a trusted blob intended for this board and its installed OS.
+sima-cli cannot verify its signature, compatibility or downgrade status.
+Incorrectly signed or incompatible firmware can prevent both OS slots
 from booting. OS rollback may not help. External SPI recovery may be required.
 Stop applications and keep power connected. Do not reboot or disconnect during
 programming or verification. If the outcome is uncertain, keep power on,
 save the logs and contact support before rebooting or retrying."""
-KEY = '/etc/sima/troot-release.pem'
 TOOL = '/usr/bin/simaai-trootctl'
 PROBES = {
     'serial': r"tr -d '\000' </proc/device-tree/serial-number",
@@ -75,39 +72,6 @@ def version(value):
     return tuple(map(int, releases[0])), builds[0]
 
 
-def verify_release(path, key, values, state):
-    manifest = Path(str(path) + '.json')
-    try:
-        data = manifest.read_bytes()
-        public = load_pem_public_key(key.encode())
-        if not isinstance(public, Ed25519PublicKey):
-            raise ValueError('Expected an Ed25519 release key')
-        public.verify(Path(str(manifest) + '.sig').read_bytes(), data)
-        release = json.loads(data)
-    except (OSError, ValueError, InvalidSignature) as exc:
-        raise click.ClickException('Cannot verify signed tRoot metadata. Obtain the approved blob and sidecars.') from exc
-    if not path.is_file() or not path.stat().st_size or path.suffix != '.be':
-        raise click.ClickException('Expected a nonempty local tRoot .be file.')
-    digest = hashlib.sha256()
-    with path.open('rb') as blob:
-        for block in iter(lambda: blob.read(1024 * 1024), b''):
-            digest.update(block)
-    digest = digest.hexdigest()
-    expected = {k: values[k] for k in ('serial', 'model', 'hwrevision', 'tool_sha256', 'current')}
-    expected.update(schema='sima-troot-v1', sha256=digest, platform=state['active version'],
-                    fallback=state['fallback version'])
-    if not isinstance(release, dict) or not isinstance(release.get('target'), str):
-        raise click.ClickException('Invalid tRoot release metadata.')
-    destination = release.pop('target')
-    if release != expected:
-        raise click.ClickException('Blob, device, tool or firmware transition differs from the signed approval.')
-    current_release, current_build = version(values['current'])
-    new_release, new_build = version(destination)
-    if new_release < current_release or new_build <= current_build:
-        raise click.ClickException('tRoot downgrade or reinstall refused.')
-    return digest, destination
-
-
 def recheck(values):
     return LOCK + ''.join(
         f'actual=$({cmd})\n[ "$actual" = {shlex.quote(values[name])} ] || '
@@ -132,20 +96,20 @@ echo verified >result
 """
 
 
-def program(target, path, values, digest):
+def program(target, image, values):
     staging = target.run('set -eu; d=$(mktemp -d /tmp/sima-troot.XXXXXXXX); '
                          'chown "${SUDO_UID:-0}:${SUDO_GID:-0}" "$d"; echo "$d"')
     if not re.fullmatch(r'/tmp/sima-troot\.[a-zA-Z0-9]+', staging):
         raise click.ClickException('Unexpected upload directory.')
     try:
-        target.transfer(str(path), staging + '/blob')
+        target.transfer(image.path, staging + '/blob')
         directory = target.run('set -eu; d=$(mktemp -d /run/sima-troot.XXXXXXXX); '
                                f'install -m 600 {staging}/blob "$d/troot_blob.be"; echo "$d"')
     finally:
         target.run(f'rm -rf -- {staging}')
     if not re.fullmatch(r'/run/sima-troot\.[a-zA-Z0-9]+', directory):
         raise click.ClickException('Unexpected SPI work directory.')
-    worker = flash_script(directory, values, digest, path.stat().st_size)
+    worker = flash_script(directory, values, image.sha256, image.size)
     click.echo(f'Programming once. Diagnostics on the board: {directory}/flash.log and tool.log')
     try:
         # Pass a script file so systemd cannot expand shell variables in the command.
@@ -165,7 +129,7 @@ def program(target, path, values, digest):
                                    f'Save logs in {directory} and contact support.') from exc
 
 
-def verify_boot(ip, passwd, before, state, destination):
+def verify_boot(ip, passwd, before, state):
     deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
         time.sleep(5)
@@ -181,27 +145,33 @@ def verify_boot(ip, passwd, before, state, destination):
             if peer:
                 peer.close()
         if (any(after[k] != before[k] for k in ('serial', 'model', 'hwrevision'))
-                or after['current'] != destination
                 or any(boot[k] != state[k] for k in ('running slot', 'active version', 'fallback version'))):
-            raise click.ClickException('Unexpected device, tRoot build or OS slots after reboot. Contact support.')
-        click.echo('Verified new tRoot build, normal boot and unchanged OS slot and versions.')
+            raise click.ClickException('Unexpected device or OS slots after reboot. Contact support.')
+        click.echo(f"Running tRoot after reboot: {after['current']}")
+        old_release, old_build = version(before['current'])
+        new_release, new_build = version(after['current'])
+        if new_release < old_release or new_build <= old_build:
+            raise click.ClickException('No newer tRoot build observed. Check the running firmware before proceeding.')
+        click.echo('Verified normal boot and unchanged OS slot and versions. '
+                   'Compare the reported tRoot build with the intended release.')
         return
     raise click.ClickException('Could not verify activation after reboot. Inspect the board before proceeding.')
 
 
 def update_troot(filename, ip, passwd, auto_confirm, accept_risk, dryrun, reboot):
     click.echo(WARNING)
-    path = Path(filename)
+    if Path(filename).suffix != '.be':
+        raise click.UsageError('Expected a local tRoot .be file.')
+    image = load_user_file(filename)
     target = Target(ip, passwd, strict=True)
     try:
         target.run(PREFLIGHT + LOCK)
         values, state = snapshot(target)
-        key = target.run(f'cat {KEY}')
-        digest, destination = verify_release(path, key, values, state)
-        label = f"{ip or 'local'} ({values['model']}, serial {values['serial']})"
+        version(values['current'])  # Require an identifiable running release before programming.
+        label = f"{ip or 'local'} ({values['model']}, serial {values['serial']}, hardware {values['hwrevision']})"
         click.echo(f"Target: {label}\neLxr: {state['active version']} slot {state['running slot']}\n"
-                   f"Current tRoot: {values['current']}\nProposed tRoot: {destination}\n"
-                   f"Source: {path} SHA-256 {digest}\nAutomatic reboot: {reboot}")
+                   f"Current tRoot: {values['current']}\nTarget build unknown from raw blob\n"
+                   f"Source: {image.path} ({image.size} bytes) SHA-256 {image.sha256}\nAutomatic reboot: {reboot}")
         if dryrun:
             click.echo('Dry run complete. No flash or reboot.')
             return
@@ -210,7 +180,7 @@ def update_troot(filename, ip, passwd, auto_confirm, accept_risk, dryrun, reboot
                 raise click.UsageError('--yes also requires --accept-troot-risk for standalone SPI programming.')
         else:
             click.confirm(f'Accept boot failure risk and program tRoot on {label}?', default=False, abort=True)
-        program(target, path, values, digest)
+        program(target, image, values)
         click.echo('SPI readback verified. Activation requires reboot.')
         if reboot:
             try:
@@ -224,4 +194,4 @@ def update_troot(filename, ip, passwd, auto_confirm, accept_risk, dryrun, reboot
     finally:
         target.close()
     if reboot and ip:
-        verify_boot(ip, passwd, values, state, destination)
+        verify_boot(ip, passwd, values, state)

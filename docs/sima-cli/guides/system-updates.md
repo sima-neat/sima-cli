@@ -17,7 +17,7 @@ APT. This path never reads `releases.json` and does not accept release-channel
 selectors. To move from eLxr 2.1.3 to 3.0+, follow the
 [Convert from 2.1.3 to 3.0.0](https://developer.sima.ai/hardware/reference/tech-notes/convert-2-1-3-to-3-0-0) guide.
 
-## Standalone tRoot update on qualified Modalix eLxr 3.0+ boards
+## Standalone tRoot update on Modalix eLxr 3.0+ boards
 
 > **Warning — updating tRoot alone can prevent both OS slots from booting.**
 > This operation writes boot-critical SPI firmware while leaving eLxr in place.
@@ -25,15 +25,17 @@ selectors. To move from eLxr 2.1.3 to 3.0+, follow the
 > external SPI programmer. Stop applications and provide stable power. Never
 > reboot, power off or disconnect while programming or verifying.
 
-Use this path only with a device-specific approval from the firmware release
-team. A bare Net Boot blob or a checksum alone cannot authorize a write.
-This workflow requires a provisioned release key and signed sidecars. The CLI
-does not install a trust key or assume any existing device is qualified.
+Supply the same local `troot_blob.be` used by Net Boot. No additional signing
+key or approval files are required. Use only a trusted image intended for your
+board, carrier, secure-boot configuration and installed OS versions. The CLI
+cannot authenticate the raw blob, determine its build or prevent a downgrade
+before writing. A wrong signing key can prevent boot. Compare the displayed
+SHA-256 with a trusted release digest when available. Transfer checks and SPI
+readback check the bytes written, not firmware authenticity or compatibility.
 
-Keep `troot_blob.be`, `troot_blob.be.json` and `troot_blob.be.json.sig` together
-on the machine running the CLI. For a remote board, first verify its SSH host
-key independently and save it in your known hosts. Omit `--ip` when running
-on the board. Preview the exact target, OS slot and transition before applying.
+For a remote board, first verify its SSH host key independently and save it
+in your known hosts. Omit `--ip` when running on the board. Check the board
+identity, current firmware, OS slot and blob digest before applying.
 
 ```bash
 sima-cli update --ip 192.0.2.1 --troot_only --troot_file ./troot_blob.be --dryrun
@@ -56,27 +58,9 @@ tRoot build, normal boot state and unchanged OS slot and versions. For local
 or manual reboots, compare `sudo simaai-trootctl version` and
 `sima-cli update --inspect` with the preview after startup.
 
-### Release approval format for phase 1
-
-The proposed trust anchor is an independently provisioned Ed25519 public key
-in PEM format at `/etc/sima/troot-release.pem` on the board. The detached
-`.json.sig` is the raw Ed25519 signature over the exact JSON file bytes.
-The JSON object has the following string fields, with no extra fields.
-
-| Fields | Required values |
-| --- | --- |
-| `schema`, `sha256` | `sima-troot-v1` and lowercase SHA-256 of the blob |
-| `serial`, `model`, `hwrevision` | Device-tree serial number and model, and the contents of `/etc/hwrevision` |
-| `tool_sha256` | Lowercase SHA-256 of the qualified `/usr/bin/simaai-trootctl` |
-| `platform`, `fallback` | Exact active and fallback versions from `simaai-ab-info` |
-| `current`, `target` | Exact current and expected `simaai-trootctl version` output, including release, Git and build lines, without trailing newlines |
-
-Release engineering must confirm the carrier and hardware revision for the
-serial number, both OS versions, supported boot chain, anti-rollback policy
-and recovery procedure before signing. Do not issue approvals for ambiguous
-hardware identities or unqualified tool versions. The CLI additionally
-rejects lower releases, non-increasing build times, unknown or unhealthy
-slots, pending activation and rollback boots.
+Compare the running tRoot build with the intended release. Remote automatic
+verification flags a lower release or a build timestamp that did not advance.
+This check occurs after reboot and cannot prevent an incompatible flash.
 
 ## Internal daily updates on eLxr 3.0+
 

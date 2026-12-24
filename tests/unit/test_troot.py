@@ -1,17 +1,12 @@
 """Standalone eLxr SPI updates. All hardware operations are simulated."""
 import hashlib
-import json
 import shlex
 import subprocess
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import click
 import pytest
 from click.testing import CliRunner
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
 from sima_cli.cli import main
 from sima_cli.update import swu, troot
 
@@ -33,50 +28,34 @@ BOARD = ('modalix', '3.0.1', '', False, 'elxr')
 
 @pytest.fixture
 def release(tmp_path):
-    key = Ed25519PrivateKey.generate()
-    pem = key.public_key().public_bytes(serialization.Encoding.PEM,
-                                       serialization.PublicFormat.SubjectPublicKeyInfo).decode()
-    path = tmp_path / 'test blob.be'
+    path = tmp_path / 'troot_blob.be'
     path.write_bytes(b'test firmware')
-    metadata = {k: v for k, v in VALUES.items() if k not in ('state', 'boot_id')}
-    metadata.update(schema='sima-troot-v1', sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
-                    platform='3.0.1_master_B1234', fallback='3.0.0_master_B1111', target=DEST)
-
-    def sign(**changes):
-        data = json.dumps(dict(metadata, **changes)).encode()
-        Path(str(path) + '.json').write_bytes(data)
-        Path(str(path) + '.json.sig').write_bytes(key.sign(data))
-    sign()
-    return path, pem, sign
+    return path
 
 
-def board(pem, values=VALUES):
+def board(values=VALUES):
     device = MagicMock()
     outputs = {cmd: values[name] for name, cmd in troot.PROBES.items()}
-    outputs[f'cat {troot.KEY}'] = pem
     device.run.side_effect = lambda cmd: outputs.get(cmd, '')
     return device
 
 
-@pytest.mark.parametrize('change', [
-    {'serial': 'other'}, {'model': 'other'}, {'hwrevision': 'other'}, {'tool_sha256': 'x'},
-    {'current': 'other'}, {'platform': 'other'}, {'fallback': 'other'}, {'target': 'unknown'},
-    {'target': 'release: 3.2.1\nbuild: 20261210-090000'}, {'target': VALUES['current']},
-    {'target': 'release: 3.3.1\nbuild: 20261101-000000'}, {'sha256': '0' * 64},
-])
-def test_signed_but_unqualified(release, change):
-    path, pem, sign = release
-    sign(**change)
-    with pytest.raises(click.ClickException):
-        troot.verify_release(path, pem, *troot.snapshot(board(pem)))
+@pytest.mark.parametrize('name,data', [('missing.be', None), ('empty.be', b''), ('system.swu', b'bad')])
+def test_bad_file_stops_before_programming(tmp_path, name, data):
+    path = tmp_path / name
+    if data is not None:
+        path.write_bytes(data)
+    with patch.object(troot, 'Target') as connect, pytest.raises(click.ClickException):
+        troot.update_troot(str(path), None, '', True, True, False, False)
+    connect.assert_not_called()
 
 
-@pytest.mark.parametrize('suffix', ['', '.json', '.json.sig'])
-def test_modified_release_rejected(release, suffix):
-    path, pem, _ = release
-    Path(str(path) + suffix).write_bytes(b'invalid')
-    with pytest.raises(click.ClickException):
-        troot.verify_release(path, pem, *troot.snapshot(board(pem)))
+@pytest.mark.parametrize('field', ['serial', 'model', 'hwrevision', 'tool_sha256', 'current', 'boot_id'])
+def test_missing_identity_stops_before_programming(release, field):
+    with patch.object(troot, 'Target', return_value=board(dict(VALUES, **{field: ''}))), \
+            patch.object(troot, 'program') as program, pytest.raises(click.ClickException):
+        troot.update_troot(str(release), None, '', True, True, False, False)
+    program.assert_not_called()
 
 
 @pytest.mark.parametrize('old,new', [
@@ -86,7 +65,7 @@ def test_modified_release_rejected(release, suffix):
 ])
 def test_unhealthy_state(old, new):
     with pytest.raises(click.ClickException):
-        troot.snapshot(board('', dict(VALUES, state=STATE.replace(old, new))))
+        troot.snapshot(board(dict(VALUES, state=STATE.replace(old, new))))
 
 
 @pytest.mark.parametrize('remote', [True, False])
@@ -96,8 +75,8 @@ def test_unhealthy_state(old, new):
     (['--reboot'], 'y\n', True, True),
 ])
 def test_cli(release, remote, options, answer, success, write):
-    path, pem, _ = release
-    device = board(pem)
+    path = release
+    device = board()
     args = ['update', '-t', '--troot_file', str(path)] + options
     if remote:
         args += ['--ip', '192.0.2.1']
@@ -111,6 +90,9 @@ def test_cli(release, remote, options, answer, success, write):
         result = CliRunner().invoke(main, args, input=answer, obj={})
     assert (result.exit_code == 0) == success, result.output
     assert 'External SPI recovery' in result.output and '401234' in result.output
+    assert 'cannot verify its signature' in result.output and 'downgrade' in result.output
+    assert hashlib.sha256(path.read_bytes()).hexdigest() in result.output
+    assert not any('.pem' in c.args[0] for c in device.run.call_args_list)
     assert connect.call_args.kwargs['strict']
     assert program.call_count == int(write)
     reboot = write and '--reboot' in options
@@ -145,17 +127,19 @@ def test_blob_never_falls_through(info):
 
 @pytest.mark.parametrize('outcome', ['failed', 'timeout', 'disconnect', 'verified'])
 def test_detached_worker_never_replays(release, outcome):
-    path, _, _ = release
+    image = troot.load_user_file(str(release))
     device = MagicMock()
     device.run.side_effect = ['/tmp/sima-troot.12345678', '/run/sima-troot.12345678', '', '',
                               EOFError() if outcome == 'disconnect' else outcome]
     with patch.object(troot.time, 'sleep'), patch.object(troot.time, 'monotonic',
                                                        side_effect=[0, 301 if outcome == 'timeout' else 1]):
         if outcome == 'verified':
-            troot.program(device, path, VALUES, 'a' * 64)
+            troot.program(device, image, VALUES)
         else:
             with pytest.raises(click.ClickException, match='Do not reboot or retry'):
-                troot.program(device, path, VALUES, 'a' * 64)
+                troot.program(device, image, VALUES)
+    device.transfer.assert_called_once_with(image.path, '/tmp/sima-troot.12345678/blob')
+    assert image.sha256 in device.run.call_args_list[3].args[0]
     assert sum('systemd-run' in c.args[0] for c in device.run.call_args_list) == 1
 
 
@@ -186,15 +170,16 @@ def test_worker_executes_only_verified_blob(tmp_path, monkeypatch, failure):
 
 
 @pytest.mark.parametrize('changes', [{'serial': 'other'}, {'current': VALUES['current']},
+                                     {'current': DEST.replace('3.3.0', '3.2.1')},
                                      {'state': STATE.replace('3.0.1', '3.0.2')}, {}])
 def test_verify_activation(changes):
     after = dict(VALUES, boot_id='second', current=DEST)
     after.update(changes)
-    with patch.object(troot, 'Target', side_effect=[board(''), board('', after)]), \
+    with patch.object(troot, 'Target', side_effect=[board(), board(after)]), \
             patch.object(troot.time, 'sleep'):
-        args = ('192.0.2.1', '', VALUES, troot.parse_state(STATE), DEST)
+        args = ('192.0.2.1', '', VALUES, troot.parse_state(STATE))
         if changes:
-            with pytest.raises(click.ClickException, match='Unexpected'):
+            with pytest.raises(click.ClickException, match='Unexpected|No newer'):
                 troot.verify_boot(*args)
         else:
             troot.verify_boot(*args)

@@ -20,7 +20,7 @@ sima-cli update [OPTIONS] [VERSION_OR_URL]
 | `-p, --passwd` | Password for remote board SSH or local ELXR sudo authentication. (default: edgeai) |
 | `--flavor` | Firmware flavor: 'full' image supports NVMe and GUI on Modalix DevKit. This option is deprecated for 2.0 and above (default: auto) |
 | `-f, --force` | If the internal mirror is unreachable, fall back to the external pre-release mirror (eLxr only). eLxr 3.0+ still verifies signed full-system bundles. On eLxr 2.1, this disables repository signature verification and, without --internal, selects the mirror directly. |
-| `-t, --troot_only` | Update only tRoot for Yocto conversion or qualified eLxr 3.0+ devices with --troot_file. Incompatible SPI firmware can prevent boot. OS rollback may not help and external recovery may be required. |
+| `-t, --troot_only` | Update only tRoot for Yocto conversion or Modalix eLxr 3.0+ devices with --troot_file. Incompatible SPI firmware can prevent boot. OS rollback may not help and external recovery may be required. |
 | `--dryrun` | For eLxr, preview an update, slot swap, or overlay reset without making changes. |
 | `--inspect` | Show eLxr 3.0+ A/B slots and overlay customizations without updating (local or --ip). |
 | `--reset-overlay` | Discard local overlay software and settings without updating firmware; reboot to use the clean system (eLxr 3.0+). |
@@ -30,7 +30,7 @@ sima-cli update [OPTIONS] [VERSION_OR_URL]
 | `--reboot` | Reboot after successful eLxr 3.0+ installation, slot selection, or overlay reset. |
 | `--accept-troot-risk` | With --yes and eLxr --troot_only, acknowledge possible boot failure and external SPI recovery. |
 | `--spi-flash` | Program the Modalix tRoot SPI flash through a Total Phase Aardvark adapter from a Windows, macOS or Linux PC, instead of updating a running board. |
-| `--troot_file` | Use a local troot_blob.be with --spi-flash or eLxr --troot_only. The latter requires signed .json and .json.sig sidecars. |
+| `--troot_file` | Use a local troot_blob.be with --spi-flash or eLxr --troot_only. Use a trusted, compatible image. The CLI cannot check the blob signature. |
 | `--port` | With --spi-flash, the Aardvark port to use. Default: the only connected adapter. |
 | `--no-verify` | With --spi-flash, skip reading the flash back to verify it. |
 | `--retry` | With --spi-flash, SPI transfer retries before restarting from chip erase. (default: 10) |
@@ -56,10 +56,10 @@ Usage: sima-cli update [OPTIONS] [VERSION_OR_URL]
   eLxr 3.0+ uses signed full-system SWU bundles. Use --inspect for A/B state,
   --ip for remote updates, and --reboot to reboot after installation.
 
-  For a qualified eLxr 3.0+ board, preview a standalone SPI update with sima-
-  cli update --troot_only --troot_file ./troot_blob.be --dryrun. Stop
-  applications and keep power connected through verification. If the outcome
-  is uncertain, do not reboot or retry. Save logs and contact support.
+  For a Modalix eLxr 3.0+ board, preview a standalone SPI update with sima-cli
+  update --troot_only --troot_file ./troot_blob.be --dryrun. Stop applications
+  and keep power connected through verification. If the outcome is uncertain,
+  do not reboot or retry. Save logs and contact support.
 
   Use --reset-overlay to discard local software and settings without updating
   firmware or switching slots. Save needed files first; the saved inventory
@@ -225,10 +225,10 @@ Options:
                                  without --internal, selects the mirror
                                  directly.
   -t, --troot_only               Update only tRoot for Yocto conversion or
-                                 qualified eLxr 3.0+ devices with
-                                 --troot_file. Incompatible SPI firmware can
-                                 prevent boot. OS rollback may not help and
-                                 external recovery may be required.
+                                 Modalix eLxr 3.0+ devices with --troot_file.
+                                 Incompatible SPI firmware can prevent boot.
+                                 OS rollback may not help and external
+                                 recovery may be required.
   --dryrun                       For eLxr, preview an update, slot swap, or
                                  overlay reset without making changes.
   --inspect                      Show eLxr 3.0+ A/B slots and overlay
@@ -259,8 +259,9 @@ Options:
                                  macOS or Linux PC, instead of updating a
                                  running board.
   --troot_file PATH              Use a local troot_blob.be with --spi-flash or
-                                 eLxr --troot_only. The latter requires signed
-                                 .json and .json.sig sidecars.
+                                 eLxr --troot_only. Use a trusted, compatible
+                                 image. The CLI cannot check the blob
+                                 signature.
   --port N                       With --spi-flash, the Aardvark port to use.
                                  Default: the only connected adapter.  [x>=0]
   --no-verify                    With --spi-flash, skip reading the flash back

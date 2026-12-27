@@ -1963,13 +1963,26 @@ def test_list_json_reads_a_published_version_and_names_it(options, params):
     }
 
 
-def test_list_reports_an_empty_published_version():
+@pytest.mark.parametrize(("args", "expected", "extra_responses"), [
+    (["list", "--platform-version", "3.0.0"], "platform version '3.0.0'", []),
+    (
+        ["list", "--platform-version", "3.0.0", "--core-version", "0.6.2", "--compiler-version", "3.0.1.0"],
+        "platform version '3.0.0', Neat Core version '0.6.2', compiler version '3.0.1.0'",
+        [FakeResponse(payload={"has_more": False, "models": []})],
+    ),
+    (
+        ["list", "--compiler-version", "9.9.9.9"],
+        "branch 'main', compiler version '9.9.9.9'",
+        [FakeResponse(payload={"has_more": False, "models": []})],
+    ),
+])
+def test_list_reports_an_empty_published_version(args, expected, extra_responses):
     result = _invoke_models(
-        FakeSession([FakeResponse(payload=_version_catalog())]), ["list", "--platform-version", "3.0.0"],
+        FakeSession([FakeResponse(payload=_version_catalog()), *extra_responses]), args,
     )
 
     assert result.exit_code == 0, result.output
-    assert "No completed model builds match platform version '3.0.0'" in result.output
+    assert f"No completed model builds match {expected} and the requested query." in result.output
 
 
 def test_download_reads_a_published_version():
@@ -1983,6 +1996,56 @@ def test_download_reads_a_published_version():
     assert [(url, kwargs["params"]) for url, kwargs in session.calls] == [
         (CATALOG_URL, {"platform_version": "3.0.0", "neat_core_version": "1.2.0"}),
     ]
+
+
+def test_download_downloads_a_model_from_a_published_version(tmp_path):
+    content = b"published-model-bytes"
+    sha256 = hashlib.sha256(content).hexdigest()
+    run = {
+        "id": "run-pub-1",
+        "status": "completed",
+        "run_type": "model_package",
+        "metadata": {
+            "model_id": "densenet_121",
+            "build_profile_id": "int8",
+            "package_id": "default",
+        },
+    }
+    artifact = {
+        "name": "package",
+        "artifact_type": "model-package",
+        "size_bytes": len(content),
+        "sha256": sha256,
+    }
+    session = FakeSession([
+        FakeResponse(payload=_version_catalog([_packaged_model("densenet_121", "run-pub-1")])),
+        FakeResponse(payload={"run": run, "artifacts": [artifact]}),
+        FakeResponse(payload={"artifact": {
+            "download_url": "https://download.example/densenet_121_int8_default.zip",
+            "s3_key": "models/published/densenet_121_int8_default.zip",
+        }}),
+        FakeResponse(content=content),
+    ])
+    args = [
+        "download", "--platform-version", "3.0.0", "--core-version", "1.2.0",
+        "--id", "densenet_121", "--variant", "int8", "--output", str(tmp_path), "--json",
+    ]
+
+    result = _invoke_models(session, args)
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    expected_path = tmp_path / "densenet_121" / "int8" / "densenet_121_int8_default.zip"
+    assert payload["run_id"] == "run-pub-1"
+    assert payload["model_id"] == "densenet_121"
+    assert payload["variant_id"] == "int8"
+    assert payload["path"] == str(expected_path)
+    assert payload["sha256"] == sha256
+    assert expected_path.read_bytes() == content
+    assert session.calls[0] == (
+        CATALOG_URL,
+        {"params": {"platform_version": "3.0.0", "neat_core_version": "1.2.0"}, "timeout": (5.0, 60.0)},
+    )
 
 
 @pytest.mark.parametrize(("args", "message"), [
@@ -2006,13 +2069,15 @@ def test_version_options_reject_conflicting_sources_before_any_request(args, mes
     assert session.calls == []
 
 
-@pytest.mark.parametrize(("options", "requested"), [
-    (["--platform-version", "9.9.9"], "platform version '9.9.9'"),
+@pytest.mark.parametrize(("options", "expected_prefix", "expects_core_hint"), [
+    (["--platform-version", "9.9.9"], "No default published model catalog for platform version '9.9.9'", True),
     (["--platform-version", "9.9.9", "--core-version", "1.2.0"],
-     "platform version '9.9.9', Neat Core version '1.2.0'"),
+     "No published model catalog for platform version '9.9.9', Neat Core version '1.2.0'", False),
 ])
 @pytest.mark.parametrize("json_output", [True, False])
-def test_unpublished_version_is_reported_as_version_not_found(options, requested, json_output):
+def test_unpublished_version_is_reported_as_version_not_found(
+    options, expected_prefix, expects_core_hint, json_output,
+):
     session = FakeSession([FakeResponse(
         status_code=404, payload={"error": {"code": "catalog_selection_not_found", "message": "Unavailable"}},
     )])
@@ -2027,8 +2092,9 @@ def test_unpublished_version_is_reported_as_version_not_found(options, requested
         message = error["message"]
     else:
         message = result.output
-    assert f"No published model catalog for {requested} at {PRODUCTION_BASE_URL}" in message
+    assert f"{expected_prefix} at {PRODUCTION_BASE_URL}" in message
     assert "sima-cli models versions" in message
+    assert ("--core-version" in message) is expects_core_hint
 
 
 def test_ambiguous_version_is_reported_as_ambiguous_version():
@@ -2172,8 +2238,8 @@ def _filters(*selections):
 
 def test_versions_prints_a_table_of_published_versions():
     session = FakeSession([FakeResponse(payload=_filters(
-        _published_version("3.0.0", "1.3.0", ["3.0.0.2"]),
-        _published_version("3.0.0", "1.2.0", ["3.0.0.1", "3.0.0.2"], is_default=True),
+        _published_version("3.0.0", "0.10.0", ["3.0.0.2"]),
+        _published_version("3.0.0", "0.6.2", ["3.0.0.1", "3.0.0.2"], is_default=True),
         _published_version("2.1.3", "0.5.0", ["2.1.3.0"], retired=True),
     ))])
 
@@ -2184,8 +2250,8 @@ def test_versions_prints_a_table_of_published_versions():
     lines = result.output.splitlines()
     assert lines[0].split() == ["Platform", "Neat", "Core", "Compilers", "Default"]
     assert [line.split() for line in lines[2:]] == [
-        ["3.0.0", "1.2.0", "3.0.0.1,", "3.0.0.2", "yes"],
-        ["3.0.0", "1.3.0", "3.0.0.2"],
+        ["3.0.0", "0.6.2", "3.0.0.1,", "3.0.0.2", "yes"],
+        ["3.0.0", "0.10.0", "3.0.0.2"],
     ]
 
 

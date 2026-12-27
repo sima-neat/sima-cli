@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import threading
@@ -179,6 +180,15 @@ def _benchmark_fingerprints(
 def _version_label(platform_version: str, core_version: Optional[str]) -> str:
     label = f"platform version {platform_version!r}"
     return label if core_version is None else f"{label}, Neat Core version {core_version!r}"
+
+
+def _version_sort_key(value: Any) -> Tuple[Tuple[int, Any], ...]:
+    """Split digits from text so versions like 0.10.0 sort after 0.6.2."""
+    return tuple(
+        (0, int(part)) if part.isdigit() else (1, part)
+        for part in re.split(r"(\d+)", str(value or ""))
+        if part
+    )
 
 
 def _profiles_built_with(model: Dict[str, Any], compiler_version: str) -> List[str]:
@@ -571,7 +581,10 @@ class RegistryClient:
             raise ModelRegistryError("The registry did not return a list of published versions.")
         return sorted(
             (item for item in selections if isinstance(item, dict) and not item.get("retired")),
-            key=lambda item: (str(item.get("platform_version")), str(item.get("neat_core_version"))),
+            key=lambda item: (
+                _version_sort_key(item.get("platform_version")),
+                _version_sort_key(item.get("neat_core_version")),
+            ),
         )
 
     def _branch_catalog(self, branch: str) -> Dict[str, Any]:
@@ -607,15 +620,22 @@ class RegistryClient:
                 raise
             raise ModelRegistryError(
                 f"Several Neat Core revisions are published as {label} at {self.base_url} (HTTP 409); "
-                "the registry cannot choose one.",
+                "the registry cannot choose one. Run sima-cli models versions --json to inspect them.",
                 code="ambiguous_version",
             ) from exc
         if payload is None:
-            raise ModelRegistryError(
-                f"No published model catalog for {label} at {self.base_url} (HTTP 404). "
-                "Run sima-cli models versions to list the published versions.",
-                code="version_not_found",
-            )
+            if core_version is None:
+                message = (
+                    f"No default published model catalog for {label} at {self.base_url} (HTTP 404). "
+                    "The platform may not be published or may have no default; "
+                    "run sima-cli models versions or pass --core-version."
+                )
+            else:
+                message = (
+                    f"No published model catalog for {label} at {self.base_url} (HTTP 404). "
+                    "Run sima-cli models versions to list the published versions."
+                )
+            raise ModelRegistryError(message, code="version_not_found")
         selection = payload.get("selection")
         if not isinstance(selection, dict) or not selection.get("id"):
             raise ModelRegistryError("The registry did not identify the published version it returned.")

@@ -98,6 +98,20 @@ def _catalog_source(client: RegistryClient, branch: Optional[str]) -> Dict[str, 
     }
 
 
+def _list_source_label(
+    branch: Optional[str],
+    platform_version: Optional[str],
+    core_version: Optional[str],
+    compiler_version: Optional[str],
+) -> str:
+    parts = [f"branch {branch!r}" if branch else f"platform version {platform_version!r}"]
+    if core_version is not None:
+        parts.append(f"Neat Core version {core_version!r}")
+    if compiler_version is not None:
+        parts.append(f"compiler version {compiler_version!r}")
+    return ", ".join(parts)
+
+
 def _is_interactive() -> bool:
     return sys.stdin.isatty()
 
@@ -359,7 +373,7 @@ def list_command(
             echo_json({**_catalog_source(client, branch), **compiler, "query": query, "models": runs})
             return
         if not runs:
-            source = f"branch {branch!r}" if branch else f"platform version {platform_version!r}"
+            source = _list_source_label(branch, platform_version, core_version, compiler_version)
             click.echo(f"No completed model builds match {source} and the requested query.")
             return
         if not _is_interactive():

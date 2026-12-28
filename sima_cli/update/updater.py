@@ -344,6 +344,7 @@ def _download_image(
     flavor: str = 'headless',
     swtype: str = 'yocto',
     destination_dir: Optional[str] = None,
+    include_emmc: bool = True,
 ):
     """
     Download or use a firmware image for the specified board and version or file path.
@@ -354,6 +355,8 @@ def _download_image(
         internal (bool): Whether to use internal Artifactory resources.
         flavor (str): Flavor of the image, can be headless or full, supported for Modalix only.
         swtype (str): Type of the image, can be yocto or elxr, supported for all H/W platforms. 
+        include_emmc (bool): For eLxr netboot, also fetch the eMMC .img.gz. False fetches
+            only the minimal TFTP archive (used by the tRoot SPI flash path).
 
     Notes:
         - If a local file is provided, it skips downloading.
@@ -367,7 +370,7 @@ def _download_image(
             filelist = _extract_required_files(version_or_url, board, update_type, flavor)
             
             # In the case of eLxr conversion, add the root file system image that is locally available.
-            if update_type == "netboot" and swtype == "elxr":
+            if update_type == "netboot" and swtype == "elxr" and include_emmc:
                 # Normalize the file path so bare filenames work properly
                 abs_path = os.path.abspath(version_or_url)
                 local_dir = os.path.dirname(abs_path)
@@ -420,7 +423,7 @@ def _download_image(
         extracted_files = _extract_required_files(firmware_path, board, update_type, flavor)
 
         # If internal, netboot and elxr, we need to download some additional files to prepare for eMMC flash.
-        if update_type == "netboot" and swtype == "elxr":
+        if update_type == "netboot" and swtype == "elxr" and include_emmc:
             base_url = os.path.dirname(image_url)
 
             if internal:
@@ -628,6 +631,7 @@ def download_image(
     allow_daily_fallback: bool = False,
     destination_dir: Optional[str] = None,
     reference_is_resolved: bool = False,
+    include_emmc: bool = True,
 ):
     """
     Download and extract a firmware image for a specified board.
@@ -641,6 +645,7 @@ def download_image(
         flavor (str): Flavor of the image, can be headless or full.
         destination_dir (str): Optional managed directory for downloaded and extracted files.
         reference_is_resolved (bool): Skip version selection when the caller already resolved it.
+        include_emmc (bool): For eLxr netboot, also fetch the eMMC image (default).
 
     Returns:
         List[str]: Paths to the extracted image files.
@@ -655,6 +660,7 @@ def download_image(
             flavor,
             allow_daily_fallback=allow_daily_fallback,
             destination_dir=destination_dir,
+            **({} if include_emmc else {'include_emmc': False}),
         )
 
     if not reference_is_resolved:
@@ -675,6 +681,7 @@ def download_image(
         flavor=flavor,
         swtype=swtype,
         destination_dir=destination_dir,
+        **({} if include_emmc else {'include_emmc': False}),
     )
     return extracted_paths
 

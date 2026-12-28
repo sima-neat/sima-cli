@@ -233,6 +233,17 @@ def is_palette_sdk() -> bool:
     except Exception:
         return False
 
+def is_container() -> bool:
+    """
+    Check if this process runs inside a container: Docker, Podman, Kubernetes
+    or the Palette SDK.
+
+    Returns:
+        bool: True if running in a container, False otherwise.
+    """
+    return (os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
+            or bool(os.environ.get("KUBERNETES_SERVICE_HOST")) or is_palette_sdk())
+
 def get_environment_type() -> Tuple[str, str]:
     """
     Return the environment type and subtype as a tuple.

@@ -15,6 +15,7 @@ sima-cli cloudex login [OPTIONS]
 | Name | Description |
 | --- | --- |
 | `--environment` | Deployment to use: production (default) or staging. Selects the Developer Portal and Arthas, or Vulcan with -i. |
+| `--device-code` | Sign in by approving a code in a browser on any computer (requires -i, where it is automatic over SSH, in a container or without a browser). |
 
 ## Arguments
 
@@ -32,5 +33,9 @@ Options:
                                   Deployment to use: production (default) or
                                   staging. Selects the Developer Portal and
                                   Arthas, or Vulcan with -i.
+  --device-code                   Sign in by approving a code in a browser on
+                                  any computer (requires -i, where it is
+                                  automatic over SSH, in a container or
+                                  without a browser).
   --help                          Show this message and exit.
 ```

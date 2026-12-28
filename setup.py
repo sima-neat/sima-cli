@@ -27,6 +27,9 @@ setup(
         "huggingface-hub>=0.34.0,<2.0; python_version < '3.10'",
         "rich>=13.7,<14.0"
     ],
+    extras_require={
+        "aardvark": ["aardvark_py>=5.40"],
+    },
     entry_points={
         "console_scripts": [
             "sima-cli=sima_cli.__main__:main"

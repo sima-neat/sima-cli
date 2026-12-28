@@ -1489,9 +1489,25 @@ def _allocation_profile(api, allocation_id, timeout=180):
             time.sleep(2)
 
 
-def _neatops_login(api):
-    api.login(lambda url: console.print("Open this URL in a browser on this computer:\n" + url, markup=False, soft_wrap=True))
-    console.print("[green]Signed in to NeatOps ({})[/green]".format(api.environment))
+def _announce_neatops_login(url, user_code=None, expires_in=None):
+    if user_code is None:
+        console.print("Open this URL in a browser on this computer:\n" + url, markup=False, soft_wrap=True)
+        return
+    expiry = "{} minutes".format(int(expires_in // 60)) if expires_in >= 120 else "{} seconds".format(int(expires_in))
+    # Always stderr: an automatic sign-in must not mix with a command's result.
+    click.echo("Open this URL in a browser on any computer and sign in:\n" + url, err=True)
+    click.echo("Approve only if the page shows this code: " + click.style(user_code, fg="yellow", bold=True), err=True)
+    click.echo("The code expires in {}. Waiting for approval; press Ctrl+C to cancel.".format(expiry), err=True)
+
+
+def _neatops_login(api, device_code=False):
+    email = api.login(_announce_neatops_login, device_code=device_code)
+    console.print("[green]Signed in to NeatOps ({}){}[/green]".format(
+        api.environment, " as " + escape(email) if email else ""))
+    if email:
+        # A device code can be approved from another account than the one meant.
+        console.print("Not you? Run sima-cli -i cloudex logout{}.".format(_environment_suffix(api.environment)),
+                      markup=False, soft_wrap=True)
 
 
 def _neatops_api(environment):
@@ -1501,10 +1517,16 @@ def _neatops_api(environment):
 
 @cloudex_group.command("login")
 @_environment_option
-def login_command(environment):
+@click.option("--device-code", is_flag=True,
+              help="Sign in by approving a code in a browser on any computer (requires -i, where it is "
+                   "automatic over SSH, in a container or without a browser).")
+def login_command(environment, device_code):
     """Sign in to the Developer Portal, or the internal service with -i."""
     environment = _select_environment(environment)
     if not _internal_cloudex():
+        if device_code:
+            raise click.UsageError("--device-code requires -i. Without -i, sign-in uses the Developer Portal, "
+                                   "which already works with a code; run sima-cli cloudex login.")
         try:
             _developer_portal_login()
         except CloudExError as exc:
@@ -1513,7 +1535,7 @@ def login_command(environment):
                       "Connect to a DevKit allocated to you with sima-cli cloudex connect.")
         return
     try:
-        _neatops_login(NeatOps(environment))
+        _neatops_login(NeatOps(environment), device_code=device_code)
     except CloudExError as exc:
         raise click.ClickException(str(exc)) from exc
 

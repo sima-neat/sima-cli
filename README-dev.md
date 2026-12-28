@@ -290,6 +290,17 @@ and the pre-release notice go to stderr, leaving stdout parseable.
 Use `-i` together with `--environment staging` to select Vulcan staging.
 Production and staging credentials are stored separately. Login opens the browser on the same computer as the CLI and
 waits up to three minutes for the loopback callback on `127.0.0.1:47182`.
+
+A browser elsewhere cannot reach that callback, so the CLI signs in with a
+device code instead when it runs over SSH, in a container, without a browser or
+with `HEADLESS_CLIENT=1`, provided the dashboard advertises `auth.deviceLogin`
+in `/cli-config.json`. It prints a link, a code and the code's expiry to stderr:
+open the link on any computer, sign in, and approve only if the page shows the
+same code. `sima-cli -i cloudex login --device-code` selects this method on any
+machine and fails if the dashboard does not support it. NeatOps relays a
+one-time authorization code, never tokens; the PKCE verifier stays in the CLI,
+which exchanges the code with Cognito itself.
+
 Authentication uses authorization code with PKCE and the dashboard's active
 Cognito app client and SSO provider. The CLI stores tokens in a mode-0600 file
 under `~/.sima-cli/cloudex/`, refreshes them when needed, and never prints them.

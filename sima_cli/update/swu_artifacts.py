@@ -65,8 +65,11 @@ def _matching_builds(builds, requested):
     return [b for b in builds if requested.lower() in b['version'].lower()]
 
 
-def mirror_bundles(board, requested, netboot=False):
-    """Read complete SWU bundles or netboot artifact sets from the daily manifest."""
+def mirror_bundles(board, requested, netboot=False, include_emmc=True):
+    """Read complete SWU bundles or netboot artifact sets from the daily manifest.
+
+    For netboot, include_emmc=False does not require the palette eMMC image.
+    """
     try:
         with requests.Session() as session:
             tls.apply_policy(session)
@@ -89,7 +92,9 @@ def mirror_bundles(board, requested, netboot=False):
                 continue
             patterns = ([
                 r'artifacts/minimal/' + re.escape(board) + r'-tftp-boot-minimal\.tar\.gz',
+            ] + ([
                 r'artifacts/palette/elxr-palette-' + re.escape(board) + r'-[A-Za-z0-9_.-]+-arm64\.img\.gz',
+            ] if include_emmc else []) + [
                 r'artifacts/minimal/troot_blob\.be',
             ] if netboot else [
                 r'artifacts/palette/elxr-palette-' + re.escape(board) + r'-[A-Za-z0-9_.-]+\.swu',

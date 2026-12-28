@@ -639,6 +639,9 @@ def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, 
     if not is_elxr:
         version_or_url = resolve_version(version_or_url)
     
+    if is_elxr and troot_only:
+        click.secho("⚠️  Running update on eLxr with troot_only flag is not supported, this setting is ignored..", fg='yellow')
+
     click.echo(f"➡️  Updating with {version_or_url}")
 
     # Extract context and run update logic

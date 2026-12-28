@@ -783,7 +783,7 @@ def handle_update(requested, ip=None, passwd='edgeai', internal=False, auto_conf
     if fwtype == 'elxr' and not running:
         raise click.ClickException('Cannot determine the target eLxr firmware version.')
     if fwtype != 'elxr' or running < (3, 0, 0):
-        if troot_file is not None or accept_troot_risk or (fwtype == 'elxr' and troot_only):
+        if troot_file is not None or accept_troot_risk:
             raise click.UsageError('Standalone tRoot programming requires eLxr 3.0+.')
         explicit_swu = bool(requested and unquote(urlparse(requested).path).lower().endswith('.swu'))
         if fwtype == 'elxr' and (explicit_swu or reboot or signing_cert is not None or

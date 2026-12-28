@@ -119,6 +119,21 @@ def test_yocto_conversion_keeps_legacy_path():
     flash.assert_not_called()
 
 
+@pytest.mark.parametrize('local', [True, False])
+def test_elxr_2_without_file_keeps_legacy_path(local):
+    info = 'sima_cli.update.local.get_local_board_info' if local else 'sima_cli.update.remote.get_remote_board_info'
+    with patch('sima_cli.cli.check_for_update', return_value=False), \
+            patch('sima_cli.cli.is_devkit_running_elxr', return_value=local), \
+            patch('sima_cli.cli.resolve_version', return_value='2.1.3'), \
+            patch(info, return_value=('modalix', '2.1.3', '', False, 'elxr')), \
+            patch('sima_cli.cli.perform_update') as legacy, patch.object(troot, 'program') as flash:
+        result = CliRunner().invoke(main, ['update', '-t'] + ([] if local else ['--ip', '192.0.2.1']), obj={})
+    assert result.exit_code == 0, result.output
+    assert ('this setting is ignored' in result.output) == local
+    legacy.assert_called_once()
+    flash.assert_not_called()
+
+
 @pytest.mark.parametrize('info', [('modalix', '1.8.0', '', False, 'yocto'),
                                   ('modalix', '2.1.3', '', False, 'elxr'),
                                   ('other', '3.0.1', '', False, 'elxr'), ('', '', '', False, '')])

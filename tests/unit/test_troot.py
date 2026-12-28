@@ -1,5 +1,6 @@
 """Standalone eLxr SPI updates. All hardware operations are simulated."""
 import hashlib
+import os
 import shlex
 import subprocess
 from unittest.mock import MagicMock, patch
@@ -9,6 +10,7 @@ import pytest
 from click.testing import CliRunner
 from sima_cli.cli import main
 from sima_cli.update import swu, troot
+from sima_cli.update.swu_target import Target
 
 STATE = """active slot: A
 running slot: A
@@ -36,7 +38,8 @@ def release(tmp_path):
 def board(values=VALUES):
     device = MagicMock()
     outputs = {cmd: values[name] for name, cmd in troot.PROBES.items()}
-    device.run.side_effect = lambda cmd: outputs.get(cmd, '')
+    device.run.return_value = ''
+    device.capture.side_effect = outputs.__getitem__
     return device
 
 
@@ -129,8 +132,9 @@ def test_blob_never_falls_through(info):
 def test_detached_worker_never_replays(release, outcome):
     image = troot.load_user_file(str(release))
     device = MagicMock()
-    device.run.side_effect = ['/tmp/sima-troot.12345678', '/run/sima-troot.12345678', '', '',
-                              EOFError() if outcome == 'disconnect' else outcome]
+    device.run.return_value = ''
+    device.capture.side_effect = ['/tmp/sima-troot.12345678', '/run/sima-troot.12345678',
+                                  EOFError() if outcome == 'disconnect' else outcome]
     with patch.object(troot.time, 'sleep'), patch.object(troot.time, 'monotonic',
                                                        side_effect=[0, 301 if outcome == 'timeout' else 1]):
         if outcome == 'verified':
@@ -139,8 +143,8 @@ def test_detached_worker_never_replays(release, outcome):
             with pytest.raises(click.ClickException, match='Do not reboot or retry'):
                 troot.program(device, image, VALUES)
     device.transfer.assert_called_once_with(image.path, '/tmp/sima-troot.12345678/blob')
-    assert image.sha256 in device.run.call_args_list[3].args[0]
-    assert sum('systemd-run' in c.args[0] for c in device.run.call_args_list) == 1
+    launches = [c.args[0] for c in device.run.call_args_list if 'systemd-run' in c.args[0]]
+    assert len(launches) == 1 and image.sha256 in launches[0]
 
 
 @pytest.mark.parametrize('failure', ['busy', 'changed', 'checksum', 'exit', 'readback', None])
@@ -165,7 +169,9 @@ def test_worker_executes_only_verified_blob(tmp_path, monkeypatch, failure):
     stubs = 'flock() { return 0; }\npgrep() { return %d; }\n' % (0 if failure == 'busy' else 1)
     result = subprocess.run(['/bin/sh', '-c', stubs + worker], cwd=tmp_path)
     assert (result.returncode == 0) == (failure is None), (tmp_path / 'flash.log').read_text()
-    assert (tmp_path / 'result').read_text().strip() == ('failed' if failure else 'verified')
+    assert (tmp_path / 'result').read_text().strip() == (
+        'verified' if failure is None else 'failed' if failure in ('exit', 'readback') else 'not-written')
+    assert (tmp_path / 'attempt').exists() == (failure in ('exit', 'readback', None))
     assert (tmp_path / 'calls').exists() == (failure in ('exit', 'readback', None))
 
 
@@ -197,3 +203,86 @@ def test_strict_ssh_loads_known_hosts_without_auto_accepting():
         init_ssh_session('192.0.2.1', strict=True)
     client.return_value.load_system_host_keys.assert_called_once()
     client.return_value.set_missing_host_key_policy.assert_not_called()
+
+
+@pytest.mark.parametrize('log', ['Another update is running', OSError('connection lost')])
+def test_stop_before_programming_says_nothing_was_written(release, log):
+    device = MagicMock()
+    device.capture.side_effect = ['/tmp/sima-troot.12345678', '/run/sima-troot.12345678', 'not-written', log]
+    with patch.object(troot.time, 'sleep'), pytest.raises(click.ClickException) as error:
+        troot.program(device, troot.load_user_file(str(release)), VALUES)
+    assert 'This run wrote nothing to SPI' in error.value.message
+    assert 'Do not reboot' not in error.value.message
+    assert '/run/sima-troot.12345678/flash.log' in error.value.message
+    if isinstance(log, str):
+        assert log in error.value.message
+
+
+def test_verify_boot_waits_for_commands_that_are_not_ready():
+    starting = board(dict(VALUES, boot_id='second', current=DEST))
+    ready = starting.capture.side_effect
+
+    def not_ready(cmd):
+        if cmd == troot.PROBES['state']:
+            raise click.ClickException('Target command failed (exit 1).')
+        return ready(cmd)
+
+    starting.capture.side_effect = not_ready
+    with patch.object(troot, 'Target', side_effect=[
+            starting, board(dict(VALUES, boot_id='second', current=DEST))]) as connect, \
+            patch.object(troot.time, 'sleep'):
+        troot.verify_boot('192.0.2.1', '', VALUES, troot.parse_state(STATE))
+    assert connect.call_count == 2
+    starting.close.assert_called_once()
+
+
+def test_verify_boot_reports_the_last_failed_check():
+    unhealthy = board(dict(VALUES, boot_id='second', state=STATE.replace('rolled back: no', 'rolled back: yes')))
+    with patch.object(troot, 'Target', return_value=unhealthy), patch.object(troot.time, 'sleep'), \
+            patch.object(troot.time, 'monotonic', side_effect=[0, 1, 181]), \
+            pytest.raises(click.ClickException, match='Could not verify activation.*Rollback state is unhealthy'):
+        troot.verify_boot('192.0.2.1', '', VALUES, troot.parse_state(STATE))
+
+
+@pytest.fixture
+def noisy_target(tmp_path, monkeypatch):
+    """A local Target whose sudo and probes warn on stderr, as boards without a hosts entry do."""
+    tools = tmp_path / 'noisy'
+    tools.mkdir()
+    (tools / 'sudo').write_text('#!/bin/sh\necho "sudo: unable to resolve host modalix" >&2\n'
+                                'shift 3\ncat >/dev/null\nexec "$@"\n')
+    (tools / 'sha256sum').write_text(
+        "#!/bin/sh\n[ \"$1\" != -- ] || shift\nexec python3 -c 'import hashlib,sys; "
+        'print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest(), sys.argv[1])\' "$1"\n')
+    for name in ('flock', 'pgrep'):
+        (tools / name).write_text(f'#!/bin/sh\nexit {int(name == "pgrep")}\n')
+    for tool in tools.iterdir():
+        tool.chmod(0o755)
+    monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
+    return Target()
+
+
+def test_stderr_warnings_do_not_change_the_inspected_values(noisy_target, tmp_path, monkeypatch):
+    probes = {}
+    for name, value in VALUES.items():
+        (tmp_path / name).write_text(value + '\n')
+        probes[name] = f'echo "{name} warning" >&2; cat {shlex.quote(str(tmp_path / name))}'
+    monkeypatch.setattr(troot, 'PROBES', probes)
+    values, _ = troot.snapshot(noisy_target)
+    assert values == VALUES
+    script = troot.recheck(values).replace('/run/lock/sima-cli-swupdate.lock', str(tmp_path / 'lock'))
+    noisy_target.run(script)
+    (tmp_path / 'boot_id').write_text('second\n')
+    with pytest.raises(click.ClickException, match='boot_id changed since inspection'):
+        noisy_target.run(script)
+
+
+def test_transfer_checksum_ignores_stderr_warnings(noisy_target, release, tmp_path):
+    noisy_target.transfer(str(release), str(tmp_path / 'copy'))
+    assert (tmp_path / 'copy').read_bytes() == release.read_bytes()
+
+
+def test_capture_keeps_failures_and_empty_output(noisy_target):
+    assert noisy_target.capture('true') == ''
+    with pytest.raises(click.ClickException, match='(?s)exit 1.*details'):
+        noisy_target.capture('set -eu; echo details >&2; false; echo unreachable')

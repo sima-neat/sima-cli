@@ -49,7 +49,7 @@ test ! -e /run/sima-cli-troot-attempt || { echo 'Prior SPI attempt this boot. In
 
 
 def snapshot(target):
-    values = {name: target.run(cmd).rstrip('\n') for name, cmd in PROBES.items()}
+    values = {name: target.capture(cmd) for name, cmd in PROBES.items()}
     if any(v.strip().lower() in ('', 'unknown', 'n/a') for v in values.values()):
         raise click.ClickException('Incomplete device or boot identity.')
     state = parse_state(values['state'])
@@ -85,10 +85,11 @@ def flash_script(directory, values, digest, size):
     return f"""set -eu
 cd {shlex.quote(directory)}
 exec >flash.log 2>&1
-trap 'echo failed >result' EXIT
+trap 'echo not-written >result' EXIT
 """ + recheck(values) + f"""
 printf '%s  troot_blob.be\\n' {shlex.quote(digest)} | sha256sum -c -
 mkdir /run/sima-cli-troot-attempt
+trap 'echo failed >result' EXIT
 {TOOL} full-flash "$PWD/troot_blob.be" >tool.log 2>&1
 tr '\\r' '\\n' <tool.log | grep -Fx 'SPI upgrade verified ({size} bytes). reboot to apply'
 trap - EXIT
@@ -97,14 +98,14 @@ echo verified >result
 
 
 def program(target, image, values):
-    staging = target.run('set -eu; d=$(mktemp -d /tmp/sima-troot.XXXXXXXX); '
-                         'chown "${SUDO_UID:-0}:${SUDO_GID:-0}" "$d"; echo "$d"')
+    staging = target.capture('set -eu; d=$(mktemp -d /tmp/sima-troot.XXXXXXXX); '
+                             'chown "${SUDO_UID:-0}:${SUDO_GID:-0}" "$d"; echo "$d"')
     if not re.fullmatch(r'/tmp/sima-troot\.[a-zA-Z0-9]+', staging):
         raise click.ClickException('Unexpected upload directory.')
     try:
         target.transfer(image.path, staging + '/blob')
-        directory = target.run('set -eu; d=$(mktemp -d /run/sima-troot.XXXXXXXX); '
-                               f'install -m 600 {staging}/blob "$d/troot_blob.be"; echo "$d"')
+        directory = target.capture('set -eu; d=$(mktemp -d /run/sima-troot.XXXXXXXX); '
+                                   f'install -m 600 {staging}/blob "$d/troot_blob.be"; echo "$d"')
     finally:
         target.run(f'rm -rf -- {staging}')
     if not re.fullmatch(r'/run/sima-troot\.[a-zA-Z0-9]+', directory):
@@ -118,27 +119,43 @@ def program(target, image, values):
         deadline = time.monotonic() + 300
         while time.monotonic() < deadline:
             time.sleep(2)
-            result = target.run(f'if test -s {directory}/result; then cat {directory}/result; fi')
+            result = target.capture(f'if test -s {directory}/result; then cat {directory}/result; fi')
             if result == 'verified':
                 return
+            if result == 'not-written':
+                break
             if result:
                 raise click.ClickException('Programming or SPI readback failed.')
-        raise click.ClickException('Timed out waiting for SPI verification. The worker may still be running.')
+        else:
+            raise click.ClickException('Timed out waiting for SPI verification. The worker may still be running.')
     except (Exception, KeyboardInterrupt) as exc:
         raise click.ClickException(f'{exc} SPI result failed or unknown. Keep power on. Do not reboot or retry. '
                                    f'Save logs in {directory} and contact support.') from exc
+    # The worker stopped in its own checks, before starting the SPI utility.
+    try:
+        reason = target.capture(f'tail -n 3 {directory}/flash.log')
+    except (click.ClickException, OSError, EOFError, SSHException):
+        reason = ''
+    raise click.ClickException(f'Checks on the board stopped the update before programming. This run wrote nothing to SPI. '
+                               f'{reason or "See the log."}\nResolve this, then run the command again. '
+                               f'Log: {directory}/flash.log')
 
 
 def verify_boot(ip, passwd, before, state):
     deadline = time.monotonic() + 180
+    problem = ''
     while time.monotonic() < deadline:
         time.sleep(5)
         peer = None
         try:
             peer = Target(ip, passwd, strict=True)
-            if peer.run(PROBES['boot_id']) == before['boot_id']:
+            if peer.capture(PROBES['boot_id']) == before['boot_id']:
                 continue
             after, boot = snapshot(peer)
+        except click.ClickException as exc:
+            # Commands and boot state may not be ready while the board is still starting.
+            problem = ' Last check: ' + exc.message
+            continue
         except (OSError, EOFError, SSHException):
             continue
         finally:
@@ -155,7 +172,7 @@ def verify_boot(ip, passwd, before, state):
         click.echo('Verified normal boot and unchanged OS slot and versions. '
                    'Compare the reported tRoot build with the intended release.')
         return
-    raise click.ClickException('Could not verify activation after reboot. Inspect the board before proceeding.')
+    raise click.ClickException('Could not verify activation after reboot. Inspect the board before proceeding.' + problem)
 
 
 def update_troot(filename, ip, passwd, auto_confirm, accept_risk, dryrun, reboot):

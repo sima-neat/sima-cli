@@ -127,10 +127,10 @@ def sdcard_format():
     """Linux-only SD card formatter for ext4."""
 
     if platform.system() != "Linux":
-        click.ClickException("❌ This command only supports Desktop Linux.")
+        raise click.ClickException("❌ This command only supports Desktop Linux.")
 
     if is_sima_board():
-        click.ClickException("❌ This command does not run on the DevKit due to lack of mkfs.ext4 support.")
+        raise click.ClickException("❌ This command does not run on the DevKit due to lack of mkfs.ext4 support.")
 
     mkfs_path = find_mkfs_ext4()
     if not mkfs_path:

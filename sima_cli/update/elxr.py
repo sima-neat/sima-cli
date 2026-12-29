@@ -542,6 +542,7 @@ def update_elxr(
             "Omit the version for the latest APT packages or specify an APT package version."
         )
 
+    is_conversion_prerequisite = version_or_url == "2.1.3"
     if auto_confirm:
         _prime_sudo_credentials(passwd)
 
@@ -563,12 +564,16 @@ def update_elxr(
     if not _ensure_elxr_repo_channel(
         internal, target_url=target_url, auto_confirm=auto_confirm
     ):
+        if is_conversion_prerequisite:
+            raise click.ClickException("Could not prepare the APT sources for the eLxr 2.1.3 update.")
         return
 
     # Check connectivity
     if subprocess.call(["ping", "-c", "1", "deb.debian.org"],
                        stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL) != 0:
+        if is_conversion_prerequisite:
+            raise click.ClickException("Network check to deb.debian.org failed during the eLxr 2.1.3 update.")
         click.echo("⚠️  ELXR devkit not connected to the network, skipping update")
         return
 
@@ -576,7 +581,11 @@ def update_elxr(
     sudo = ["sudo", "-n"] if auto_confirm else ["sudo"]
     try:
         subprocess.check_call([*sudo, "apt", "update"])
-    except subprocess.CalledProcessError:
+    except subprocess.CalledProcessError as exc:
+        if is_conversion_prerequisite:
+            raise click.ClickException(
+                "Could not refresh APT metadata for the eLxr 2.1.3 update. `sudo apt update` failed."
+            ) from exc
         click.echo("❌ Failed to run: sudo apt update")
         return
 
@@ -706,7 +715,6 @@ def update_elxr(
         else:
             # version_or_url specified by user (non-interactive)
             versions = _get_available_palette_versions()
-            is_conversion_prerequisite = version_or_url == "2.1.3"
             if is_conversion_prerequisite and version_or_url not in versions:
                 raise click.ClickException(
                     f"simaai-palette-modalix version {version_or_url} is unavailable "

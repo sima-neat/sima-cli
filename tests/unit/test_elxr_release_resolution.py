@@ -1,7 +1,8 @@
 """Legacy APT updates and eLxr 3.0+ public release channels stay separate."""
 import json
 from pathlib import Path
-from unittest.mock import Mock
+from subprocess import CalledProcessError
+from unittest.mock import Mock, call
 
 import click
 import pytest
@@ -55,6 +56,34 @@ def test_legacy_cli_uses_apt_without_release_metadata(legacy_ota, args, version)
     if version:
         expected += ['-v', version]
     assert commands.call_args.args[0] == expected
+    download.assert_not_called()
+
+
+@pytest.mark.parametrize('legacy_ota', ['2.1.2'], indirect=True)
+@pytest.mark.parametrize('failure,expected_error,expected_commands', [
+    ('sources', 'Could not prepare the APT sources for the eLxr 2.1.3 update', []),
+    ('network', 'Network check to deb.debian.org failed during the eLxr 2.1.3 update', []),
+    ('refresh', 'Could not refresh APT metadata for the eLxr 2.1.3 update',
+     [call(['sudo', '-n', 'apt', 'update'])]),
+])
+def test_legacy_cli_fails_when_required_update_setup_fails(
+    legacy_ota, failure, expected_error, expected_commands,
+):
+    commands, download = legacy_ota
+    if failure == 'sources':
+        elxr._ensure_elxr_repo_channel.return_value = False
+    elif failure == 'network':
+        elxr.subprocess.call.return_value = 1
+    else:
+        commands.side_effect = CalledProcessError(100, ['sudo', '-n', 'apt', 'update'])
+
+    result = CliRunner().invoke(cli.main, ['update', '-y', '-v', '2.1.3'], obj={})
+
+    assert result.exit_code == 1, result.output
+    assert expected_error in result.output
+    assert 'without a version' not in result.output
+    assert commands.call_args_list == expected_commands
+    elxr._get_available_palette_versions.assert_not_called()
     download.assert_not_called()
 
 

@@ -111,6 +111,12 @@ class VulcanArtifactTests(unittest.TestCase):
             "https://example.invalid/core/feature%252Ffoo/latest.tag",
         )
 
+    def test_join_url_escapes_plus_in_artifact_key(self):
+        self.assertEqual(
+            join_url("https://example.invalid/", "core/main/abcdef0/pkg-1.0+main.abcdef0.whl"),
+            "https://example.invalid/core/main/abcdef0/pkg-1.0%2Bmain.abcdef0.whl",
+        )
+
     def test_repository_choices_can_be_overridden(self):
         old_value = os.environ.get("SIMA_VULCAN_REPOS")
         try:

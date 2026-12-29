@@ -14,7 +14,7 @@ sima-cli install [OPTIONS] [COMPONENT]
 
 | Name | Description |
 | --- | --- |
-| `-v, --version` | SDK version (required for SDK-dependent components unless --metadata is provided) |
+| `-v, --version` | SDK version (required for SDK-dependent components unless --mirror is provided) |
 | `-m, --mirror` | URL to a metadata.json file for generic installation |
 | `-t, --tag` | Tag of the package. With --neat, metadata variant type such as minimum. |
 | `--neat, --palette` | Install from Palette (Neat) artifacts using the shared package resolver. |
@@ -77,7 +77,7 @@ Usage: sima-cli install [OPTIONS] [COMPONENT]
 
 Options:
   -v, --version TEXT              SDK version (required for SDK-dependent
-                                  components unless --metadata is provided)
+                                  components unless --mirror is provided)
   -m, --mirror TEXT               URL to a metadata.json file for generic
                                   installation
   -t, --tag TEXT                  Tag of the package. With --neat, metadata

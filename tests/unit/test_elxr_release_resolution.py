@@ -108,6 +108,21 @@ def test_legacy_cli_fails_when_required_package_cannot_be_installed(
     download.assert_not_called()
 
 
+@pytest.mark.parametrize('legacy_ota', ['2.1.2'], indirect=True)
+def test_legacy_cli_fails_when_required_ota_install_fails(legacy_ota):
+    commands, download = legacy_ota
+    ota_command = ['sudo', '-n', 'simaai-ota', '-f', '-o', '-v', '2.1.3']
+    commands.side_effect = [None, CalledProcessError(1, ota_command)]
+
+    result = CliRunner().invoke(cli.main, ['update', '-y', '-v', '2.1.3'], obj={})
+
+    assert result.exit_code == 1, result.output
+    assert 'simaai-ota failed while installing eLxr 2.1.3 (exit status 1)' in result.output
+    assert 'ELXR update completed successfully' not in result.output
+    assert commands.call_args_list == [call(['sudo', '-n', 'apt', 'update']), call(ota_command)]
+    download.assert_not_called()
+
+
 @pytest.mark.parametrize('legacy_ota,args', [
     ('2.0.0', []),
     ('2.1.2', ['-y']),

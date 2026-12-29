@@ -777,5 +777,12 @@ def update_elxr(
 
     click.echo(f"➡️  {desc}\n   " + click.style(f"Running: {' '.join(cmd)}", fg="cyan"))
 
-    subprocess.check_call(cmd)
+    try:
+        subprocess.check_call(cmd)
+    except subprocess.CalledProcessError as exc:
+        if is_conversion_prerequisite:
+            raise click.ClickException(
+                f"simaai-ota failed while installing eLxr 2.1.3 (exit status {exc.returncode})."
+            ) from exc
+        raise
     click.echo("✅ ELXR update completed successfully")

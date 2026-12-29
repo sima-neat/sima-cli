@@ -93,7 +93,9 @@ def _upsert_managed_rule_block(existing: str, rule_id: str, block: str) -> str:
         flags=re.DOTALL,
     )
     if pattern.search(existing):
-        updated = pattern.sub(block, existing, count=1)
+        # A function replacement inserts the block literally; a string
+        # replacement is parsed as a template and rewrites backslashes.
+        updated = pattern.sub(lambda _match: block, existing, count=1)
         return updated if updated.endswith("\n") else f"{updated}\n"
 
     base = existing.rstrip()

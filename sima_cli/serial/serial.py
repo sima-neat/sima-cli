@@ -206,7 +206,7 @@ def _connect_linux(baud):
         else:  # minicom
             cfg = os.path.expanduser("~/.minirc.custom")
             click.echo("🧷 To exit: Ctrl+A, then Q")
-            subprocess.run([terminal, "-C", cfg, "-D", port])
+            subprocess.run([terminal, "-b", f"{baud}", "-D", port])
     except KeyboardInterrupt:
         click.echo("\n❎ Serial connection interrupted by user.")
 

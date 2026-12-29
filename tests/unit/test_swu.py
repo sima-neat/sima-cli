@@ -153,7 +153,33 @@ def test_pib_image_update_reaches_full_system_updater(ip):
     install.assert_called_once_with(
         None, 'modalix', ip=ip, passwd='edgeai', internal=False,
         auto_confirm=False, dryrun=False, reboot=False, signing_cert=None,
-        allow_external_fallback=False, verbose=False)
+        allow_external_fallback=False, verbose=False, secure=False)
+
+
+def test_secure_update_option_reaches_installer():
+    with patch('sima_cli.cli.check_for_update', return_value=False), \
+            patch('sima_cli.cli.is_devkit_running_elxr', return_value=False), \
+            patch('sima_cli.update.remote.get_remote_board_info', return_value=('modalix', '3.0.0', '', False, 'elxr')), \
+            patch.object(swu, 'update_system') as install:
+        result = CliRunner().invoke(main, ['update', '--ip', '192.0.2.1', '--secure', '-v', '3.0'])
+    assert result.exit_code == 0, result.output
+    assert install.call_args.kwargs['secure'] is True
+
+
+@pytest.mark.parametrize('args', [['--swap'], ['--inspect'], ['--reset-overlay'], ['--spi-flash']])
+def test_secure_rejected_without_installation(args):
+    with patch('sima_cli.cli.handle_update') as handle, patch('sima_cli.cli.check_for_update', return_value=False):
+        result = CliRunner().invoke(main, ['update', '--secure'] + args)
+    assert result.exit_code != 0
+    handle.assert_not_called()
+
+
+def test_legacy_board_rejects_secure():
+    with patch('sima_cli.update.remote.get_remote_board_info', return_value=('modalix', '2.1.3', '', False, 'elxr')), \
+            patch.object(swu, 'update_system') as install:
+        with pytest.raises(click.ClickException, match='does not support'):
+            swu.handle_update(None, ip='192.0.2.1', secure=True)
+    install.assert_not_called()
 
 
 @pytest.mark.parametrize('ip', [None, '192.0.2.1'])
@@ -277,6 +303,12 @@ def test_clean_overlay_installer_sets_platform_environment():
         '| SWUPDATE_CLEAN_OVERLAY=1 swupdate -v -i /dev/stdin -k "$ca" -e update,full')
 
 
+@pytest.mark.parametrize('secure', [False, True])
+def test_secure_installer_sets_platform_environment(secure):
+    script = swu.install_script('/data/test/bundle.swu', '/etc/swupdate/public.pem', secure=secure)
+    assert ('SWUPDATE_SECURE=1 swupdate -v ' in script) is secure
+
+
 def _newc_member(name, data=b''):
     name_bytes = name.encode() + b'\0'
     fields = [0, 0o100644, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name_bytes), 0]
@@ -299,6 +331,18 @@ def test_bundle_overlay_cleanup_support_requires_platform_contract(tmp_path):
         _newc_member('TRAILER!!!'))
     assert swu.bundle_supports_overlay_cleanup(supported)
     assert not swu.bundle_supports_overlay_cleanup(unsupported)
+    assert not swu.bundle_supports_overlay_cleanup(supported, b'SWUPDATE_SECURE')
+
+
+@pytest.mark.parametrize('script,installed', [
+    (b'secure=${SWUPDATE_SECURE:-0}', True), (b'echo ordinary update', False)])
+def test_secure_update_requires_bundle_support(tmp_path, script, installed):
+    contents = _newc_member('update_modalix.sh', script) + _newc_member('TRAILER!!!')
+    target = run_install(tmp_path, secure=True, contents=contents,
+                         raises=None if installed else 'does not support --secure')
+    assert target.transfer.called is installed
+    assert any('SWUPDATE_SECURE=1 swupdate ' in call.args[0]
+               for call in target.run.call_args_list) is installed
 
 
 def test_preserve_overlay_info_writes_verified_inventory(tmp_path):
@@ -486,9 +530,10 @@ def test_clean_reset_rejects_unsupported_bundle_before_backup(tmp_path):
 
 def run_install(tmp_path, *, fail=False, dryrun=False, root='/data', ip='192.0.2.1',
                 key_directory=None, auto_confirm=True, source_version=None, reboot=False,
-                source_name='bundle.swu', before_state=STATE, after_state=None):
+                source_name='bundle.swu', before_state=STATE, after_state=None,
+                secure=False, contents=b'signed bundle fixture', raises=None):
     bundle = tmp_path / source_name
-    bundle.write_bytes(b'signed bundle fixture')
+    bundle.write_bytes(contents)
     source = (swu_artifacts.BundleSource(str(bundle), source_version)
               if source_version else str(bundle))
     target = MagicMock()
@@ -524,9 +569,12 @@ def run_install(tmp_path, *, fail=False, dryrun=False, root='/data', ip='192.0.2
             with pytest.raises(click.ClickException, match='install failed'):
                 swu.update_system('3.0', 'modalix', ip=ip, auto_confirm=auto_confirm, reboot=True)
             reboot_verify.assert_not_called()
+        elif raises:
+            with pytest.raises(click.ClickException, match=raises):
+                swu.update_system('3.0', 'modalix', ip=ip, auto_confirm=auto_confirm, secure=secure)
         else:
             swu.update_system('3.0', 'modalix', ip=ip, auto_confirm=auto_confirm,
-                              dryrun=dryrun, reboot=reboot)
+                              dryrun=dryrun, reboot=reboot, secure=secure)
     assert resolve.call_args.kwargs["auto_confirm"] is auto_confirm
     return target
 

@@ -119,7 +119,11 @@ def show_metadata(name, version):
 @click.option(
     "--exclude",
     multiple=True,
-    help="Exclude artifact files whose relative path or filename contains this text. May be repeated.",
+    help=(
+        "Exclude artifact files whose relative path or filename contains this text. "
+        "Text that starts with '.' and has no path separator, for example .sh, matches "
+        "only a filename that ends with it or a path component equal to it. May be repeated."
+    ),
 )
 @click.option(
     "--variant",

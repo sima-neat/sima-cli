@@ -19,7 +19,7 @@ sima-cli packages build [OPTIONS] ARTIFACTS_FOLDER
 | `--description` | Package description. Defaults to the GitHub repo description when available. |
 | `--install-script` | Install script file inside ARTIFACTS_FOLDER, or a single-line shell command. (required) |
 | `--selectables` | Optional resources in 'name1:file1;name2:file2' format. |
-| `--exclude` | Exclude artifact files whose relative path or filename contains this text. May be repeated. |
+| `--exclude` | Exclude artifact files whose relative path or filename contains this text. Text that starts with '.' and has no path separator, for example .sh, matches only a filename that ends with it or a path component equal to it. May be repeated. |
 | `--variant` | Optional metadata variant name. Writes metadata-<variant>.json instead of metadata.json. |
 | `--download-compatible-files-only` | Add download-compatible-files-only so installers download only wheel files compatible with the current platform. |
 | `--host-platform` | Host OS compatibility as OS[,OS...][@VERSION_SPEC], for example linux, ubuntu@==24.04, or ubuntu@>=22.04,<=24.04. Supported OS values: linux, ubuntu, mac, windows. May be repeated. |
@@ -52,8 +52,11 @@ Options:
   --selectables TEXT              Optional resources in
                                   'name1:file1;name2:file2' format.
   --exclude TEXT                  Exclude artifact files whose relative path
-                                  or filename contains this text. May be
-                                  repeated.
+                                  or filename contains this text. Text that
+                                  starts with '.' and has no path separator,
+                                  for example .sh, matches only a filename
+                                  that ends with it or a path component equal
+                                  to it. May be repeated.
   --variant TEXT                  Optional metadata variant name. Writes
                                   metadata-<variant>.json instead of
                                   metadata.json.

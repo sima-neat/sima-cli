@@ -1704,6 +1704,17 @@ def test_catalog_picker_reads_no_run_summaries_until_selection():
     assert len(session.calls) == 1
 
 
+@pytest.mark.parametrize(("query", "expected"), [("modalities", set()), ("embeddings", {"selected"})])
+def test_catalog_query_matches_category_values_not_key_names(query, expected):
+    catalog = _deployment_catalog("approved_deployments")
+    catalog["catalog"]["document"]["models"][1]["categories"] = {
+        "modalities": {"inputs": ["image"], "outputs": ["embeddings"]},
+    }
+    client = RegistryClient("https://registry.example", session=FakeSession([FakeResponse(payload=catalog)]))
+
+    assert {row["id"] for row in client.catalog_models("main", query=query, hydrate=False)} == expected
+
+
 @pytest.mark.parametrize("license_id", ["LicenseRef-OpenStereo-Academic", None])
 def test_download_blocks_catalog_license_before_run_lookup(license_id):
     session = FakeSession([FakeResponse(payload=_deployment_catalog("approved_deployments", license_id))])

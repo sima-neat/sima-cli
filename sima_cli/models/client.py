@@ -686,6 +686,15 @@ class RegistryClient:
         query_terms = (query or "").strip().lower().split()
         built = None if compiler_version is None else self._variants_built_with(compiler_version, branch)
 
+        def category_values(value: Any) -> Iterator[Any]:
+            if isinstance(value, dict):
+                value = list(value.values())
+            if isinstance(value, list):
+                for item in value:
+                    yield from category_values(item)
+            else:
+                yield value
+
         def matches(model: Dict[str, Any], profile: str) -> bool:
             if variant_id is not None and profile != variant_id:
                 return False
@@ -693,7 +702,7 @@ class RegistryClient:
                 return False
             searchable = " ".join(str(value) for value in (
                 model["id"], profile, model.get("display_name"), model.get("description"),
-                model.get("categories"), branch,
+                *category_values(model.get("categories")), branch,
             ) if value).lower()
             return all(term in searchable for term in query_terms)
 

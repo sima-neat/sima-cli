@@ -2,6 +2,7 @@
 
 import datetime
 import json
+import os
 import pickle
 import ssl
 import threading
@@ -580,6 +581,21 @@ def test_environment_values_reports_both_spellings_where_both_are_set():
     environ = {"https_proxy": "http://a:1", "HTTPS_PROXY": "http://b:2", "PATH": "/bin"}
     assert diagnostics._environment_values(diagnostics.PROXY_VARIABLES, environ) == {
         "HTTPS_PROXY": "http://b:2", "https_proxy": "http://a:1"}
+
+
+@pytest.mark.parametrize(
+    "home, expected",
+    [
+        ("/usr/bin", "~/python3"),
+        ("/usr/bi", "/usr/bin/python3"),
+        ("/", "~/usr/bin/python3"),
+    ],
+)
+def test_redacted_python_path_respects_directory_boundaries(monkeypatch, home, expected):
+    monkeypatch.setattr(os.path, "expanduser", lambda _: os.path.normpath(home))
+    monkeypatch.setattr(diagnostics.sys, "executable", os.path.normpath("/usr/bin/python3"))
+
+    assert diagnostics.redacted_python_path() == os.path.normpath(expected)
 
 
 def test_tls_info_json_and_exit_status(tls_server, pki, monkeypatch):

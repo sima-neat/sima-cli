@@ -293,4 +293,11 @@ def redacted_python_path():
     """The interpreter, with the home directory shortened so reports can be shared."""
     home = os.path.expanduser("~")
     path = sys.executable or ""
-    return "~" + path[len(home):] if home and home != "~" and path.startswith(home) else path
+    if not home or home == "~":
+        return path
+    if path == home:
+        return "~"
+    prefix = os.path.join(home, "")
+    if path.startswith(prefix):
+        return "~" + os.sep + path[len(prefix):]
+    return path

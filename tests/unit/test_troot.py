@@ -10,6 +10,7 @@ import pytest
 from click.testing import CliRunner
 from sima_cli.cli import main
 from sima_cli.update import swu, troot
+from sima_cli.update.rootfs import FALLBACK_IDENTITY_SCRIPT, ROOT_IDENTITY_SCRIPT
 from sima_cli.update.swu_target import Target
 
 STATE = """active slot: A
@@ -88,6 +89,45 @@ def test_unusable_fallback_stops_before_programming(release, report):
 def test_unhealthy_state(old, new):
     with pytest.raises(click.ClickException):
         troot.snapshot(board(dict(VALUES, state=STATE.replace(old, new))))
+
+
+RAW_STATE = 'running slot: A\nnext-boot slot (CB): A\nslots valid: A,B\nupgrade_available: no\nnormal boot'
+ACTIVE = 'active slot: A\nfallback slot: B\nactive version: 3.0.1_master_B1234'
+FALLBACK = 'fallback slot: B\nfallback version: 3.0.0_master_B1111'
+
+
+def raw_board(state=RAW_STATE, active=ACTIVE, fallback=FALLBACK):
+    """A board whose simaai-ab-info reports boot control only."""
+    device = board(dict(VALUES, state=state))
+    device.run.side_effect = lambda script, **_: {
+        ROOT_IDENTITY_SCRIPT: active, FALLBACK_IDENTITY_SCRIPT: fallback}.get(script, '')
+    return device
+
+
+def test_missing_slot_identity_is_supplemented(release, capsys):
+    device = raw_board()
+    values, state = troot.snapshot(device)
+    assert values['state'] == RAW_STATE  # The locked recheck compares this with the board's raw output.
+    assert (state['running slot'], state['active version'], state['fallback version']) == (
+        'A', '3.0.1_master_B1234', '3.0.0_master_B1111')
+    with patch.object(troot, 'Target', return_value=device):
+        troot.update_troot(str(release), None, '', False, False, True, False)
+    assert 'Dry run complete' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('changes', [
+    {'active': ''}, {'fallback': ''}, {'active': ACTIVE.replace('slot: A', 'slot: B')},
+    {'fallback': FALLBACK.replace('slot: B', 'slot: A')},
+    {'state': RAW_STATE.replace('normal boot', 'rollback boot')},
+    {'state': RAW_STATE.replace('\nnormal boot', '')},
+    {'state': RAW_STATE.replace('normal boot', 'not a normal boot')},
+    {'state': RAW_STATE + '\nboot mode: rollback boot'},
+    {'state': RAW_STATE + '\nrolled back: yes'},
+    {'state': RAW_STATE.replace('A,B', 'A')},
+])
+def test_supplemented_state_must_still_be_healthy(changes):
+    with pytest.raises(click.ClickException):
+        troot.snapshot(raw_board(**changes))
 
 
 @pytest.mark.parametrize('remote', [True, False])

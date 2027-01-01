@@ -7,7 +7,7 @@ from pathlib import Path
 import click
 from paramiko import SSHException
 
-from sima_cli.update.ab_state import parse_state
+from sima_cli.update.ab_state import add_slot_identity, parse_state
 from sima_cli.update.spi_flash.image import load_user_file
 from sima_cli.update.swap import swap_destination
 from sima_cli.update.swu_target import Target
@@ -53,10 +53,13 @@ def snapshot(target):
     if any(v.strip().lower() in ('', 'unknown', 'n/a') for v in values.values()):
         raise click.ClickException('Incomplete device or boot identity.')
     state = parse_state(values['state'])
+    add_slot_identity(target, state)  # values['state'] stays raw for the locked recheck.
     swap_destination(state)  # Read-only check of both slots, pending flag and rollback latch.
     if not re.fullmatch(r'[a-f0-9]{64}', values['tool_sha256']):
         raise click.ClickException('Cannot identify installed simaai-trootctl.')
-    if (state.get('boot mode') != 'normal boot' or state['validity ' + state['running slot']] != 'valid'
+    # Some simaai-ab-info versions print the boot mode on a line of its own.
+    mode = state.get('boot mode') or ('normal boot' if 'normal boot' in values['state'].splitlines() else '')
+    if (mode != 'normal boot' or state['validity ' + state['running slot']] != 'valid'
             or state.get('active version', '').lower() in ('', 'unknown', 'unavailable', 'n/a')):
         raise click.ClickException('Expected a normal boot and two healthy, identified slots.')
     return values, state

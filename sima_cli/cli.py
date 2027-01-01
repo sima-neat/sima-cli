@@ -323,11 +323,9 @@ def download(ctx, url, dest):
     try:
         click.echo("🔍 Attempting folder download...")
         paths = download_folder_from_url(url, dest, internal)
-        if not paths:
-            raise RuntimeError("No files were downloaded.")
         click.echo(f"\n✅ Folder download completed. {len(paths)} files saved to: {dest}")
     except Exception as e:
-        click.echo(f"\n❌ Failed to download as folder: {e}", err=True)
+        raise click.ClickException(f"Failed to download as folder: {e}")
 
 # ----------------------
 # Update Command

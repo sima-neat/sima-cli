@@ -395,5 +395,40 @@ class TestSkillsCommands(unittest.TestCase):
             self.assertEqual(content.count('SIMA-PLAYBOOK:START id="repo-policy"'), 1)
 
 
+    @patch("sima_cli.playbooks.commands.SkillManager")
+    @patch("sima_cli.playbooks.commands.subprocess.check_output")
+    def test_apply_replaces_block_with_backslashes_verbatim(
+        self, mock_check_output, mock_manager_cls
+    ):
+        body = r"Match \d+ then \n literally; keep \\ and C:\plain\rule."
+        mock_manager = MagicMock()
+        mock_manager.list_installed.return_value = {
+            "plain-rule": {
+                "id": "plain-rule",
+                "type": "rule",
+                "source": r"C:\plain\rule",
+                "version": "0.1.0",
+                "scm_short_hash": "abc1234",
+            }
+        }
+        mock_manager.describe.return_value = {
+            "entry": {"id": "plain-rule", "type": "rule"},
+            "document_markdown": f"# Plain rule\n\n{body}\n",
+        }
+        mock_manager_cls.return_value = mock_manager
+
+        with self.runner.isolated_filesystem() as tmpdir:
+            mock_check_output.return_value = f"{tmpdir}\n"
+            first = self.runner.invoke(playbook_group, ["apply", "plain-rule", "--yes"])
+            self.assertEqual(first.exit_code, 0, msg=first.output)
+            second = self.runner.invoke(playbook_group, ["apply", "plain-rule", "--yes"])
+            self.assertEqual(second.exit_code, 0, msg=second.output)
+            content = (Path(tmpdir) / "AGENTS.md").read_text(encoding="utf-8")
+
+        self.assertIn(body, content)
+        self.assertIn(r"C:\plain\rule", content)
+        self.assertEqual(content.count(body), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

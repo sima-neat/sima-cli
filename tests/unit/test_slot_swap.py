@@ -32,6 +32,9 @@ def test_destination_both_directions(running):
     ('upgrade_available', 'yes'), ('upgrade_available', 'unknown'),
     ('next-boot', 'B'), ('next-boot', 'unknown'),
     ('fallback version', ''), ('fallback version', 'unknown'),
+    ('fallback state', 'in use (mounted)'),
+    ('fallback state', 'incomplete install (boot partition not finished, an update into this slot was interrupted; not bootable, install update,full)'),
+    ('fallback update', 'last update not confirmed (it failed or was interrupted; install update,firmware or update,full)'),
 ])
 def test_unavailable_or_unsafe_state_never_switches(key, value):
     state = dict(parse_state(STATE), **{key: value})
@@ -41,6 +44,12 @@ def test_unavailable_or_unsafe_state_never_switches(key, value):
             swap.swap_slots(auto_confirm=True)
     target.run.assert_not_called()
     target.close.assert_called_once()
+
+
+def test_unconfirmed_fallback_report_never_switches():
+    raw = STATE + '\nfallback update    : last update not confirmed (it failed or was interrupted; install update,firmware or update,full)'
+    with pytest.raises(click.ClickException, match='not usable'):
+        swap.swap_destination(parse_state(raw))
 
 
 @pytest.mark.parametrize('mode', ['yes', 'decline', 'dryrun', 'reboot', 'failed'])

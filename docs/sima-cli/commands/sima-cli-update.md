@@ -28,6 +28,7 @@ sima-cli update [OPTIONS] [VERSION_OR_URL]
 | `--verbose` | Show detailed overlay file categories during eLxr 3.0+ inspection or update, or error details with --spi-flash. |
 | `--signing-cert` | SWUpdate PEM verification certificate, the signer's issuing CA or a self-signed signer: HTTP(S) URL or local file. Defaults to the board's /etc/swupdate/swupdate.crt, else the certificate for the selected channel when configured (eLxr 3.0+). |
 | `--reboot` | Reboot after successful eLxr 3.0+ installation, slot selection, or overlay reset. |
+| `--secure` | Install the secure-boot tRoot from the bundle; required to update a secure-boot board (eLxr 3.0+). |
 | `--spi-flash` | Program the Modalix tRoot SPI flash through a Total Phase Aardvark adapter from a Windows, macOS or Linux PC, instead of updating a running board. |
 | `--troot_file` | With --spi-flash, program this troot_blob.be (for example a secure-boot signed blob) instead of downloading the release's. |
 | `--port` | With --spi-flash, the Aardvark port to use. Default: the only connected adapter. |
@@ -243,6 +244,9 @@ Options:
   --reboot                       Reboot after successful eLxr 3.0+
                                  installation, slot selection, or overlay
                                  reset.
+  --secure                       Install the secure-boot tRoot from the
+                                 bundle; required to update a secure-boot
+                                 board (eLxr 3.0+).
   --spi-flash                    Program the Modalix tRoot SPI flash through a
                                  Total Phase Aardvark adapter from a Windows,
                                  macOS or Linux PC, instead of updating a

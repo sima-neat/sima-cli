@@ -386,14 +386,15 @@ def download(ctx, url, dest):
 @click.option("--verbose", is_flag=True, help="Show detailed overlay file categories during eLxr 3.0+ inspection or update, or error details with --spi-flash.")
 @click.option("--signing-cert", metavar="URL_OR_FILE", help="SWUpdate PEM verification certificate, the signer's issuing CA or a self-signed signer: HTTP(S) URL or local file. Defaults to the board's /etc/swupdate/swupdate.crt, else the certificate for the selected channel when configured (eLxr 3.0+).")
 @click.option("--reboot", is_flag=True, help="Reboot after successful eLxr 3.0+ installation, slot selection, or overlay reset.")
+@click.option("--secure", is_flag=True, help="Install the secure-boot tRoot from the bundle; required to update a secure-boot board (eLxr 3.0+).")
 @click.option("--spi-flash", "spi_flash", is_flag=True, help="Program the Modalix tRoot SPI flash through a Total Phase Aardvark adapter from a Windows, macOS or Linux PC, instead of updating a running board.")
 @click.option("--troot_file", "troot_file", metavar="PATH", help="With --spi-flash, program this troot_blob.be (for example a secure-boot signed blob) instead of downloading the release's.")
 @click.option("--port", "spi_port", type=click.IntRange(min=0), metavar="N", help="With --spi-flash, the Aardvark port to use. Default: the only connected adapter.")
 @click.option("--no-verify", "no_verify", is_flag=True, help="With --spi-flash, skip reading the flash back to verify it.")
 @click.option("--retry", "spi_retry", type=click.IntRange(min=1), default=10, show_default=True, metavar="N", help="With --spi-flash, SPI transfer retries before restarting from chip erase.")
 @click.pass_context
-def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, troot_only, dryrun, inspect_state, verbose, reboot, signing_cert, swap, reset_overlay,
-           spi_flash, troot_file, spi_port, no_verify, spi_retry):
+def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, troot_only, dryrun, inspect_state, verbose, reboot, secure, signing_cert, swap,
+           reset_overlay, spi_flash, troot_file, spi_port, no_verify, spi_retry):
     """
     Update a SiMa DevKit, remote device, or Linux PCIe host.
 
@@ -545,7 +546,7 @@ def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, 
             ctx, version_option=version_option, version_positional=version_or_url,
             ip=ip, yes=yes, passwd=passwd, flavor=flavor, force=force,
             troot_only=troot_only, dryrun=dryrun, inspect_state=inspect_state,
-            verbose=verbose, reboot=reboot, signing_cert=signing_cert, swap=swap,
+            verbose=verbose, reboot=reboot, secure=secure, signing_cert=signing_cert, swap=swap,
             reset_overlay=reset_overlay, troot_file=troot_file, spi_port=spi_port,
             no_verify=no_verify, spi_retry=spi_retry,
         )
@@ -573,6 +574,7 @@ def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, 
         or reset_overlay
         or verbose
         or reboot
+        or secure
         or force
         or signing_cert is not None
         or flavor != "auto"
@@ -588,18 +590,19 @@ def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, 
         return
 
     is_elxr = is_devkit_running_elxr()
-    if reset_overlay and (inspect_state or swap or version_or_url or force or troot_only or signing_cert is not None or flavor != "auto"):
+    if reset_overlay and (inspect_state or swap or version_or_url or force or troot_only or secure or signing_cert is not None or flavor != "auto"):
         raise click.UsageError("--reset-overlay cannot be combined with --inspect, --swap, or installation options.")
-    if swap and (inspect_state or version_or_url or force or troot_only or signing_cert is not None or flavor != "auto"):
+    if swap and (inspect_state or version_or_url or force or troot_only or secure or signing_cert is not None or flavor != "auto"):
         raise click.UsageError("--swap cannot be combined with --inspect or installation options.")
-    if inspect_state and (version_or_url or dryrun or force or troot_only or reboot or signing_cert is not None or flavor != 'auto'):
+    if inspect_state and (version_or_url or dryrun or force or troot_only or reboot or secure or signing_cert is not None or flavor != 'auto'):
         raise click.UsageError("--inspect cannot be combined with installation options.")
     try:
         if handle_update(version_or_url, ip=ip, passwd=passwd,
                          internal=ctx.obj.get("internal", False),
                          auto_confirm=yes or ctx.obj.get("yes", False), dryrun=dryrun,
                          signing_cert=signing_cert, reboot=reboot, inspect=inspect_state, force=force,
-                         troot_only=troot_only, flavor=flavor, local_elxr=is_elxr, verbose=verbose, swap=swap, reset_overlay=reset_overlay):
+                         troot_only=troot_only, flavor=flavor, local_elxr=is_elxr, verbose=verbose, swap=swap, reset_overlay=reset_overlay,
+                         secure=secure):
             return
     except (click.ClickException, click.Abort):
         raise
@@ -649,7 +652,7 @@ def update(ctx, version_or_url, version_option, ip, yes, passwd, flavor, force, 
     )
 
 def _run_update_spi_flash(ctx, *, version_option, version_positional, ip, yes, passwd, flavor,
-                          force, troot_only, dryrun, inspect_state, verbose, reboot,
+                          force, troot_only, dryrun, inspect_state, verbose, reboot, secure,
                           signing_cert, swap, reset_overlay, troot_file, spi_port,
                           no_verify, spi_retry):
     """Validate ``update --spi-flash`` options, then program the tRoot SPI flash."""
@@ -662,6 +665,7 @@ def _run_update_spi_flash(ctx, *, version_option, version_positional, ip, yes, p
             ("--inspect", inspect_state),
             ("--dryrun", dryrun),
             ("--reboot", reboot),
+            ("--secure", secure),
             ("--signing-cert", signing_cert is not None),
             ("--flavor", flavor != "auto"),
             ("--passwd", ctx.get_parameter_source("passwd") != click.core.ParameterSource.DEFAULT),

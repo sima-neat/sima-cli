@@ -64,7 +64,8 @@ verify smimesign 2>"$t/err" || verify codesign 2>/dev/null || {
 '''
 
 
-def install_script(bundle, key, clean_overlay=False, staging=None, override=False, recovery_state=None):
+def install_script(bundle, key, clean_overlay=False, staging=None, override=False, recovery_state=None,
+                   secure=False):
     """override: key is an explicit --signing-cert and replaces the board's own CA."""
     if staging is not None:
         if not re.fullmatch(STAGING_PATTERN, staging) or bundle != staging + '/bundle.swu':
@@ -90,6 +91,7 @@ def install_script(bundle, key, clean_overlay=False, staging=None, override=Fals
     # swupdate reads the two members verified here, then the rest, which they pin by sha256.
     command = ('cat "$t/sw-description.m" "$t/sw-description.sig.m" - <&3 | '
                + ('SWUPDATE_CLEAN_OVERLAY=1 ' if clean_overlay else '')
+               + ('SWUPDATE_SECURE=1 ' if secure else '')
                + 'swupdate -v -i /dev/stdin -k "$ca" -e update,full')
     return r'''set -eu
 exec 9>/run/lock/sima-cli-swupdate.lock
@@ -198,8 +200,8 @@ def _print_overlay_reset_panel(reason):
         title='Overlay reset required', style='yellow', border_style='yellow', width=72))
 
 
-def bundle_supports_overlay_cleanup(path):
-    """Check the signed SWU payload for the platform cleanup contract."""
+def bundle_supports_overlay_cleanup(path, marker=b'SWUPDATE_CLEAN_OVERLAY'):
+    """Check the signed SWU payload's update script for a platform contract marker."""
     with open(path, 'rb') as bundle:
         while True:
             header = bundle.read(110)
@@ -225,7 +227,7 @@ def bundle_supports_overlay_cleanup(path):
             bundle.seek((-(size % 4)) % 4, os.SEEK_CUR)
             if member == 'TRAILER!!!':
                 return False
-            if member.endswith('update_modalix.sh') and b'SWUPDATE_CLEAN_OVERLAY' in data:
+            if member.endswith('update_modalix.sh') and marker in data:
                 return True
 
 
@@ -551,7 +553,7 @@ def _artifact_request_error(error, internal):
 
 def update_system(requested, board, ip=None, passwd='edgeai', internal=False,
                   auto_confirm=False, dryrun=False, reboot=False, signing_cert=None,
-                  allow_external_fallback=False, verbose=False):
+                  allow_external_fallback=False, verbose=False, secure=False):
     target = Target(ip, passwd)
     source = ''
     staging = None
@@ -608,7 +610,7 @@ def update_system(requested, board, ip=None, passwd='edgeai', internal=False,
             ca = ('/tmp/<temporary-key>/public.pem' if signing_cert is not None
                   else BOARD_CA + ' if present, else the downloaded SiMa certificate')
             click.echo('Dry run: verify sw-description.sig of ' + staging_root + '/<staged-bundle>.swu against ' + ca
-                       + ', then pipe it to: sudo swupdate -v -i /dev/stdin -k <that certificate> -e update,full')
+                       + ', then pipe it to: sudo ' + ('SWUPDATE_SECURE=1 ' if secure else '') + 'swupdate -v -i /dev/stdin -k <that certificate> -e update,full')
             click.echo('No bundle installed or reboot scheduled.')
             return
         if not auto_confirm and not reset_overlay:
@@ -649,6 +651,9 @@ def update_system(requested, board, ip=None, passwd='edgeai', internal=False,
             size = os.path.getsize(local)
             if not size:
                 raise click.ClickException('The SWU bundle is empty.')
+            if secure and not bundle_supports_overlay_cleanup(local, b'SWUPDATE_SECURE'):
+                raise click.ClickException(
+                    'The selected SWU bundle does not support --secure. No firmware was installed.')
             if reset_overlay:
                 if not bundle_supports_overlay_cleanup(local):
                     raise click.ClickException(
@@ -671,7 +676,8 @@ def update_system(requested, board, ip=None, passwd='edgeai', internal=False,
             with InstallProgress() as progress:
                 target.run(install_script(remote, key, clean_overlay=reset_overlay,
                                           staging=staging, override=signing_cert is not None,
-                                          recovery_state=before['raw'] if recovering else None),
+                                          recovery_state=before['raw'] if recovering else None,
+                                          secure=secure),
                            stream=progress)
             complete = True
         after = inspect_target(target)
@@ -733,11 +739,11 @@ def update_system(requested, board, ip=None, passwd='edgeai', internal=False,
 def handle_update(requested, ip=None, passwd='edgeai', internal=False, auto_confirm=False,
                   dryrun=False, reboot=False, inspect=False,
                   force=False, troot_only=False, flavor='auto', local_elxr=False,
-                  signing_cert=None, verbose=False, swap=False, reset_overlay=False):
+                  signing_cert=None, verbose=False, swap=False, reset_overlay=False, secure=False):
     """Return False for legacy platforms; handle all eLxr 3.0+ operations here."""
     if not (ip or local_elxr or inspect or swap or reset_overlay):
-        if signing_cert is not None:
-            raise click.ClickException('--signing-cert requires a local eLxr 3.0+ DevKit or --ip.')
+        if signing_cert is not None or secure:
+            raise click.ClickException('--signing-cert and --secure require a local eLxr 3.0+ DevKit or --ip.')
         return False
     if ip:
         from sima_cli.update.remote import get_remote_board_info
@@ -777,15 +783,15 @@ def handle_update(requested, ip=None, passwd='edgeai', internal=False, auto_conf
         raise click.ClickException('Cannot determine the target eLxr firmware version.')
     if fwtype != 'elxr' or running < (3, 0, 0):
         explicit_swu = bool(requested and unquote(urlparse(requested).path).lower().endswith('.swu'))
-        if fwtype == 'elxr' and (explicit_swu or reboot or signing_cert is not None or
+        if fwtype == 'elxr' and (explicit_swu or reboot or secure or signing_cert is not None or
                                  (requested_release and requested_release >= (3, 0, 0))):
             raise click.ClickException(
                 f'This DevKit is running eLxr {version.strip()}; this firmware version does not support '
                 'the SWUpdate command. SWUpdate requires eLxr 3.0+ with the A/B layout. '
                 f'To convert it to eLxr 3.0, follow {ELXR_3_CONVERSION_DOC_URL}'
             )
-        if reboot or signing_cert is not None:
-            raise click.ClickException('--reboot and --signing-cert require the eLxr 3.0+ SWUpdate flow.')
+        if reboot or secure or signing_cert is not None:
+            raise click.ClickException('--reboot, --secure and --signing-cert require the eLxr 3.0+ SWUpdate flow.')
         return False
     if troot_only or flavor == 'full':
         raise click.ClickException('eLxr 3.0+ supports signed full-system updates only; --troot_only and legacy --flavor full are not supported.')
@@ -795,5 +801,5 @@ def handle_update(requested, ip=None, passwd='edgeai', internal=False, auto_conf
         raise click.ClickException(f'eLxr SWUpdate is not supported for board {board or "unknown"}.')
     update_system(requested, board, ip=ip, passwd=passwd, internal=internal,
                   auto_confirm=auto_confirm, dryrun=dryrun, reboot=reboot, signing_cert=signing_cert,
-                  allow_external_fallback=force, verbose=verbose)
+                  allow_external_fallback=force, verbose=verbose, secure=secure)
     return True

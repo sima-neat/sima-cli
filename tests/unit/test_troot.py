@@ -61,6 +61,25 @@ def test_missing_identity_stops_before_programming(release, field):
     program.assert_not_called()
 
 
+@pytest.mark.parametrize('report', [
+    'fallback state: incomplete install',
+    'fallback state: in use (mounted)',
+    'fallback update: last update not confirmed',
+])
+def test_unusable_fallback_stops_before_programming(release, report):
+    # Both slots still have valid bits and version strings.
+    device = board(dict(VALUES, state=STATE + '\n' + report))
+    with patch.object(troot, 'Target', return_value=device), patch.object(troot, 'program') as program:
+        with pytest.raises(click.ClickException, match='Inactive slot B is not usable') as error:
+            troot.update_troot(str(release), None, '', auto_confirm=True, accept_risk=True,
+                               dryrun=False, reboot=True)
+    assert report.split(': ', 1)[1] in str(error.value)
+    program.assert_not_called()
+    device.transfer.assert_not_called()
+    device.run.assert_called_once_with(troot.PREFLIGHT + troot.LOCK)
+    device.close.assert_called_once()
+
+
 @pytest.mark.parametrize('old,new', [
     ('normal boot', 'rollback boot'), ('rolled back: no', 'rolled back: yes'),
     ('upgrade_available: no', 'upgrade_available: yes'), ('A, B', 'A'),

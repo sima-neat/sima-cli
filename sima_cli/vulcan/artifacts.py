@@ -109,7 +109,7 @@ def normalize_base_url(raw: str) -> str:
 def join_url(base_url: str, *parts: str) -> str:
     base = normalize_base_url(base_url)
     encoded_parts = [
-        urllib.parse.quote(part.strip("/"), safe="/._-+~")
+        urllib.parse.quote(part.strip("/"), safe="/._-~")
         for part in parts
         if part.strip("/")
     ]

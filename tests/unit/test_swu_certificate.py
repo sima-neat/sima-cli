@@ -197,7 +197,7 @@ def test_unconfigured_production_certificate_is_silently_skipped(capsys):
 def test_legacy_devices_never_prepare_certificates(internal):
     with patch('sima_cli.update.remote.get_remote_board_info', return_value=('modalix', '2.1.3', '', False, 'elxr')), \
             patch.object(swu, 'prepare_key') as prepare:
-        assert swu.handle_update(None, ip='192.0.2.1', internal=internal) is False
+        assert swu.handle_update('2.1.3', ip='192.0.2.1', internal=internal, explicit_version=True) is False
     prepare.assert_not_called()
 
 

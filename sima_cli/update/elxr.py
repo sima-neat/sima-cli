@@ -542,6 +542,7 @@ def update_elxr(
             "Omit the version for the latest APT packages or specify an APT package version."
         )
 
+    is_conversion_prerequisite = version_or_url == "2.1.3"
     if auto_confirm:
         _prime_sudo_credentials(passwd)
 
@@ -563,12 +564,16 @@ def update_elxr(
     if not _ensure_elxr_repo_channel(
         internal, target_url=target_url, auto_confirm=auto_confirm
     ):
+        if is_conversion_prerequisite:
+            raise click.ClickException("Could not prepare the APT sources for the eLxr 2.1.3 update.")
         return
 
     # Check connectivity
     if subprocess.call(["ping", "-c", "1", "deb.debian.org"],
                        stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL) != 0:
+        if is_conversion_prerequisite:
+            raise click.ClickException("Network check to deb.debian.org failed during the eLxr 2.1.3 update.")
         click.echo("⚠️  ELXR devkit not connected to the network, skipping update")
         return
 
@@ -576,7 +581,11 @@ def update_elxr(
     sudo = ["sudo", "-n"] if auto_confirm else ["sudo"]
     try:
         subprocess.check_call([*sudo, "apt", "update"])
-    except subprocess.CalledProcessError:
+    except subprocess.CalledProcessError as exc:
+        if is_conversion_prerequisite:
+            raise click.ClickException(
+                "Could not refresh APT metadata for the eLxr 2.1.3 update. `sudo apt update` failed."
+            ) from exc
         click.echo("❌ Failed to run: sudo apt update")
         return
 
@@ -706,6 +715,11 @@ def update_elxr(
         else:
             # version_or_url specified by user (non-interactive)
             versions = _get_available_palette_versions()
+            if is_conversion_prerequisite and version_or_url not in versions:
+                raise click.ClickException(
+                    f"simaai-palette-modalix version {version_or_url} is unavailable "
+                    "from the configured APT repositories. Check the APT sources before retrying."
+                )
             installed_version = _get_installed_palette_version()
             installed_distro_version = _get_installed_elxr_distro_version()
             latest_version = versions[0] if versions else None
@@ -729,9 +743,15 @@ def update_elxr(
                 desc = f"Update to stable version {version_or_url}"
                 break
 
+            current_version = installed_distro_version or installed_version
+            if is_conversion_prerequisite:
+                raise click.ClickException(
+                    f"Updating from {current_version or 'the installed version'} to {version_or_url} is unsupported "
+                    "by the legacy eLxr APT update policy."
+                )
             _show_unsupported_specific_elxr_update(
                 requested_version=version_or_url,
-                current_version=installed_distro_version or installed_version,
+                current_version=current_version,
                 latest_version=latest_version,
             )
             return
@@ -757,5 +777,12 @@ def update_elxr(
 
     click.echo(f"➡️  {desc}\n   " + click.style(f"Running: {' '.join(cmd)}", fg="cyan"))
 
-    subprocess.check_call(cmd)
+    try:
+        subprocess.check_call(cmd)
+    except subprocess.CalledProcessError as exc:
+        if is_conversion_prerequisite:
+            raise click.ClickException(
+                f"simaai-ota failed while installing eLxr 2.1.3 (exit status {exc.returncode})."
+            ) from exc
+        raise
     click.echo("✅ ELXR update completed successfully")

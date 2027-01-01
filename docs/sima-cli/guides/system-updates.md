@@ -11,10 +11,9 @@ version is given. Explicit `ga`, `beta`, and `alpha` selectors use the same
 Developer Portal release metadata. Explicit versions and SWU files/URLs retain
 their existing behavior. Internal daily builds use their existing catalog.
 
-Devices running eLxr 2.1.3 use only the Debian APT mirror: an unversioned update
-installs its latest packages, and explicit package versions are checked against
-APT. This path never reads `releases.json` and does not accept release-channel
-selectors. To move from eLxr 2.1.3 to 3.0+, follow the
+On Modalix boards running eLxr 2.1.3.1 or earlier, run
+`sima-cli update -v 2.1.3` on the board to update through the Debian APT mirror.
+The CLI requires the explicit version for this step. To move to eLxr 3.0+, follow the
 [Convert from 2.1.3 to 3.0.0](https://developer.sima.ai/hardware/reference/tech-notes/convert-2-1-3-to-3-0-0) guide.
 
 ## Internal daily updates on eLxr 3.0+
@@ -35,9 +34,6 @@ newest first. Only builds containing a palette SWU are eligible. Mirror download
 verify indexed size and SHA-256 before signed installation. With `-f`, a failed
 Artifactory artifact download may fall back only to the same selected build.
 A missing artifact or failed integrity check stops before installation.
-
-Devices running eLxr 2.1.3 keep their APT update behavior and `--force` policy.
-To move those devices to 3.0, follow the conversion guide linked above.
 
 ## eLxr 3.0 signed A/B updates
 

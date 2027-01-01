@@ -118,7 +118,7 @@ def test_inspection_rejects_update_options(args):
     handle.assert_not_called()
 
 
-@pytest.mark.parametrize('version,modern', [('2.1.3', False), ('3.0.0_daily_B1', True), ('10.0.0', True)])
+@pytest.mark.parametrize('version,modern', [('2.1.3.2', False), ('3.0.0_daily_B1', True), ('10.0.0', True)])
 def test_remote_dispatch_uses_running_board_version(version, modern):
     with patch('sima_cli.update.remote.get_remote_board_info', return_value=('modalix', version, '', False, 'elxr')), \
             patch.object(swu, 'update_system') as install:
@@ -127,11 +127,11 @@ def test_remote_dispatch_uses_running_board_version(version, modern):
 
 
 @pytest.mark.parametrize('version,expected', [
-    ('3.0.1.9_pib_B0', (3, 0, 1)),
-    ('"3.0.1.9_pib_B0"', (3, 0, 1)),
-    ('3.0.1.9', (3, 0, 1)),
-    ('3.0.0_daily_B1', (3, 0, 0)),
-    ('2.1.3.9_pib_B0', (2, 1, 3)),
+    ('3.0.1.9_pib_B0', (3, 0, 1, 9)),
+    ('"3.0.1.9_pib_B0"', (3, 0, 1, 9)),
+    ('3.0.1.9', (3, 0, 1, 9)),
+    ('3.0.0_daily_B1', (3, 0, 0, 0)),
+    ('2.1.3.9_pib_B0', (2, 1, 3, 9)),
     ('3.0.1.9.2_pib_B0', None),
     ('3.0.1.bad_pib_B0', None),
 ])
@@ -890,14 +890,31 @@ def test_host_rejects_elxr_2_swu_without_legacy_fallback(args):
 
 
 @pytest.mark.parametrize('fwtype,requested', [
-    ('elxr', None), ('elxr', '2.1.3'),
+    ('elxr', '2.1.3'),
     ('yocto', '2.1.3'), ('yocto', 'https://example.com/firmware.tar.gz'),
 ])
 def test_supported_legacy_updates_keep_their_dispatch(fwtype, requested):
     with patch('sima_cli.update.remote.get_remote_board_info', return_value=('modalix', '2.1.2', '', False, fwtype)), \
             patch.object(swu, 'update_system') as install:
-        assert swu.handle_update(requested, ip='192.0.2.1') is False
+        assert swu.handle_update(requested, ip='192.0.2.1', explicit_version=True) is False
     install.assert_not_called()
+
+
+def test_remote_legacy_update_requires_pin_before_fallback():
+    with patch('sima_cli.cli.check_for_update', return_value=False), \
+            patch('sima_cli.cli.get_environment_type', return_value=('host', 'linux')), \
+            patch('sima_cli.cli.is_devkit_running_elxr', return_value=False), \
+            patch('sima_cli.update.remote.get_remote_board_info',
+                  return_value=('modalix', '2.1.3.1', '', False, 'elxr')), \
+            patch('sima_cli.cli.resolve_version') as resolve, \
+            patch('sima_cli.cli.perform_update') as legacy:
+        result = CliRunner().invoke(main, ['update', '--ip', '192.0.2.1', '-y'])
+
+    assert result.exit_code == 1, result.output
+    assert 'sima-cli update -v 2.1.3' in result.output
+    assert swu.ELXR_3_CONVERSION_DOC_URL in result.output
+    resolve.assert_not_called()
+    legacy.assert_not_called()
 
 
 @pytest.mark.parametrize('ram_ok,tmp_space,data_space,expected', [

@@ -1010,7 +1010,7 @@ def _show_neat_install_fallback(component: str) -> None:
 
 @main.command(name="install")
 @click.argument("component", required=False)
-@click.option("-v", "--version", help="SDK version (required for SDK-dependent components unless --metadata is provided)")
+@click.option("-v", "--version", help="SDK version (required for SDK-dependent components unless --mirror is provided)")
 @click.option("-m", "--mirror", help="URL to a metadata.json file for generic installation")
 @click.option("-t", "--tag", help="Tag of the package. With --neat, metadata variant type such as minimum.")
 @click.option("--neat", "--palette", "use_neat", is_flag=True, help="Install from Palette (Neat) artifacts using the shared package resolver.")
@@ -1125,7 +1125,7 @@ def install_cmd(
     # Metadata-based installation path
     if mirror:
         if component:
-            click.echo(f"⚠️ Component '{component}' is ignored when using --metadata. Proceeding with metadata-based installation.")
+            click.echo(f"⚠️ Component '{component}' is ignored when using --mirror. Proceeding with metadata-based installation.")
         click.echo(f"🔧 Installing generic component from metadata URL: {mirror}")
         install_from_metadata(
             metadata_url=mirror,
@@ -1138,7 +1138,7 @@ def install_cmd(
 
     # No component and no metadata: error
     if not component:
-        click.echo("❌ You must specify either a component name or provide --metadata.")
+        click.echo("❌ You must specify either a component name or provide --mirror.")
         ctx.exit(1)
 
     # if user specified gh: as component, treat it the same as -m

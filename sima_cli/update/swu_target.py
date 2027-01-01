@@ -12,11 +12,14 @@ from rich.progress import Progress
 from sima_cli.update.remote import init_ssh_session
 
 
+OUTPUT_MARKER = '--- sima-cli output ---'
+
+
 class Target:
-    def __init__(self, ip=None, passwd='edgeai'):
+    def __init__(self, ip=None, passwd='edgeai', *, strict=False):
         self.ip = ip
         self.passwd = passwd
-        self.ssh = init_ssh_session(ip, password=passwd) if ip else None
+        self.ssh = init_ssh_session(ip, password=passwd, strict=strict) if ip else None
         if self.ssh:
             self.ssh.get_transport().set_keepalive(15)
 
@@ -103,6 +106,14 @@ class Target:
             raise click.ClickException(f'Target command failed (exit {code}). {result[-2000:]}')
         return result
 
+    def capture(self, script):
+        """Return only the script's stdout. run() mixes in stderr, such as warnings from sudo itself."""
+        output = self.run(f"set -e\nvalue=$(\n{script}\n)\nprintf '%s\\n' '{OUTPUT_MARKER}' \"$value\"")
+        _, found, value = output.partition(OUTPUT_MARKER + '\n')
+        if not found:
+            raise click.ClickException(f'Unexpected target output. {output[-2000:]}')
+        return value
+
     def transfer(self, local, remote, move=False):
         digest = hashlib.sha256()
         with open(local, 'rb') as source:
@@ -111,10 +122,10 @@ class Target:
         if self.ssh:
             # The private staging directory is owned by the authenticated user.
             with self.ssh.open_sftp() as sftp, Progress() as progress:
-                task = progress.add_task('Transfer SWU', total=os.path.getsize(local))
+                task = progress.add_task('Transfer artifact', total=os.path.getsize(local))
                 sftp.put(local, remote, callback=lambda done, total: progress.update(task, completed=done, total=total))
         else:
             self.run(('mv -- ' if move else 'cp -- ') + shlex.quote(local) + ' ' + shlex.quote(remote))
-        actual = self.run('sha256sum -- ' + shlex.quote(remote)).split()[0]
+        actual = self.capture('sha256sum -- ' + shlex.quote(remote)).split()[0]
         if actual != digest.hexdigest():
-            raise click.ClickException('Transferred SWU checksum does not match the downloaded bundle.')
+            raise click.ClickException('Transferred artifact checksum does not match the downloaded bundle.')

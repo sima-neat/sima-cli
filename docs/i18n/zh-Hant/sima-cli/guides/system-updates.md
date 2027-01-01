@@ -10,6 +10,26 @@ eLxr 3.0+ 的公開 SWU 流程在未指定版本時，會解析已發佈的 GA �
 
 執行 eLxr 2.1.3 的裝置只使用 Debian APT 鏡像站：未指定版本時安裝最新套件，明確指定的套件版本則會透過 APT 檢查。此流程不讀取 `releases.json`，也不接受發行通道選擇器。若要從 eLxr 2.1.3 移轉至 3.0+，請依照[從 2.1.3 轉換至 3.0.0](https://developer.sima.ai/hardware/reference/tech-notes/convert-2-1-3-to-3-0-0)指南操作。
 
+## 在 Modalix eLxr 3.0+ 開發板上單獨更新 tRoot
+
+> **警告：單獨更新 tRoot 可能導致兩個 OS 插槽都無法開機。**
+> 此操作保留 eLxr，並寫入開機所需的 SPI 韌體。切換 OS 插槽可能無法還原舊韌體，復原時可能需要外接 SPI 燒錄器。請先停止應用程式並確保供電穩定。燒錄和驗證期間切勿重新開機、斷電或中斷連線。
+
+指定 Net Boot 使用的本機 `troot_blob.be`，無須額外的簽署金鑰或核准檔案。請只使用來源可信、符合開發板、載板、安全開機設定與已安裝 OS 版本的映像檔。CLI 無法在寫入前驗證檔案真偽、判斷組建版本或防止降級。簽署金鑰錯誤可能導致無法開機。若有可信的發行版 SHA-256，請與顯示值核對。傳輸檢查與 SPI 回讀只能確認資料一致。
+
+遠端操作前，請透過其他管道驗證 SSH 主機金鑰並儲存至 known_hosts。在板上執行時省略 `--ip`。套用前請確認裝置識別資訊、現有韌體、OS 插槽及檔案雜湊值。
+
+```bash
+sima-cli update --ip 192.0.2.1 --troot_only --troot_file ./troot_blob.be --dryrun
+sima-cli update --ip 192.0.2.1 --troot_only --troot_file ./troot_blob.be
+```
+
+預設回答為 **No**。無人值守時須同時指定 `--yes` 與 `--accept-troot-risk`，仍會執行驗證。原有的 Yocto 轉換流程仍指定發行版本，無須 `--troot_file`。
+
+開發板會獨立於 SSH 工作階段執行 `simaai-trootctl full-flash`。**若驗證失敗、連線中斷或結果不明，請維持供電，切勿重試或重新開機。** 請保存畫面所示診斷目錄中的 `flash.log` 與 `tool.log`，再聯絡支援團隊。`/run` 內的紀錄會在重新開機後消失。逾時不會停止燒錄程序。
+
+驗證成功後可手動重新開機，或在套用時指定 `--reboot`。遠端自動重新開機後會確認開機 ID 已變更、裝置相符、正常開機且 OS 插槽與版本維持不變。本機或手動重新開機後，請將 `sudo simaai-trootctl version` 與 `sima-cli update --inspect` 的輸出與預覽比對。請核對執行中的 tRoot 組建是否符合目標發行版。自動驗證會指出版本降低或組建時間未推進，但這項檢查在重新開機後才執行，無法防止寫入不相容的韌體。
+
 ## eLxr 3.0+ 內部每日更新
 
 內部模式會顯示預先發行警告。在已執行 eLxr 3.0+ 的 Modalix 裝置上，`sima-cli -i update` 會先查詢 Artifactory。若缺少認證資訊、收到 HTTP 401/403 或 5xx 回應、連線失敗或逾時，會改用[每日平台索引](https://artifacts.neat.sima.ai/daily-platform-images/index.json)。若查詢成功但沒有符合建置，則不會改用備援來源。

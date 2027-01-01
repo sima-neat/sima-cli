@@ -15,6 +15,9 @@ def swap_destination(state):
     other = 'B' if running == 'A' else 'A'
     if state.get('fallback slot') != other or state.get('validity ' + other) != 'valid':
         raise click.ClickException(f'Inactive slot {other} is unavailable, blank, invalid, or unverified. Install a full system update first.')
+    problem = state.get('fallback state') or state.get('fallback update')
+    if problem:
+        raise click.ClickException(f'Inactive slot {other} is not usable ({problem}). Install a full system update first.')
     if state.get('rollback') != 'normal':
         raise click.ClickException('Rollback state is unhealthy or unknown. Run update --inspect before swapping.')
     if state.get('upgrade_available') != 'no' or state.get('next-boot') != running:

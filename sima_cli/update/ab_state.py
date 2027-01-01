@@ -57,11 +57,8 @@ def parse_state(output):
     return fields
 
 
-def inspect_target(target, display=True):
-    output = target.run(STATE_SCRIPT).split(STATE_MARKER + '\n', 1)[-1]
-    # These queries do not change the slot, upgrade flag, or boot counter.
-    extra = target.run('simaai-trootctl bootcount', check=False)
-    state = parse_state(output)
+def add_slot_identity(target, state):
+    """Fill in slot identity that simaai-ab-info left out, without changing its boot-control fields."""
     if state.get('active slot') == 'unknown':
         identity = target.run(ROOT_IDENTITY_SCRIPT, check=False)
         supplemental = parse_state(identity)
@@ -75,6 +72,14 @@ def inspect_target(target, display=True):
             for key in ('fallback version', 'fallback os'):
                 if peer.get(key):
                     state[key] = peer[key]
+
+
+def inspect_target(target, display=True):
+    output = target.run(STATE_SCRIPT).split(STATE_MARKER + '\n', 1)[-1]
+    # These queries do not change the slot, upgrade flag, or boot counter.
+    extra = target.run('simaai-trootctl bootcount', check=False)
+    state = parse_state(output)
+    add_slot_identity(target, state)
     count = re.search(r'boot retries[^\n]*:\s*(\d+)\s*$', extra, re.I)
     state['bootcount'] = count.group(1) if count else (extra.strip() or 'unknown')
     if display:

@@ -1343,6 +1343,6 @@ def test_rollback_rejects_partial_request_before_install():
                return_value=('modalix', '3.0.1.9_pib_B0', '', False, 'elxr')), \
             patch.object(swu, 'inspect_target', return_value=parse_state(ROLLBACK_STATE)), \
             patch.object(swu, 'update_system') as install:
-        with pytest.raises(click.ClickException, match='full-system updates only'):
+        with pytest.raises(click.ClickException, match='--troot_file'):
             swu.handle_update('recovery.swu', local_elxr=True, troot_only=True, auto_confirm=True)
     install.assert_not_called()

@@ -129,8 +129,8 @@ def test_remote_transfer_verifies_checksum(tmp_path):
     file.write_bytes(b'bundle')
     with patch('sima_cli.update.swu_target.init_ssh_session'):
         target = Target('192.0.2.1')
-        target.run = MagicMock(return_value='incorrect-checksum bundle.swu')
-        with pytest.raises(click.ClickException, match='checksum'):
+        target.capture = MagicMock(return_value='0' * 64 + '  bundle.swu')
+        with pytest.raises(click.ClickException, match='checksum does not match'):
             target.transfer(str(file), '/data/staging/bundle.swu')
 
 
@@ -152,7 +152,8 @@ def test_local_download_is_moved_without_a_second_copy(tmp_path):
     source = tmp_path / 'download.swu'
     source.write_bytes(b'bundle')
     target = Target()
-    target.run = MagicMock(side_effect=['', hashlib.sha256(b'bundle').hexdigest() + ' bundle.swu'])
+    target.run = MagicMock(return_value='')
+    target.capture = MagicMock(return_value=hashlib.sha256(b'bundle').hexdigest() + ' bundle.swu')
     target.transfer(str(source), '/tmp/staging/bundle.swu', move=True)
-    assert target.run.call_args_list[0].args[0].startswith('mv -- ')
-    assert target.run.call_args_list[1].args[0].startswith('sha256sum -- ')
+    assert target.run.call_args.args[0].startswith('mv -- ')
+    assert target.capture.call_args.args[0].startswith('sha256sum -- ')
